@@ -26,7 +26,8 @@ Features
 =========
 
 - Storing images as compressed buffers
-- Support for multiple compressions algorithms such as ``lz4``, ``zstd``, ``blosclz`` etc.
+- Support for multiple compression algorithms such as ``lz4``, ``zstd``, ``blosclz`` etc.
+- Optional GPU compression via CUDA/nvcomp, with automatic fallback to a cpu codec when no gpu is present
 - Reading files directly from disk into compressed chunks for low memory usage
 - Random access compression/decompression without having to decompress the entire image
 - Lazy image/channel representations with extremely low memory footprints
@@ -73,7 +74,7 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 
     .. code-block:: cpp
 
-		#include <compress/image.h>
+		#include <compressed/image.h>
 
 		auto image = compressed::image<uint8_t>::read("/some/file/path");
 		// Retrieve the red channel from the image
@@ -95,9 +96,10 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 
     .. code-block:: python
             
+		import numpy as np
 		import compressed_image as cimg
 
-		image = cimg.Image.read("/some/file/path")
+		image = cimg.Image.read(np.uint8, "/some/file/path", 0)
 		channel_r: cimg.Channel = image[0]
 
 		# Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data
@@ -108,7 +110,7 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 			# modify chunk as you wish
 
 			# set the chunk back again, this will recompress the data
-			channel_r.set_chunk(chunk, chunk_idx)
+			channel_r.set_chunk(chunk_idx, chunk)
 
 		# If you instead wish to decompress the buffer as one you can do that too:
 		channel_r_decompressed = channel_r.get_decompressed()

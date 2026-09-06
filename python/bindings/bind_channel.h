@@ -247,13 +247,12 @@ Replace a chunk's contents with a new array. This array must match the size `cha
 :return: The full decompressed data as a 2D numpy array.
             )doc")
                     .def("update_nthreads", &compressed_py::dynamic_channel::update_nthreads,
-                        py::arg("nthreads"), py::arg("block_size") = compressed::s_default_blocksize,
+                        py::arg("nthreads"),
                         R"doc(
 Update the number of threads used for compression/decompression as controlled by blosc2. This does not limit
 the number of threads for the rest of the compressed_image library.
 
 :param nthreads: Number of threads to use.
-:param block_size: Optional block size override.
             )doc")
                     .def("compression", &compressed_py::dynamic_channel::compression,
                         R"doc(

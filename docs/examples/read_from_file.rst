@@ -8,7 +8,7 @@ example: `Read from file`
 ====================================
 
 
-.. tab:: C++
+.. tab:: c++
 	
 	Relevant documentation links:
 
@@ -17,7 +17,7 @@ example: `Read from file`
 	.. literalinclude:: ../../examples/read_from_file/main.cpp
 	   :language: cpp
 
-.. tab:: Python
+.. tab:: python
 
 	Relevant documentation links:
 

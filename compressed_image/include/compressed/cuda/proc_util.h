@@ -53,20 +53,40 @@ NAMESPACE_COMPRESSED_IMAGE
             /// Unique-ptr wrapped handle pointer, is automatically freed on destruction.
             using library_handle = std::unique_ptr<std::remove_pointer_t<library_handle_impl_>, library_deleter>;
 
-            // Function to load a library and return a unique_ptr-managed handle
-            inline library_handle load_library(std::string name)
+            /// Function to load a library and return a unique_ptr-managed handle
+            ///
+            /// \param name The library file name to load.
+            /// \param quiet Suppress the warning when the library cannot be loaded. Used when probing
+            ///              several candidate names, where a miss is expected and only the final
+            ///              failure is worth reporting.
+            inline library_handle load_library(std::string name, bool quiet = false)
             {
                 library_handle_impl_ handle = nullptr;
 
 #if defined(_WIN32)
-                handle = LoadLibraryA(name.c_str());
+                // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS makes the loader honour directories registered
+                // through AddDllDirectory - which is what python's os.add_dll_directory does, and the
+                // only way a plugin sitting next to a .pyd is ever found (the "application directory"
+                // for an extension module is python.exe's, not the module's). A plain LoadLibrary
+                // ignores those registrations entirely.
+                //
+                // That search does not cover PATH, so fall back to the default search afterwards for
+                // setups that rely on it - e.g. the cuda toolkit's bin directory supplying cudart.
+                handle = LoadLibraryExA(name.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if (!handle)
+                {
+                    handle = LoadLibraryA(name.c_str());
+                }
 #elif defined(__linux__)
                 handle = dlopen(name.c_str(), RTLD_GLOBAL | RTLD_LAZY);
 #endif
 
                 if (!handle)
                 {
-                    get_logger()->warn(std::format("Failed to load library: {}", name));
+                    if (!quiet)
+                    {
+                        get_logger()->warn(std::format("Failed to load library: {}", name));
+                    }
                     return nullptr;
                 }
 

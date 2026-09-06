@@ -356,11 +356,11 @@ namespace compressed_py
 				}, base_variant_class::m_ClassVariant);
 		}
 
-		void update_nthreads(size_t nthreads, size_t block_size = compressed::s_default_blocksize)
+		void update_nthreads(size_t nthreads)
 		{
 			std::visit([=](auto&& ch_ptr)
 				{
-					ch_ptr->update_nthreads(nthreads, block_size);
+					ch_ptr->update_nthreads(nthreads);
 				}, base_variant_class::m_ClassVariant
 			);
 		}

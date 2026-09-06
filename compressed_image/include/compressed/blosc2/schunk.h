@@ -51,8 +51,21 @@ NAMESPACE_COMPRESSED_IMAGE
                 return *this;
             }
 
-            schunk(const schunk& other) = default;
-            schunk& operator=(const schunk& other) = default;
+            schunk(const schunk& other) = delete;
+            schunk& operator=(const schunk& other) = delete;
+
+            /// \brief Create an independent deep copy of this schunk.
+            ///
+            /// Copying is not available as a constructor because gpu chunks own device allocations;
+            /// see `schunk_mixin::clone_chunks`.
+            [[nodiscard]] schunk clone() const
+            {
+                schunk copy;
+                copy.m_chunks = this->clone_chunks();
+                copy.m_chunk_size = this->m_chunk_size;
+                copy.m_block_size = this->m_block_size;
+                return copy;
+            }
 
 
             /// Initialize an empty schunk with just a schunk size. The data can then later

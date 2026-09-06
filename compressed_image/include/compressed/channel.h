@@ -32,9 +32,16 @@ NAMESPACE_COMPRESSED_IMAGE
     template <typename T>
     struct channel : public std::ranges::view_interface<channel<T>>
     {
+        /// \name Types
+        ///@{
+
         using value_type = T;
         using iterator = channel_iterator<T>;
         using const_iterator = channel_iterator<const T>;
+        ///@}
+
+        /// \name Construction
+        ///@{
 
         channel(channel&& other) noexcept
         {
@@ -68,7 +75,9 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// The channel's compressed chunk data is copied directly (the underlying schunk stores the
         /// already-compressed bytes), so this is no more expensive than copying those bytes - it does
-        /// NOT decompress and recompress. The returned channel shares no mutable state with this one.
+        /// NOT decompress and recompress. For chunks compressed with a GPU codec the compressed bytes
+        /// live in device memory, so the copy is a device-to-device memcpy rather than a host one.
+        /// The returned channel shares no mutable state with this one.
         ///
         /// Copy construction is deliberately deleted to avoid accidental copies that *look* free; use
         /// this named method when a copy is actually intended.
@@ -79,7 +88,15 @@ NAMESPACE_COMPRESSED_IMAGE
             channel copy;
             if (m_schunk)
             {
-                copy.m_schunk = std::make_shared<schunk_var<T>>(*m_schunk);
+                copy.m_schunk = std::make_shared<schunk_var<T>>(
+                    std::visit(
+                        [](const auto& schunk_) -> schunk_var<T>
+                        {
+                            return schunk_.clone();
+                        },
+                        *m_schunk
+                    )
+                );
             }
             copy.m_scratch_pool = m_scratch_pool;
             copy.m_codec = m_codec;
@@ -258,8 +275,6 @@ NAMESPACE_COMPRESSED_IMAGE
             m_width = width;
             m_height = height;
         }
-
-
         /// Create a channel filled with zeros.
         ///
         /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
@@ -369,6 +384,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 other.chunk_size()
             );
         }
+        ///@}
+
+        /// \name Iteration
+        ///@{
 
         /// Returns an iterator pointing to the beginning of the decompressed channel chunks.
                 ///
@@ -418,6 +437,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 this->chunk_size()
             );
         }
+        ///@}
+
+        /// \name Performance tuning
+        ///@{
 
         /// Update the number of threads used internally by c-blosc2 for compression and decompression. Only valid for
         /// CPU compression/decompression
@@ -427,6 +450,10 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             m_num_threads = nthreads;
         }
+        ///@}
+
+        /// \name Channel properties
+        ///@{
 
         /// The channel width.
         ///
@@ -459,6 +486,10 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             return m_compression_level;
         }
+        ///@}
+
+        /// \name Size and layout
+        ///@{
 
         /// Retrieve the compressed data size.
         ///
@@ -558,6 +589,9 @@ NAMESPACE_COMPRESSED_IMAGE
             );
         }
 
+        /// \brief Retrieve the number of elements stored in each chunk of the channel.
+        ///
+        /// \return The chunk size expressed in elements of `T` rather than in bytes.
         size_t chunk_elems() const
         {
             auto chunk_size = this->chunk_size();
@@ -582,13 +616,22 @@ NAMESPACE_COMPRESSED_IMAGE
             );
         }
 
+        /// \brief Retrieve the number of elements stored in the chunk at the given chunk index.
+        ///
+        /// \return The number of elements of `T` held by the chunk at `chunk_index`.
+        ///
+        /// \throws std::out_of_range if the chunk index is invalid
         size_t chunk_elems(size_t chunk_index) const
         {
             auto chunk_size = this->chunk_size(chunk_index);
             assert(chunk_size % sizeof(T) == 0);
             return chunk_size / sizeof(T);
         }
+        ///@}
 
+
+        /// \name Data access
+        ///@{
 
         /// Retrieves and decompresses a chunk of data into the provided buffer.
         ///
@@ -632,8 +675,8 @@ NAMESPACE_COMPRESSED_IMAGE
                             chunk_idx
                         );
                     }
-                }
-                * m_schunk
+                },
+                *m_schunk
             );
         }
 
@@ -751,12 +794,20 @@ NAMESPACE_COMPRESSED_IMAGE
                 *m_schunk
             );
         }
+        ///@}
+
+        /// \name Comparison
+        ///@{
 
         /// Equality operators, compares pointers to check for equality
         bool operator==(const channel<T>& other) const noexcept
         {
             return this == &other;
         }
+        ///@}
+
+        /// \name Advanced
+        ///@{
 
         /// \brief Create a compression context for the given codec.
         ///
@@ -768,6 +819,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param compression_level The compression level. Only used when the codec is cpu-based
         /// \param block_size The block size for the compressed data.
         /// \param gpu_device The GPU device to use for compression/decompression. Only used when the codec is gpu-based
+        /// \param row_stride The scanline stride passed to the gpu filter pipeline. 0 leaves it unset.
         static compression_context_var create_compression_context(
             const enums::codec codec,
             const size_t num_threads,
@@ -799,6 +851,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 };
             }
         }
+        ///@}
 
     private
     :

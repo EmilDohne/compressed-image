@@ -26,6 +26,24 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief The default storage class for a cpu compressed chunk.
         using cpu_chunk = util::default_init_vector<std::byte>;
 
+        /// \brief Create an independent copy of `value`.
+        ///
+        /// Types that own device memory (e.g. `cuda::compressed_chunk`) are move-only and expose a
+        /// `clone()` instead of a copy constructor; plain host types are simply copied. This picks
+        /// whichever is available so the chunk containers can be deep-copied generically.
+        template <typename _value_type>
+        [[nodiscard]] _value_type clone_value(const _value_type& value)
+        {
+            if constexpr (requires { value.clone(); })
+            {
+                return value.clone();
+            }
+            else
+            {
+                return value;
+            }
+        }
+
         /// Mixin for representing a blosc2-style super-chunk for both cpu and gpu chunks.
         ///
         /// \tparam _gpu_container_type The type for a gpu compressed chunk
@@ -40,22 +58,12 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Checks whether the chunk at `index` is a gpu/cpu chunk
             ///
-            /// \parm index The chunk index
+            /// \param index The chunk index
             ///
-            /// \throws std::runtime_error if the chunk index is not valid
+            /// \throws std::out_of_range if the chunk index is not valid
             bool is_gpu_chunk(size_t index) const
             {
-                if (index > m_chunks.size() - 1)
-                {
-                    throw std::runtime_error(
-                        std::format(
-                            "Invalid chunk index {}, can at most index up to {}",
-                            index,
-                            m_chunks.size() - 1
-                        )
-                    );
-                }
-
+                this->validate_chunk_index(index);
                 return std::holds_alternative<_gpu_container_type>(m_chunks.at(index));
             };
 
@@ -449,6 +457,30 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
         protected:
+            /// \brief Deep-copy the chunk storage.
+            ///
+            /// Chunks holding device memory cannot be copy-constructed, so each one is cloned through
+            /// `clone_value` (a device-to-device memcpy for gpu chunks, a plain copy for cpu chunks).
+            /// Used by the `clone()` of the derived schunk types.
+            [[nodiscard]] std::vector<std::variant<_cpu_container_type, _gpu_container_type>> clone_chunks() const
+            {
+                std::vector<std::variant<_cpu_container_type, _gpu_container_type>> chunks;
+                chunks.reserve(m_chunks.size());
+                for (const auto& chunk_val : m_chunks)
+                {
+                    chunks.push_back(
+                        std::visit(
+                            [](const auto& held) -> std::variant<_cpu_container_type, _gpu_container_type>
+                            {
+                                return clone_value(held);
+                            },
+                            chunk_val
+                        )
+                    );
+                }
+                return chunks;
+            }
+
             std::vector<std::variant<_cpu_container_type, _gpu_container_type>> m_chunks{};
             /// The maximum size a chunk is constrained to, in bytes. This will dictate the size of all chunks from
             ///  0 - (this->m_chunks.size() - 1). The last chunk may be any other size smaller than or equal to this value.
@@ -458,7 +490,9 @@ NAMESPACE_COMPRESSED_IMAGE
             /// Validate the chunk index throwing a std::out_of_range if the index is not valid.
             void validate_chunk_index(size_t index) const
             {
-                if (index > m_chunks.size() - 1)
+                // Deliberately not `index > m_chunks.size() - 1`: that underflows on an empty
+                // schunk and lets every index through.
+                if (index >= m_chunks.size())
                 {
                     throw std::out_of_range(
                         std::format(

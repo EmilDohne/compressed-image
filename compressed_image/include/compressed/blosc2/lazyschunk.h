@@ -41,6 +41,25 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return std::holds_alternative<T>(this->value);
             }
+
+            /// \brief Create an independent copy of this chunk.
+            ///
+            /// Needed because `_storage_type` may own device memory and therefore be move-only,
+            /// which makes the whole `lazy_chunk` non-copyable. A lazy (single-value) chunk clones
+            /// for free.
+            [[nodiscard]] lazy_chunk clone() const
+            {
+                return lazy_chunk(
+                    std::visit(
+                        [](const auto& held) -> std::variant<_storage_type, T>
+                        {
+                            return clone_value(held);
+                        },
+                        this->value
+                    ),
+                    this->num_elements
+                );
+            }
         };
 
 
@@ -105,8 +124,21 @@ NAMESPACE_COMPRESSED_IMAGE
                 return *this;
             }
 
-            lazy_schunk(const lazy_schunk& other) = default;
-            lazy_schunk& operator=(const lazy_schunk& other) = default;
+            lazy_schunk(const lazy_schunk& other) = delete;
+            lazy_schunk& operator=(const lazy_schunk& other) = delete;
+
+            /// \brief Create an independent deep copy of this schunk.
+            ///
+            /// Copying is not available as a constructor because gpu chunks own device allocations;
+            /// see `schunk_mixin::clone_chunks`.
+            [[nodiscard]] lazy_schunk clone() const
+            {
+                lazy_schunk copy;
+                copy.m_chunks = this->clone_chunks();
+                copy.m_chunk_size = this->m_chunk_size;
+                copy.m_block_size = this->m_block_size;
+                return copy;
+            }
 
 
             /// Initialize a lazy super-chunk from the given value, has a near-zero
@@ -138,7 +170,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 if (remainder_bytes > 0)
                 {
-                    detail::lazy_chunk<T, gpu_chunk<T>> chunk = {value, remainder_bytes / sizeof(T)};
+                    detail::lazy_chunk<T, cpu_chunk> chunk = {value, remainder_bytes / sizeof(T)};
                     this->m_chunks.push_back(std::move(chunk));
                 }
             }

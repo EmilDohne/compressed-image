@@ -35,6 +35,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 			/// \param width The total width of the full image.
 			/// \param height The total height of the full image.
 			/// \param chunk_index The index of this chunk in the overall compressed image sequence.
+			/// \param chunk_size The size of a full chunk (in elements), used to map local indices back to image coordinates.
 			chunk_span(std::span<T> data, size_t width, size_t height, size_t chunk_index, size_t chunk_size)
 				: m_Data(data), m_ChunkSize(chunk_size), m_Width(width), m_Height(height), m_ChunkIndex(chunk_index) {};
 

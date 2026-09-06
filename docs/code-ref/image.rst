@@ -8,7 +8,7 @@ image
 
 The ``compressed::image<T>`` is a container of multiple :ref:`channel_struct`, it maps these channels by channel name
 and can additionally store arbitrary image metadata. It also supports reading directly into the ``compressed::image<T>``
-for very memory efficient (and fast) file loading (with file writes TBD).
+for very memory efficient (and fast) file loading, as well as writing images back out to disk.
 
 
 Reading Images
@@ -35,10 +35,11 @@ scanline and tiled image formats.
 
     .. code-block:: python
         
+        import numpy as np
         import compressed_image as compressed
 
 
-        image = compressed.Image.read(np.uint8, "path/to/my/file")
+        image = compressed.Image.read(np.uint8, "path/to/my/file", 0)
 
 We can also do more advanced things such as specifying the subimage, channels and compression settings:
 
@@ -66,7 +67,7 @@ We can also do more advanced things such as specifying the subimage, channels an
                     filepath = "path/to/my/file",
                     subimage = 0,
                     channel_names = ["R", "G", "B", "A"],
-                    compression_codec = compressed.enums.Codec.blosclz,
+                    compression_codec = compressed.Codec.blosclz,
                     compression_level = 5
                 )
 
@@ -106,7 +107,7 @@ point.
 			}
 		};
 	
-	auto img = compressed::image::read<uint8_t>(
+	auto img = compressed::image<uint8_t>::read(
 		filepath, 
 		std::forward(postprocess),
 		0, // subimage
@@ -146,8 +147,8 @@ For example:
 
         image: compressed.Image = ...
 
-        // Set the source and destination space metadata, this is not managed by the compressed-image API, it also has no
-        // special meaning and any metadata is ignored entirely during parsing. This would just be for your convenience
+        # Set the source and destination space metadata, this is not managed by the compressed-image API, it also has no
+        # special meaning and any metadata is ignored entirely during parsing. This would just be for your convenience
         image.set_metadata(
             {
                 "OCIO_source_space": "linear",

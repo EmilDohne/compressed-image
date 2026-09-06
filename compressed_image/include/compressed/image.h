@@ -46,7 +46,14 @@ NAMESPACE_COMPRESSED_IMAGE
     template <typename T>
     struct image : public std::ranges::view_interface<image<T>>
     {
+        /// \name Types
+        ///@{
+
         using value_type = T;
+        ///@}
+
+        /// \name Construction and reading
+        ///@{
 
         image() = default;
         image(image&&) = default;
@@ -337,8 +344,13 @@ NAMESPACE_COMPRESSED_IMAGE
             m_channels = std::move(channels);
         }
 
+        ///@}
+
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
+
+        /// \name Construction and reading
+        ///@{
 
         /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
         ///
@@ -355,7 +367,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Example:
         /// \code{.cpp}
         /// std::filesystem::path filepath = "image.exr";
-        /// auto img = compressed::image::read<uint8_t>(filepath, 0, compressed::enums::codec::lz4, 5);
+        /// auto img = compressed::image<uint8_t>::read(filepath, 0, compressed::enums::codec::lz4, 5);
         /// \endcode
         ///
         /// \param filepath The file path of the image to read.
@@ -451,7 +463,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///			}
         ///		};
         ///
-        /// auto img = compressed::image::read<uint8_t>(
+        /// auto img = compressed::image<uint8_t>::read(
         ///		filepath,
         ///		std::forward(postprocess),
         ///		0, // subimage
@@ -549,7 +561,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
         /// }
         ///
-        /// auto img = compressed::image::read<uint8_t>(input_ptr, {0, 1, 2, 3});
+        /// auto img = compressed::image<uint8_t>::read(input_ptr, {0, 1, 2, 3});
         /// \endcode
         ///
         /// \param input_ptr The opened OIIO input pointer.
@@ -660,7 +672,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///		};
         ///
         /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
-        /// auto img = compressed::image::read<uint8_t>(
+        /// auto img = compressed::image<uint8_t>::read(
         ///		std::move(input_ptr),
         ///		std::forward(postprocess),
         ///		{ 0, 1, 2, 3}, // only read the RGBA channels
@@ -764,7 +776,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
         /// }
         ///
-        /// auto img = compressed::image::read<uint8_t>(std::move(input_ptr), {"R", "G", "B", "A"});
+        /// auto img = compressed::image<uint8_t>::read(std::move(input_ptr), {"R", "G", "B", "A"});
         /// \endcode
         ///
         /// \param input_ptr The opened OIIO input pointer.
@@ -858,7 +870,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///		};
         ///
         /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
-        /// auto img = compressed::image::read<uint8_t>(
+        /// auto img = compressed::image<uint8_t>::read(
         ///		std::move(input_ptr),
         ///		std::forward(postprocess),
         ///		{ 0, 1, 2, 3}, // only read the RGBA channels
@@ -915,6 +927,80 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
 
+        /// \brief Read a compressed image from an in-memory encoded image buffer via OpenImageIO.
+        ///
+        /// This is the in-memory counterpart to \ref read. Instead of a path on disk it takes a buffer
+        /// containing a full encoded image (e.g. the bytes of an `.exr`/`.png` file) and an OpenImageIO
+        /// IOProxy is used to decode it without touching the filesystem. See GitHub issue #7.
+        ///
+        /// \param buffer   The encoded image bytes.
+        /// \param format   Format/extension hint used to select the OpenImageIO reader, e.g. "exr", "png".
+        /// \param channelnames Channels to read; empty reads every channel of the subimage.
+        /// \param subimage The subimage to read.
+        /// \param compression_codec The codec used for compression, default is `codec::lz4`.
+        /// \param compression_level The compression level, default is `9`.
+        /// \param block_size The size of the blocks stored inside the chunks.
+        /// \param chunk_size The size of each individual chunk. Must be a multiple of sizeof(T).
+        /// \throws std::runtime_error / std::invalid_argument if the buffer cannot be decoded.
+        static image read_from_memory(
+            std::span<const std::byte> buffer,
+            const std::string& format,
+            std::vector<std::string> channelnames = {},
+            int subimage = 0,
+            enums::codec compression_codec = enums::codec::lz4,
+            size_t compression_level = 9,
+            size_t block_size = s_default_blocksize,
+            size_t chunk_size = s_default_chunksize
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+
+            // The IOMemReader must outlive every use of the ImageInput, so it lives in this scope and
+            // the delegated read() (which consumes the input fully) completes before we return.
+            // IOMemReader only reads from the buffer; the const_cast keeps this compatible with
+            // OpenImageIO versions whose constructor takes a non-const void*.
+            OIIO::Filesystem::IOMemReader memreader(
+                const_cast<void*>(static_cast<const void*>(buffer.data())), buffer.size());
+            OIIO::Filesystem::IOProxy* proxy = &memreader;
+
+            OIIO::ImageSpec config;
+            config.attribute("oiio:ioproxy", OIIO::TypeDesc::PTR, &proxy);
+
+            const std::string name_hint = "buffer." + format;
+            auto input_ptr = OIIO::ImageInput::open(name_hint, &config);
+            if (!input_ptr)
+            {
+                throw std::runtime_error(
+                    std::format("Unable to decode in-memory image (format hint '{}'): {}",
+                                format, OIIO::geterror()));
+            }
+
+            if (channelnames.empty())
+            {
+                if (!input_ptr->seek_subimage(subimage, 0))
+                {
+                    throw std::invalid_argument(
+                        std::format("In-memory image has no subimage {}", subimage));
+                }
+                channelnames = input_ptr->spec().channelnames;
+            }
+
+            return image<T>::read(
+                std::move(input_ptr),
+                std::move(channelnames),
+                subimage,
+                compression_codec,
+                compression_level,
+                block_size,
+                chunk_size
+            );
+        }
+
+        ///@}
+
+        /// \name Metadata
+        ///@{
+
         /// \brief Read the metadata from the openimageio pointer into a json representation
         /// \return The metadata encoded as json. This does not recursively parse jsons!
         static json_ordered read_oiio_metadata(const OIIO::ImageSpec& spec)
@@ -939,6 +1025,11 @@ NAMESPACE_COMPRESSED_IMAGE
             return detail::param_value::to_json(input_ptr->spec().extra_attribs);
         }
 
+        ///@}
+
+        /// \name Writing
+        ///@{
+
         /// \brief Write the image to disk via OpenImageIO.
         ///
         /// The output format is inferred from the file extension (e.g. `.exr`, `.tif`, `.png`).
@@ -950,7 +1041,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// Channel names (if set) and simple scalar metadata (string / integer / float) are written to
         /// the file; array-valued metadata is currently not written back
-        /// (see \ref detail::param_value::from_json).
+        /// (handled by the internal `detail::param_value` helpers).
         ///
         /// \param filepath The destination path; its extension selects the output format.
         /// \throws std::runtime_error if the image has no channels, the dtype is unsupported by
@@ -970,7 +1061,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::runtime_error(
                     std::format("Unable to write image to '{}': the element type is not supported by OpenImageIO.",
-                        filepath.string()));
+                                filepath.string()));
             }
 
             // Validate that all channels share one chunk layout (throws with a clear message if not);
@@ -982,7 +1073,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::runtime_error(
                     std::format("Unable to create an image writer for '{}': {}",
-                        filepath.string(), OIIO::geterror()));
+                                filepath.string(), OIIO::geterror()));
             }
 
             const int width = static_cast<int>(this->width());
@@ -1053,72 +1144,12 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// \brief Read a compressed image from an in-memory encoded image buffer via OpenImageIO.
-        ///
-        /// This is the in-memory counterpart to \ref read: instead of a path on disk it takes a buffer
-        /// containing a full encoded image (e.g. the bytes of an `.exr`/`.png` file) and an OpenImageIO
-        /// IOProxy is used to decode it without touching the filesystem. See GitHub issue #7.
-        ///
-        /// \param buffer   The encoded image bytes.
-        /// \param format   Format/extension hint used to select the OpenImageIO reader, e.g. "exr", "png".
-        /// \param channelnames Channels to read; empty reads every channel of the subimage.
-        /// \param subimage The subimage to read.
-        /// \throws std::runtime_error / std::invalid_argument if the buffer cannot be decoded.
-        static image read_from_memory(
-            std::span<const std::byte> buffer,
-            const std::string& format,
-            std::vector<std::string> channelnames = {},
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-
-            // The IOMemReader must outlive every use of the ImageInput, so it lives in this scope and
-            // the delegated read() (which consumes the input fully) completes before we return.
-            // IOMemReader only reads from the buffer; the const_cast keeps this compatible with
-            // OpenImageIO versions whose constructor takes a non-const void*.
-            OIIO::Filesystem::IOMemReader memreader(
-                const_cast<void*>(static_cast<const void*>(buffer.data())), buffer.size());
-            OIIO::Filesystem::IOProxy* proxy = &memreader;
-
-            OIIO::ImageSpec config;
-            config.attribute("oiio:ioproxy", OIIO::TypeDesc::PTR, &proxy);
-
-            const std::string name_hint = "buffer." + format;
-            auto input_ptr = OIIO::ImageInput::open(name_hint, &config);
-            if (!input_ptr)
-            {
-                throw std::runtime_error(
-                    std::format("Unable to decode in-memory image (format hint '{}'): {}",
-                        format, OIIO::geterror()));
-            }
-
-            if (channelnames.empty())
-            {
-                if (!input_ptr->seek_subimage(subimage, 0))
-                {
-                    throw std::invalid_argument(
-                        std::format("In-memory image has no subimage {}", subimage));
-                }
-                channelnames = input_ptr->spec().channelnames;
-            }
-
-            return image<T>::read(
-                std::move(input_ptr),
-                std::move(channelnames),
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
-            );
-        }
+        ///@}
 
 #endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
+
+        /// \name Channel management
+        ///@{
 
         /// Adds a compressed channel to the image.
         ///
@@ -1299,6 +1330,11 @@ NAMESPACE_COMPRESSED_IMAGE
             return extract_channel(index);
         }
 
+        ///@}
+
+        /// \name Statistics
+        ///@{
+
         /// \brief Prints statistical information about the image file structure.
         ///
         /// This function outputs various details about the compressed image,
@@ -1387,20 +1423,21 @@ NAMESPACE_COMPRESSED_IMAGE
             return static_cast<double>(uncompressed_bytes) / compressed_bytes;
         }
 
+        ///@}
 
-        // ---------------------------------------------------------------------------------------------------------------------
-        // Iterators
-        // ---------------------------------------------------------------------------------------------------------------------
+
+        /// \name Iteration
+        ///@{
 
         auto begin() noexcept { return m_channels.begin(); }
         auto begin() const noexcept { return m_channels.begin(); }
         auto end() noexcept { return m_channels.end(); }
         auto end() const noexcept { return m_channels.end(); }
+        ///@}
 
 
-        // ---------------------------------------------------------------------------------------------------------------------
-        // Accessors
-        // ---------------------------------------------------------------------------------------------------------------------
+        /// \name Channel access
+        ///@{
 
         /// Retrieves a reference to a channel by its index.
         ///
@@ -1553,6 +1590,11 @@ NAMESPACE_COMPRESSED_IMAGE
             throw std::invalid_argument(std::format("Unknown channelname '{}' encountered", channelname));
         }
 
+        ///@}
+
+        /// \name Image properties
+        ///@{
+
         /// Width of the Image
         size_t width() const noexcept
         {
@@ -1594,6 +1636,11 @@ NAMESPACE_COMPRESSED_IMAGE
             m_channel_names = _channelnames;
         }
 
+        ///@}
+
+        /// \name Metadata
+        ///@{
+
         /// Arbitrary user metadata, not authored or managed by image class, it's up to the caller to handle what goes in and comes out
         void metadata(const json_ordered& _metadata) noexcept
         {
@@ -1611,6 +1658,11 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             return m_metadata;
         }
+
+        ///@}
+
+        /// \name Performance tuning
+        ///@{
 
         /// Update the number of threads used internally by c-blosc2 for compression and decompression.
         /// This is automatically set when iterating through the images with compressed::for_each for example
@@ -1662,6 +1714,8 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             return block_size;
         }
+
+        ///@}
 
     private:
         struct ring_buffer_slot
@@ -1759,6 +1813,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param input_ptr The pointer to read the data from
         /// \param channelnames The channels to read from the file, non-existant channels throw std::out_of_range
         /// \param postprocess An optional postprocessing step to apply to the chunks before they get compressed.
+        /// \param subimage The subimage within the file to read.
         /// \param compression_codec The compression codec to apply
         /// \param compression_level The compression level to compress with
         /// \param block_size The block size to apply to the compressed data
@@ -2001,14 +2056,25 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param subimage The subimage to read
         /// \param chbegin The start channel to read
         /// \param chend The end channel to read
-        /// \param interleaved_buffer The buffer into which we will read the channels (before then interleaving).
-        ///							  must be sized to exactly fit nchannels * width * height
-        /// \param deinterleaved_buffer The buffers to deinterleave into, must be exactly of size nchannels with each
-        ///								sub-buffer being exactly width * height.
+        /// \param compression_codec The compression codec to apply
+
+        /// \param compression_level The compression level to compress with
+
+        /// \param block_size The block size to apply to the compressed data
+
+        /// \param ring_buffer The double-buffering ring used to stage interleaved and deinterleaved scanlines.
+
+        /// \param max_num_channels The largest number of channels any ring buffer slot must hold.
+
+        /// \param max_chunk_size The largest chunk size (in elements) any ring buffer slot must hold.
+
+        /// \param chunk_size_aligned The chunk size after alignment to whole scanlines.
+
         /// \param scanlines_per_chunk The number of scanlines that fit into one chunk (exactly).
-        /// \param contexts The contexts for compression, must be exactly nchannels amount
+
         /// \param schunks The schunks for compression, must be exactly nchannels amount
-        /// \param chunk_buffer A scratch buffer for compression (from which we copy).
+
+        /// \param postprocess An optional postprocessing step applied to each chunk before it is compressed.
         ///
         /// \throws std::invalid_argument if any of the above conditions is not met.
         template <bool read_tiles, typename PostProcess = std::nullopt_t>

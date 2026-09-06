@@ -12,7 +12,8 @@ It is written entirely using C++20 while also providing pre-built python binarie
 ## Features
 
 - Storing images as compressed buffers
-- Support for multiple compressions algorithms such as `lz4`, `zstd`, `blosclz` etc.
+- Support for multiple compression algorithms such as `lz4`, `zstd`, `blosclz` etc.
+- Optional GPU compression via CUDA/nvcomp, with automatic fallback to a cpu codec when no gpu is present
 - Reading files directly from disk into compressed chunks for low memory usage
 - Random access compression/decompression without having to decompress the entire image
 - Lazy image/channel representations with extremely low memory footprints
@@ -52,7 +53,7 @@ with the channels. For more detailed examples have a look at the `examples/` dir
 
 ### cpp
 ```cpp
-#include <compress/image.h>
+#include <compressed/image.h>
 
 auto image = compressed::image<uint8_t>::read("/some/file/path");
 // Retrieve the red channel from the image

@@ -1,0 +1,64 @@
+name: Docs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+     - master
+  pull_request:
+    branches:
+     - master
+
+jobs:
+  docs:
+    name: Build documentation
+    permissions:
+      actions: read
+      contents: read
+
+    runs-on: ubuntu-24.04
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install doxygen
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y doxygen
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    # This installs `compressed-image` from PyPI (see docs/requirements.txt), which is
+    # what makes sphinx.ext.autodoc able to import the module. It is the same thing
+    # Read the Docs does - the python half of the API reference therefore describes the
+    # last release rather than this checkout.
+    - name: Install python dependencies
+      run: python -m pip install -r docs/requirements.txt
+
+    # Mirrors what docs/CMakeLists.txt does, without needing vcpkg/OpenImageIO/CUDA:
+    # doxygen only ever reads the headers, and sphinx only ever reads doxygen's XML.
+    - name: Generate doxygen XML
+      run: |
+        mkdir -p build/docs
+        sed -e "s|@DOXYGEN_INPUT_DIR@|${{ github.workspace }}/compressed_image|g" \
+            -e "s|@DOXYGEN_OUTPUT_DIR@|${{ github.workspace }}/build/docs|g" \
+            docs/Doxyfile.in > build/Doxyfile
+        doxygen build/Doxyfile
+
+    # -W turns every sphinx warning into an error: a broken :ref:, a doxygen directive
+    # that matches nothing, or malformed rst all fail the build here rather than
+    # silently shipping an empty page.
+    - name: Build sphinx docs
+      run: |
+        python -m sphinx -b html -W --keep-going \
+          -D breathe_projects.CompressedImage=${{ github.workspace }}/build/docs \
+          docs build/sphinx
+
+    - name: Upload rendered docs
+      uses: actions/upload-artifact@v4
+      with:
+        name: docs-html
+        path: build/sphinx
+        retention-days: 7

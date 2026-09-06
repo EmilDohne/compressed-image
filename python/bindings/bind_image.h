@@ -585,8 +585,12 @@ the image metadata which will store additional information.
             {
                 // Materialise the channels into a python list and iterate that; the list keeps the
                 // aliasing channel handles (and therefore the image) alive for the iterator's lifetime.
+                //
+                // Deliberately no py::keep_alive<0, 1>: the ownership above already covers it, and the
+                // returned object is a builtin list_iterator, which cannot be weak-referenced - pybind11
+                // implements keep_alive via a weakref and would raise TypeError on every iteration.
                 return py::iter(py::cast(self->channels()));
-            }, py::keep_alive<0, 1>(), R"doc(
+            }, R"doc(
 Iterate over the channels of the image in logical order, yielding compressed_image.Channel instances.
             )doc")
 

@@ -12,3 +12,4 @@ code reference
    channel.rst
    enums.rst
    iterators.rst
+   functions.rst

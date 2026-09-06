@@ -8,7 +8,7 @@ example: `Modify image structure`
 ====================================
 
 
-.. tab:: C++
+.. tab:: c++
 	
 	Relevant documentation links:
 
@@ -17,7 +17,7 @@ example: `Modify image structure`
 	.. literalinclude:: ../../examples/modifying_image/main.cpp
 	   :language: cpp
 
-.. tab:: Python
+.. tab:: python
 
 	Relevant documentation links:
 

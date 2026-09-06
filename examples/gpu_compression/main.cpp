@@ -1,57 +1,82 @@
 
-#include <string>
-#include <filesystem>
-#include <algorithm>
-#include <execution>
+#include <cstdint>
+#include <iostream>
+#include <numeric>
+#include <span>
+#include <vector>
 
 #include <compressed/channel.h>
+#include <compressed/enums.h>
+#include <compressed/gpu_util.h>
+#include <compressed/cuda/gpu.h>
 
 
 auto main() -> int
 {
-	// The compressed_image API provides multiple ways of generating lazy chunks to represent sparse data. This generates
-	// chunks represented by a single value that take up just a couple of bytes. This method is especially useful when you
-	// are planning to fill the channel with sparse data to then pass along to an image or somewhere else.
-	auto channel_zeros = compressed::channel<uint16_t>::zeros(1920, 1080);
-	auto channel_full = compressed::channel<uint16_t>::full(1920, 1080, 65535 /* fill value */);
-
-	// We can also directly mirror another channel, this doesn't have to be a lazy channel!
-	auto channel_zeros_like = compressed::channel<uint16_t>::zeros_like(channel_zeros);
-	auto channel_full_like = compressed::channel<uint16_t>::full_like(channel_full, 24 /* fill value */);
-
-	// When working with these lazy channels one has to slightly rethink how they approach modifying chunks within a 
-	// channel. This is because the usual `set_chunk` method will actually trigger a non-lazy chunk to be generated using
-	// up more memory and being slower
+	// The *_gpu codecs hand the compression work to an NVIDIA gpu via nvcomp. They are always safe to select:
+	// if there is no gpu, or the CUDA runtime cannot be loaded, they fall back to a cpu equivalent
+	// (zstd_gpu -> zstd, lz4_gpu -> lz4, cascaded_gpu -> lz4 etc.) so this example runs either way.
 	//
-	// So instead of:
-	for ([[maybe_unused]] auto chunk : channel_zeros)
+	// Querying availability is therefore optional - it is only useful if you want to report which path was
+	// taken, or to pick a different chunk size / codec when you know you are on the cpu fallback.
+	if (compressed::gpu::is_available() && compressed::cuda::is_available())
 	{
-		// modify the chunk
-	}
-
-	// One should instead do the following:
-
-	// Generate a vector with uninitialized data since we'll set it directly after.
-	compressed::util::default_init_vector<uint16_t> chunk_buffer(channel_zeros.chunk_size());
-
-	for (size_t chunk_idx = 0; chunk_idx < channel_zeros.num_chunks(); ++chunk_idx)
-	{
-		// Only conditionally modify the chunk, do this to avoid breaking the laziness of chunks unless necessary. 
-		if (true /*some arbitrary condition*/)
+		std::cout << "CUDA available, using the gpu codec path. Devices:\n";
+		for (const auto& name : compressed::cuda::device_names())
 		{
-			// Note: we need to ensure this is set to chunk_elems(chunk_idx) as the last chunk of an channel may be smaller
-			// than the rest of the chunks in the channel, this way we don't have to worry about the chunk size.
-			std::span<uint16_t> chunk_span(chunk_buffer.data(), channel_zeros.chunk_elems(chunk_idx));
-
-			channel_zeros.get_chunk(chunk_span, chunk_idx);
-
-			// modify the data to your hearts content
-
-			channel_zeros.set_chunk(chunk_span, chunk_idx);
+			std::cout << "  - " << name << '\n';
 		}
 	}
+	else
+	{
+		std::cout << "No CUDA device available, the gpu codec will fall back to its cpu equivalent.\n";
+	}
 
-	// While lazy chunks are mentioned as a good way of generating sparse data they are also generally the fastest way to 
-	// initialize a channel you are planning to populate fully as it is very cheap to instantiate and you only pay the 
-	// memory price as you go!
+	// Some data to compress. A gradient compresses well and is cheap to verify.
+	constexpr size_t width = 2048;
+	constexpr size_t height = 2048;
+
+	std::vector<uint16_t> data(width * height);
+	std::iota(data.begin(), data.end(), uint16_t{0});
+
+	// Constructing a channel with a gpu codec looks exactly like constructing one with a cpu codec - the
+	// back-end (nvcomp vs c-blosc2) is picked from the codec and is otherwise transparent.
+	auto channel = compressed::channel<uint16_t>(
+		std::span<const uint16_t>(data),
+		width,
+		height,
+		compressed::enums::codec::zstd_gpu
+	);
+
+	std::cout << "Uncompressed: " << channel.uncompressed_size() << " bytes\n";
+	std::cout << "Compressed:   " << channel.compressed_bytes() << " bytes\n";
+
+	// Round-tripping is lossless regardless of which codec (or which back-end) was used.
+	const auto decompressed = channel.get_decompressed();
+	if (decompressed != data)
+	{
+		std::cerr << "Round-trip mismatch!\n";
+		return 1;
+	}
+	std::cout << "Round-trip verified.\n";
+
+	// If you have more than one gpu you can pin a channel to a specific device by passing its index as the
+	// last constructor argument. The index is the position in the array returned by
+	// compressed::cuda::device_names() / compressed::cuda::devices().
+	if (compressed::cuda::is_available() && compressed::cuda::device_count() > 1)
+	{
+		auto on_second_device = compressed::channel<uint16_t>(
+			std::span<const uint16_t>(data),
+			width,
+			height,
+			compressed::enums::codec::zstd_gpu,
+			9,                                  // compression level
+			compressed::s_default_blocksize,
+			compressed::s_default_chunksize,
+			1                                   // gpu device index
+		);
+		std::cout << "Also compressed on device 1: " << on_second_device.compressed_bytes() << " bytes\n";
+	}
+
+	return 0;
 }

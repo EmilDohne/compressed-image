@@ -1,2 +1,2 @@
-add_executable(lazy_channels main.cpp)
-target_link_libraries(lazy_channels PRIVATE compressed_image)
+add_executable(gpu_compression main.cpp)
+target_link_libraries(gpu_compression PRIVATE compressed_image)

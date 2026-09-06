@@ -23,14 +23,22 @@ where a ``block`` is the unit being compressed, this is typically quite small, b
 highest level that is transparent to the user, this is the container that you as a user would set. While a channel contains
 all the ``chunks`` for a single channel.
 
-This compression/decompression logic is handled by `c-blosc2 <https://github.com/Blosc/c-blosc2>`_.
+This compression/decompression logic is handled by one of two back-ends, selected by the codec you pick:
+`c-blosc2 <https://github.com/Blosc/c-blosc2>`_ for the cpu codecs and
+`nvcomp <https://developer.nvidia.com/nvcomp>`_ (CUDA) for the ``*_gpu`` codecs. The chunk/block layout
+described above is the same either way, so the choice of back-end is transparent to your code.
 
 
 Compression codecs
 *******************
 
-The ``compressed-image`` api currently exposes the following compression codecs (with more to potentially follow in the 
-future):
+The ``compressed-image`` api exposes the following compression codecs. The ``*_gpu`` codecs require an NVIDIA
+gpu and the CUDA runtime, but **fall back gracefully to a cpu equivalent** when neither is available, so they
+are always safe to select. See :ref:`best_practices` for guidance on when a gpu codec is worth reaching for,
+and :ref:`gpu_queries` for how to check up front whether the gpu path will be taken.
+
+cpu codecs
+===========
 
 - ``blosclz``
 	- Custom flavor of lz (Lempel-Ziv) based on FastLZ.
@@ -44,6 +52,23 @@ future):
 	- Unlike the other codecs mentioned here, zstd optimizes for compression ratio, trading off speed. This should be used
 	  when in a heavily memory-constrained environment where performance is less important. You can expect
 	  ~5-10x compression ratios at low-moderate compression/decompression speed.
+
+gpu codecs
+===========
+
+- ``lz4_gpu``
+	- GPU variant of ``lz4``, higher throughput than the cpu implementation. Falls back to ``lz4``.
+- ``snappy_gpu``
+	- GPU snappy; fast with moderate compression ratios. Falls back to ``lz4``.
+- ``zstd_gpu``
+	- GPU variant of ``zstd``, higher throughput than the cpu implementation. Falls back to ``zstd``.
+- ``deflate_gpu``
+	- GPU variant of deflate. Falls back to ``zstd``.
+- ``gdeflate_gpu``
+	- A bit-swizzled variant of deflate, optimized for gpu throughput. Falls back to ``zstd``.
+- ``cascaded_gpu``
+	- A scheme built from several simple ones (run-length encoding, bitpacking and delta). Strong on
+	  piecewise-constant data such as id or mask channels. Falls back to ``lz4``.
 
 Blocks and Chunks
 *******************

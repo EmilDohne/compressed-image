@@ -9,6 +9,7 @@ Note: This header should only ever be included on a machine that also has the cu
 
 #pragma once
 
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -127,7 +128,11 @@ NAMESPACE_COMPRESSED_IMAGE
             using cuda_host_unregister_t = decltype(&cudaHostUnregister);;
 
             using cuda_memcpy_t = decltype(&cudaMemcpy);
-            using cuda_memcpy_async_t = decltype(&cudaMemcpyAsync);
+            // Spelled out rather than deduced with decltype: as of CUDA 13 cuda_runtime.h adds a
+            // templated `cudaMemcpyAsync` overload taking cudaMemcpyAttributes*, so the name is an
+            // overload set and `&cudaMemcpyAsync` has no unique type to deduce from.
+            using cuda_memcpy_async_t =
+                cudaError_t(CUDARTAPI*)(void*, const void*, size_t, enum cudaMemcpyKind, cudaStream_t);
             using cuda_stream_sync_t = decltype(&cudaStreamSynchronize);
 
             using cuda_get_mempool_t = decltype(&cudaDeviceGetDefaultMemPool);
@@ -391,16 +396,38 @@ NAMESPACE_COMPRESSED_IMAGE
         inline cuda_api::cuda_api()
         {
 #if defined(_WIN32)
-            // Targets the 64-bit Runtime API for CUDA 12
-            const std::string cuda_name = "cudart64_12.dll";
+            // The 64-bit runtime API dll carries the toolkit major in its name and there is no
+            // unversioned alias, so probe the supported majors newest-first rather than pinning one.
+            // The runtime is loaded dynamically precisely so the binary is not tied to the toolkit it
+            // was built against, and hardcoding a single major silently disabled all gpu support on
+            // machines with any other cuda version installed.
+            constexpr std::array<std::string_view, 3> cuda_candidates = {
+                "cudart64_13.dll", "cudart64_12.dll", "cudart64_11.dll"
+            };
 #elif defined(__linux__)
-            const std::string cuda_name = "libcudart.so";
+            constexpr std::array<std::string_view, 1> cuda_candidates = {"libcudart.so"};
 #else
-            const std::string cuda_name;
+            constexpr std::array<std::string_view, 0> cuda_candidates = {};
 #endif
 
-            handle_ = proc::load_library(cuda_name);
-            if (!handle_) return;
+            std::string cuda_name;
+            for (const auto candidate : cuda_candidates)
+            {
+                handle_ = proc::load_library(std::string(candidate), /* quiet */ true);
+                if (handle_)
+                {
+                    cuda_name = candidate;
+                    break;
+                }
+            }
+
+            if (!handle_)
+            {
+                get_logger()->warn(
+                    "Failed to load the cuda runtime library; gpu compression will be unavailable."
+                );
+                return;
+            }
 
 #define LOAD(fn, member) member = proc::get_symbol<decltype(member)>(handle_, #fn, cuda_name)
 

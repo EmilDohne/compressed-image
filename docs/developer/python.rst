@@ -34,31 +34,81 @@ Build steps
 
 This takes care of configuring the cmake project (the first command) and then building the output dir ``build``
 
-Once this is done, you should now be left with a folder tree roughly as follows:
+Once this is done, the build assembles a complete, importable package inside the build tree,
+mirroring the layout of the installed wheel:
 
 .. code-block:: none
 
     compressed-image/
         build/
             python/
-                ...
-                compressed_image.cpxxx-os_xxxxx.pyd/so/dylib
+                compressed_image/
+                    __init__.py
+                    py.typed
+                    _stubs/
+                    lib/
+                        compressed_image.cpxxx-os_xxxxx.pyd/so/dylib
+                        compressed_xxx_plugin.dll/so       (if the cuda filter kernels are enabled)
+                        nvcomp64_5.dll / libnvcomp.so
+
+Everything the module loads at runtime - the cuda filter plugins and the nvcomp
+redistributable, both of which are opened by bare filename - is copied in next to the
+extension, so nothing has to be assembled by hand.
+
+.. note::
+
+    Multi-config generators (Visual Studio) nest one level deeper:
+    ``build/python/<Config>/compressed_image/...``
+
+The only thing that needs to be on ``sys.path`` is the ``build/python`` directory.
 
 Testing the python bindings
 =============================
 
-Testing of the python bindings is done via `pytest <https://pypi.org/project/pytest/>`_, if you followed the build steps above you should have a ``compressed_image.cpxxx-xxx_xxx.pyd/so/dylib`` in the build directory. To then test these you should go to the ``python/test`` directory and execute pytest:
+Testing of the python bindings is done via `pytest <https://pypi.org/project/pytest/>`_. Run it
+from the root of the repository:
 
-.. note:: 
+- ``cd <dir/to/compressed-image>``
+- ``pytest python/test``
 
-    If you are not testing via cibuildwheel (i.e. following the previous and this step) you will likely have to copy the .pyd file as well as any ``.dll``/``.so``/``.dylib`` files into the ``test/`` directory so pytest can import your built module. This step has to be repeated whenever you rebuild
+That is the whole procedure - no copying files around, and nothing to redo after a rebuild. A
+``conftest.py`` at the root of the repository locates the newest local build tree and puts it on
+``sys.path`` for you. It searches ``build/python``, ``build/*/python``, ``bin-int/*/*/python``
+(what the cmake presets produce), ``out/build/*/python`` and ``cmake-build-*/python``.
 
-- ``cd <dir/to/compressed-image>/python/test``
-- ``pytest``
+If your build directory is somewhere else, point at it explicitly:
+
+- Windows (PowerShell): ``$env:COMPRESSED_IMAGE_BUILD_DIR = "<dir/to/build>"``
+- macOS / Linux: ``export COMPRESSED_IMAGE_BUILD_DIR=<dir/to/build>``
+
+.. note::
+
+    If ``compressed-image`` is pip-installed in the active environment, the conftest leaves it
+    alone and the tests run against the installed package - which is what lets cibuildwheel test
+    the wheel it just built. Setting ``COMPRESSED_IMAGE_BUILD_DIR`` overrides that and forces the
+    build tree to be used.
 
 This will now run the test suite and you should be good to go!
 
 Whenever you change something you may either need to run the build commands above (if you changed the cpp source code) or just rerun pytest if you only changed the test suite. Good luck! 
+
+Running the examples or a REPL against your build
+==================================================
+
+The ``conftest.py`` above only applies to pytest. To use your build from a plain script or an
+interactive session, put the same directory on ``PYTHONPATH``:
+
+- Windows (PowerShell): ``$env:PYTHONPATH = "build/python"``
+- macOS / Linux: ``export PYTHONPATH=build/python``
+
+``python examples/lazy_channels/main.py`` and friends then run against your build.
+
+.. warning::
+
+    Do not rely on running ``python`` from the root of the repository without either of these.
+    The repository contains a ``compressed_image/`` directory of C++ headers which python will
+    happily treat as an empty namespace package, giving confusing ``AttributeError``\ s rather
+    than a clean import failure.
 
 Building the wheel
 *****************************
@@ -69,7 +119,7 @@ For building wheels the process is quite similar to the build but even easier!
 
 ``cd <dir/to/compressed-image>``
 
-``py -m pip install cibuildhweel`` (if not already done)
+``py -m pip install cibuildwheel`` (if not already done)
 
 ``cibuildwheel``
 

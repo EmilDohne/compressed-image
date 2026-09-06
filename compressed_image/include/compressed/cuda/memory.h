@@ -232,6 +232,42 @@ NAMESPACE_COMPRESSED_IMAGE
                 return cuda_device_buffer_async::from_host(std::span<T>(buffer.begin(), buffer.end()));
             }
 
+            /// \brief Allocate an independent device buffer of the same size and copy this one into it.
+            ///
+            /// The copy is a device-to-device memcpy on `cudaStreamPerThread`; the data never round-trips
+            /// through the host. An empty buffer clones to an empty buffer.
+            ///
+            /// This exists because the buffer owns its device allocation and is therefore move-only - a
+            /// copy has to be requested explicitly.
+            [[nodiscard]] cuda_device_buffer_async clone() const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                if (!this->data)
+                {
+                    return cuda_device_buffer_async{};
+                }
+
+                void* raw = nullptr;
+                cuda_api::instance().malloc_async(raw, this->bytes(), cudaStreamPerThread);
+
+                auto copy = cuda_device_buffer_async<T>{
+                    cuda_device_ptr_async<T>(
+                        static_cast<T*>(raw),
+                        detail::device_deleter_async{cudaStreamPerThread}
+                    ),
+                    this->size
+                };
+
+                cuda_api::instance().memcpy_async(
+                    copy.get_raw(),
+                    this->get_raw(),
+                    this->bytes(),
+                    cudaMemcpyDeviceToDevice
+                );
+
+                return copy;
+            }
+
             /// \brief memcpy the gpu buffer into `buffer`.
             ///
             /// \throws std::invalid_argument if the size of `buffer` does not match the size of the gpu buffer.

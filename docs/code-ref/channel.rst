@@ -27,7 +27,7 @@ or recompression.
         // This will iterate through all the chunks of the channel, decompressing and recompressing
         // them, reusing the same internal buffer. On dereference you get a chunk
         // span which is a std::span<T> with additional metadata for e.g. finding the x and y coordinate
-        for (compressed::container::chunk_span<T> chunk : channel)
+        for (compressed::container::chunk_span<T> chunk : my_channel)
         {
             for (auto& [index, pixel] : std::views::enumerate(chunk))
             {
@@ -69,10 +69,10 @@ Lazy channels
 
 The ``compressed::channel<T>`` additionally has support for lazy channels. These can be created via e.g.
 
-``compressed::channel<T>::zeros``
-``compressed::channel<T>::zeros_like``
-``compressed::channel<T>::full``
-``compressed::channel<T>::full_like``
+- ``compressed::channel<T>::zeros``
+- ``compressed::channel<T>::zeros_like``
+- ``compressed::channel<T>::full``
+- ``compressed::channel<T>::full_like``
 
 Lazy channels are channels which store a single value per-chunk until that chunk is filled. This is especially efficient
 for largely sparse data and is used extensively by the `cryptomatte-api <https://github.com/EmilDohne/cryptomatte-api>`_. 
@@ -95,7 +95,7 @@ we can just store a single value for all chunks outside of this mask area.
         std::vector<T> buffer(lazy_channel.chunk_elems());
 
         // Iterate over all the chunks and modify only specific ones.
-        for (size_t i = 0; i < lazy_channel.num_chunks())
+        for (size_t i = 0; i < lazy_channel.num_chunks(); ++i)
         {
             if (/* some arbitrary condition is true */)
             {
@@ -105,7 +105,7 @@ we can just store a single value for all chunks outside of this mask area.
                 // we do not try to set too much data.
                 std::span<T> chunk_span(buffer.begin(), buffer.begin() + lazy_channel.chunk_elems(i));
 
-                // Setting this to a span which does not have the size compressed::channel<T>::chun_elems(index)
+                // Setting this to a span which does not have the size compressed::channel<T>::chunk_elems(index)
                 // would raise an exception here.
                 lazy_channel.set_chunk(chunk_span, i);
             }
@@ -126,7 +126,7 @@ we can just store a single value for all chunks outside of this mask area.
         channel = compressed.Channel.zeros(np.float16, width = 2048, height = 2048)
 
         # Now we can iterate over all the channels and only modify specific ones
-        for chunk_idx in range(channel.num_chunks())
+        for chunk_idx in range(channel.num_chunks()):
             if some_condition:
                 decompressed = channel.get_chunk(chunk_idx)
 
@@ -134,7 +134,7 @@ we can just store a single value for all chunks outside of this mask area.
                 decompressed[:] = 100
 
                 # Now ensure we set back the chunk, as otherwise the data will not update!
-                channel.set_chunk(chnk_ix, decompressed)
+                channel.set_chunk(chunk_idx, decompressed)
 
     
 

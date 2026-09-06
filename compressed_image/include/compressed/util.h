@@ -143,6 +143,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		/// \tparam T the type representing the image data
 		/// \param chunk_size the size of a single chunk (in bytes)
 		/// \param width the width of a single scanline (in elements)
+		/// \param tile_height the height of a single tile (in scanlines)
 		template <typename T>
 		size_t align_chunk_to_tile_elems(size_t width, size_t tile_height, size_t chunk_size)
 		{
@@ -196,6 +197,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		/// \tparam T the type representing the image data
 		/// \param chunk_size the size of a single chunk (in bytes)
 		/// \param width the width of a single scanline (in bytes)
+		/// \param tile_height the height of a single tile (in scanlines)
 		template <typename T>
 		size_t align_chunk_to_tile_bytes(size_t width, size_t tile_height, size_t chunk_size)
 		{

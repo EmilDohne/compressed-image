@@ -2,56 +2,63 @@
 
 add_library(compressed_image INTERFACE)
 target_include_directories(compressed_image INTERFACE
-   include
-   ${CUDAToolkit_INCLUDE_DIRS}
+        include
+        ${CUDAToolkit_INCLUDE_DIRS}
 )
 target_link_libraries(compressed_image INTERFACE
-   blosc2_static
-   blosc2_include
-   nlohmann_json
-   OpenImageIO::OpenImageIO
-   compressed::nvcomp_headers
-   spdlog::spdlog_header_only
-   compressed::bs_thread_pool
+        blosc2_static
+        compressed::blosc2_include
+        nlohmann_json
+        OpenImageIO::OpenImageIO
+        compressed::nvcomp_headers
+        spdlog::spdlog_header_only
+        compressed::bs_thread_pool
 )
 
+# `enums.h` pulls in <OpenImageIO/half.h> and the library instantiates half<->float conversions, but
+# the conversion tables (imath_half_to_float_table) live in Imath itself, so it has to be linked
+# explicitly. The target is provided by OpenImageIO's config, which does find_dependency(Imath).
+if (TARGET Imath::Imath)
+    target_link_libraries(compressed_image INTERFACE Imath::Imath)
+endif ()
+
 if (MSVC)
-   target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX)
+    target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX)
 endif ()
 
 if (COMPRESSED_IMAGE_HAVE_OIIO)
-   target_compile_definitions(compressed_image INTERFACE COMPRESSED_IMAGE_OIIO_AVAILABLE)
+    target_compile_definitions(compressed_image INTERFACE COMPRESSED_IMAGE_OIIO_AVAILABLE)
 endif ()
 
 
 # Crank up warning levels on both MSVC, Clang and GCC
 if (COMPRESSED_IMAGE_EXTENDED_WARNINGS)
-   if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-      target_compile_options(
-         compressed_image
-         INTERFACE
-         -Wall
-         -Werror
-         -Wextra
-      )
-   elseif (CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
-      target_compile_options(
-         compressed_image
-         INTERFACE
-         /W4
-         /WX
-         /w44062
-         /w44464
-         /w45264
-      )
-   endif ()
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(
+                compressed_image
+                INTERFACE
+                -Wall
+                -Werror
+                -Wextra
+        )
+    elseif (CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
+        target_compile_options(
+                compressed_image
+                INTERFACE
+                /W4
+                /WX
+                /w44062
+                /w44464
+                /w45264
+        )
+    endif ()
 endif ()
 
 # Enable sanitizers unless on macOS (not supported) or Windows (github runners run out of memory). 
 # These are for our CI runs only and should be ignored by users.
 if (_COMPRESSED_IMAGE_SANITIZE_FLAGS AND NOT APPLE)
-   if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-      target_compile_options(compressed_image INTERFACE -fsanitize=address,leak,undefined)
-      target_link_options(compressed_image INTERFACE -fsanitize=address,leak,undefined)
-   endif ()
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(compressed_image INTERFACE -fsanitize=address,leak,undefined)
+        target_link_options(compressed_image INTERFACE -fsanitize=address,leak,undefined)
+    endif ()
 endif ()

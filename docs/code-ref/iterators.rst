@@ -24,7 +24,7 @@ the ``chunk`` is obtained by dereferencing the iterator (``operator*``), returni
 a view into the corresponding chunk of data in the channel. 
 
 
-.. doxygenstruct:: NAMESPACE_COMPRESSED_IMAGE::channel_iterator
+.. doxygenstruct:: compressed::channel_iterator
     :members:
     :undoc-members:
 
@@ -66,7 +66,7 @@ Here is an example of how to iterate through a channel and compute pixel values 
     A `chunk_span` is only valid for the lifetime of the iterator it was obtained from. 
     Do **not** store or use a ``chunk_span`` after the loop or iterator scope has ended.
 
-.. doxygenstruct:: NAMESPACE_COMPRESSED_IMAGE::container::chunk_span
+.. doxygenstruct:: compressed::container::chunk_span
     :members:
     :undoc-members:
 

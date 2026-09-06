@@ -170,7 +170,7 @@ class Channel:
     def uncompressed_size(self) -> int:
         ...
         
-    def update_nthreads(self, nthreads: typing.SupportsInt, block_size: typing.SupportsInt = 32_768) -> None:
+    def update_nthreads(self, nthreads: typing.SupportsInt) -> None:
         ...
 
     def __repr__(self) -> str:

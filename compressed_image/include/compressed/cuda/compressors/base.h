@@ -138,6 +138,23 @@ NAMESPACE_COMPRESSED_IMAGE
             compressed_chunk(compressed_chunk&&) noexcept = default;
             compressed_chunk& operator=(compressed_chunk&&) noexcept = default;
 
+            /// \brief Create an independent copy of this chunk.
+            ///
+            /// Copy construction is deleted because the chunk owns a device allocation; this named
+            /// method makes the cost explicit. The compressed bytes are duplicated with a
+            /// device-to-device memcpy, everything else is plain host data.
+            [[nodiscard]] compressed_chunk clone() const
+            {
+                return compressed_chunk(
+                    this->compressed_data.clone(),
+                    this->compressed_block_sizes,
+                    this->uncompressed_block_sizes,
+                    this->context,
+                    this->filters,
+                    this->constant_value
+                );
+            }
+
             [[nodiscard]] size_t csize() const
             {
                 return this->compressed_data.bytes();

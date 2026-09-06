@@ -15,9 +15,11 @@ target_include_directories(compressed_fmap_plugin PRIVATE
    ${CUDAToolkit_INCLUDE_DIRS}
 )
 
-# Set warnings and optimization rules strictly aligning with your compiler selections
+# Set warnings and optimization rules strictly aligning with your compiler selections.
+# /Zc:preprocessor is required: from CUDA 13 on, CCCL is pulled into every .cu translation
+# unit and refuses to compile under MSVC's traditional preprocessor.
 if (MSVC)
-   target_compile_options(compressed_fmap_plugin PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/MP>)
+   target_compile_options(compressed_fmap_plugin PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/MP,/Zc:preprocessor>)
 else ()
    target_compile_options(compressed_fmap_plugin PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fPIC>)
 endif ()
