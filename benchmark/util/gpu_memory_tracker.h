@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <atomic>
@@ -19,7 +20,10 @@ public:
             {
                 std::lock_guard<std::mutex> lock(get_mutex());
                 get_map()[ptr] = size;
-                get_total_bytes().fetch_add(size, std::memory_order_relaxed);
+                const size_t total = get_total_bytes().fetch_add(size, std::memory_order_relaxed) + size;
+                // Exact high-water mark: every device allocation passes through here, so no sample can miss it.
+                auto& peak = get_peak_bytes_ref();
+                peak.store(std::max(peak.load(std::memory_order_relaxed), total), std::memory_order_relaxed);
             }
         );
 
@@ -43,6 +47,19 @@ public:
         return get_total_bytes().load(std::memory_order_relaxed);
     }
 
+    /// Highest live device allocation total since the last reset_peak().
+    static size_t get_peak_bytes()
+    {
+        return get_peak_bytes_ref().load(std::memory_order_relaxed);
+    }
+
+    /// Restart the high-water mark from the current live total.
+    static void reset_peak()
+    {
+        std::lock_guard<std::mutex> lock(get_mutex());
+        get_peak_bytes_ref().store(get_total_bytes().load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+
 private:
     static std::mutex& get_mutex()
     {
@@ -60,5 +77,11 @@ private:
     {
         static std::atomic<size_t> total{0};
         return total;
+    }
+
+    static std::atomic<size_t>& get_peak_bytes_ref()
+    {
+        static std::atomic<size_t> peak{0};
+        return peak;
     }
 };

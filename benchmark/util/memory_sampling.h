@@ -17,7 +17,8 @@ namespace bench_util
 {
     namespace detail
     {
-        inline constexpr size_t s_mem_sampling_interval_ms = 25;
+        // Reads take 30-300 ms on the small corpus; 1 ms keeps short host peaks from slipping between samples.
+        inline constexpr size_t s_mem_sampling_interval_ms = 1;
 
         // Periodic memory sampling variables
         inline std::atomic<bool> g_sampling{false};
@@ -63,6 +64,9 @@ namespace bench_util
             detail::g_vram_usage.clear();
         }
 
+        // Exact VRAM high-water mark above the pre-iteration level, max over iterations.
+        size_t gpu_peak = 0;
+
         // Establish an initial baseline floor before thread startup
         detail::g_base_memory.store(memory_tracker::get_bytes_used(), std::memory_order_relaxed);
 
@@ -74,9 +78,15 @@ namespace bench_util
             // Pause benchmark timer so memory floor calculations do not skew execution time metrics
             state.PauseTiming();
             detail::g_base_memory.store(memory_tracker::get_bytes_used(), std::memory_order_relaxed);
+            const size_t vram_base = cuda_memory_tracker::get_bytes_used();
+            cuda_memory_tracker::reset_peak();
             state.ResumeTiming();
 
             func();
+
+            state.PauseTiming();
+            gpu_peak = std::max(gpu_peak, cuda_memory_tracker::get_peak_bytes() - vram_base);
+            state.ResumeTiming();
         }
 
         // Stop memory profiling
@@ -125,6 +135,8 @@ namespace bench_util
             state.counters["mem_max_mb"] = static_cast<double>(max_mem_diff) / mb_divisor;
             state.counters["mem_avg_mb"] = static_cast<double>(total_mem_diff) / (mb_divisor * mem_samples_count);
         }
+
+        state.counters["gpu_peak_mb"] = static_cast<double>(gpu_peak) / mb_divisor;
 
         if (vram_samples_count > 0)
         {

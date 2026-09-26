@@ -76,6 +76,7 @@ void bench_image_read_compressed(benchmark::State& state, const std::filesystem:
 {
     size_t compressed_size = 0;
     size_t uncompressed_size = 0;
+    size_t gpu_resident = 0;
     double compression_ratio = 0;
 
     bench_util::run_with_memory_sampling(
@@ -88,6 +89,8 @@ void bench_image_read_compressed(benchmark::State& state, const std::filesystem:
             benchmark::DoNotOptimize(image);
             benchmark::ClobberMemory();
             compressed_size = image.compressed_bytes();
+            // Device memory still held once the read finished, i.e. what keeping the compressed image costs in VRAM.
+            gpu_resident = cuda_memory_tracker::get_bytes_used();
             uncompressed_size = image.uncompressed_bytes();
             compression_ratio = image.compression_ratio();
         }
@@ -96,6 +99,7 @@ void bench_image_read_compressed(benchmark::State& state, const std::filesystem:
     state.counters["compressed_bytes"] = static_cast<double>(compressed_size);
     state.counters["uncompressed_bytes"] = static_cast<double>(uncompressed_size);
     state.counters["compression_ratio"] = compression_ratio;
+    state.counters["gpu_resident_mb"] = static_cast<double>(gpu_resident) / (1024.0 * 1024.0);
 }
 
 template <typename T>

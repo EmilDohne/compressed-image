@@ -33,7 +33,8 @@ PRESETS = {
     "GPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t|uint32_t)_zstd_gpu>/",
     "CPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t)_(lz4|zstd)>/.*_(512|1024)x",
 }
-COUNTERS = ("compressed_bytes", "compression_ratio", "mem_max_mb", "gpu_max_mb")
+COUNTERS = ("compressed_bytes", "compression_ratio", "uncompressed_bytes", "mem_max_mb", "gpu_max_mb",
+            "gpu_peak_mb", "gpu_resident_mb")
 
 
 class Sampler:
@@ -206,10 +207,11 @@ def compare(args):
     noise = load(args.noise) if args.noise else None
     ubase, ucand = load_util(args.base), load_util(args.candidate)
     print(f"\n### {args.candidate} vs {args.base}\n")
-    print("| benchmark | base ms | cand ms | Δ time | noise | Δ bytes | Δ mem MB | Δ gpu MB | cpu/gpu % base | cpu/gpu % cand |")
+    print("| benchmark | base ms | cand ms | Δ time | noise | Δ bytes | host peak MB (Δ) | vram peak MB (Δ) "
+          "| cpu/gpu % base | cpu/gpu % cand |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     speed, ratios, bytes_changed, faster, slower = [], [], 0, 0, 0
-    groups = {}
+    groups, mem_groups = {}, {}
     for name in sorted(base.keys() & cand.keys()):
         b, c = base[name], cand[name]
         tb, tc = median(b, "times"), median(c, "times")
@@ -221,22 +223,31 @@ def compare(args):
         speed.append(dt)
         ratios.append(tc / tb)
         size = next((s for s in ("512x", "1024x", "2048x") if s in name), "other")
-        groups.setdefault(f"{name.split('<')[0]} {size.rstrip('x')}", []).append(tc / tb)
+        group = f"{name.split('<')[0]} {size.rstrip('x')}"
+        groups.setdefault(group, []).append(tc / tb)
         db = (median(c, "compressed_bytes") or 0) - (median(b, "compressed_bytes") or 0)
         bytes_changed += db != 0
-        dm = (median(c, "mem_max_mb") or 0) - (median(b, "mem_max_mb") or 0)
-        dg = (median(c, "gpu_max_mb") or 0) - (median(b, "gpu_max_mb") or 0)
+        mb, mc = median(b, "mem_max_mb") or 0, median(c, "mem_max_mb") or 0
+        gb, gc = median(b, "gpu_peak_mb") or 0, median(c, "gpu_peak_mb") or 0
+        mem_groups.setdefault(group, []).append((mb, mc, gb, gc))
         mark = "" if significant else " ~"
         print(f"| {name} | {tb:.2f} | {tc:.2f} | {dt:+.1f}%{mark} | {'' if n is None else f'{n:.1f}%'} "
-              f"| {db:+.0f} | {dm:+.1f} | {dg:+.1f} | {fmt_util(ubase.get(name))} | {fmt_util(ucand.get(name))} |")
+              f"| {db:+.0f} | {mc:.0f} ({mc - mb:+.0f}) | {gc:.0f} ({gc - gb:+.0f}) "
+              f"| {fmt_util(ubase.get(name))} | {fmt_util(ucand.get(name))} |")
     geo = 100.0 * (statistics.geometric_mean(ratios) - 1.0) if ratios else 0.0
     print(f"\n**summary:** {len(speed)} benchmarks, geomean Δ time {geo:+.2f}%, "
           f"{faster} significantly faster, {slower} significantly slower, "
           f"compressed size changed in {bytes_changed}.\n")
-    print("| group | n | geomean Δ time |")
-    print("|---|---:|---:|")
+    # Memory: median peak per group (host = sampled private bytes above the pre-iteration level, vram = exact
+    # high-water mark of live device allocations above the pre-iteration level).
+    print("| group | n | geomean Δ time | host peak MB base → cand | vram peak MB base → cand |")
+    print("|---|---:|---:|---:|---:|")
     for group, values in sorted(groups.items()):
-        print(f"| {group} | {len(values)} | {100.0 * (statistics.geometric_mean(values) - 1.0):+.2f}% |")
+        mem = mem_groups[group]
+        hb, hc = statistics.median(m[0] for m in mem), statistics.median(m[1] for m in mem)
+        vb, vc = statistics.median(m[2] for m in mem), statistics.median(m[3] for m in mem)
+        print(f"| {group} | {len(values)} | {100.0 * (statistics.geometric_mean(values) - 1.0):+.2f}% "
+              f"| {hb:.0f} → {hc:.0f} | {vb:.0f} → {vc:.0f} |")
     print()
 
 
