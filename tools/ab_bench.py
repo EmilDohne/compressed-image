@@ -29,6 +29,9 @@ PRESETS = {
     "CPU": r"(read_compressed|iter_chunked|iter_get_decompressed)<[a-z0-9_]+_(lz4|zstd)>",
     "GPU": r"(read_compressed|iter_chunked|iter_get_decompressed)<[a-z0-9_]+_(zstd_gpu|lz4_gpu|cascaded_gpu)>",
     "ALL": r"(read_compressed|iter_chunked|iter_get_decompressed)<",
+    # Targeted (<= ~3 min): the default gpu codec on 1-, 2- and 3-filter pipelines, compress + decompress.
+    "GPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t|uint32_t)_zstd_gpu>/",
+    "CPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t)_(lz4|zstd)>/.*_(512|1024)x",
 }
 COUNTERS = ("compressed_bytes", "compression_ratio", "mem_max_mb", "gpu_max_mb")
 
@@ -205,7 +208,8 @@ def compare(args):
     print(f"\n### {args.candidate} vs {args.base}\n")
     print("| benchmark | base ms | cand ms | Δ time | noise | Δ bytes | Δ mem MB | Δ gpu MB | cpu/gpu % base | cpu/gpu % cand |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    speed, bytes_changed, faster, slower = [], 0, 0, 0
+    speed, ratios, bytes_changed, faster, slower = [], [], 0, 0, 0
+    groups = {}
     for name in sorted(base.keys() & cand.keys()):
         b, c = base[name], cand[name]
         tb, tc = median(b, "times"), median(c, "times")
@@ -215,6 +219,9 @@ def compare(args):
         faster += significant and dt < 0
         slower += significant and dt > 0
         speed.append(dt)
+        ratios.append(tc / tb)
+        size = next((s for s in ("512x", "1024x", "2048x") if s in name), "other")
+        groups.setdefault(f"{name.split('<')[0]} {size.rstrip('x')}", []).append(tc / tb)
         db = (median(c, "compressed_bytes") or 0) - (median(b, "compressed_bytes") or 0)
         bytes_changed += db != 0
         dm = (median(c, "mem_max_mb") or 0) - (median(b, "mem_max_mb") or 0)
@@ -222,10 +229,15 @@ def compare(args):
         mark = "" if significant else " ~"
         print(f"| {name} | {tb:.2f} | {tc:.2f} | {dt:+.1f}%{mark} | {'' if n is None else f'{n:.1f}%'} "
               f"| {db:+.0f} | {dm:+.1f} | {dg:+.1f} | {fmt_util(ubase.get(name))} | {fmt_util(ucand.get(name))} |")
-    geo = statistics.fmean(speed) if speed else 0.0
-    print(f"\n**summary:** {len(speed)} benchmarks, mean Δ time {geo:+.2f}%, "
+    geo = 100.0 * (statistics.geometric_mean(ratios) - 1.0) if ratios else 0.0
+    print(f"\n**summary:** {len(speed)} benchmarks, geomean Δ time {geo:+.2f}%, "
           f"{faster} significantly faster, {slower} significantly slower, "
           f"compressed size changed in {bytes_changed}.\n")
+    print("| group | n | geomean Δ time |")
+    print("|---|---:|---:|")
+    for group, values in sorted(groups.items()):
+        print(f"| {group} | {len(values)} | {100.0 * (statistics.geometric_mean(values) - 1.0):+.2f}% |")
+    print()
 
 
 def main():

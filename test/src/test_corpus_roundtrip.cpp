@@ -36,10 +36,17 @@ namespace
     template <typename T>
     void roundtrip_file(const std::filesystem::path& path)
     {
+        // COMPRESSED_ROUNDTRIP_CODECS narrows the codecs by substring (e.g. "_gpu") for quick per-candidate gates.
+        const char* codec_filter = std::getenv("COMPRESSED_ROUNDTRIP_CODECS");
         const auto expected = test_util::read_oiio<T>(path);
         for (const auto codec : s_codecs)
         {
             if (compressed::enums::is_gpu_codec(codec) && !compressed::cuda::is_available())
+            {
+                continue;
+            }
+            if (codec_filter && *codec_filter &&
+                std::string_view(compressed::enums::to_string(codec)).find(codec_filter) == std::string_view::npos)
             {
                 continue;
             }
