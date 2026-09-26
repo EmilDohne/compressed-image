@@ -45,8 +45,9 @@ endif ()
 #   <build>/python/[<Config>/]compressed_image/
 #       __init__.py, py.typed, _stubs/...
 #       lib/compressed_image.<ext>
-#       lib/compressed_<filter>_plugin.<dll|so>      (if the CUDA kernels are on)
-#       lib/nvcomp64_5.dll | libnvcomp.so
+#       lib/compressed_<filter>_plugin.<dll|so>      (gpu variants only)
+#       lib/nvcomp64_5.dll | libnvcomp.so.5          (gpu variants only)
+#       lib/cudart64_<N>.dll | libcudart.so.<N>      (gpu variants only)
 #
 # `<build>/python` is then all that needs to be on sys.path - which is what the
 # repo-root conftest.py and docs/conf.py do automatically.
@@ -89,25 +90,10 @@ if (NOT SKBUILD)
             VERBATIM)
     add_dependencies(compressed_image_py compressed_image_py_module)
 
-    # Runtime dependencies have to sit in the same directory as the extension, mirroring
-    # what test/ and benchmark/ already do for their executables. The plugin targets only
-    # exist when COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS is on, hence the guard.
-    foreach (_ci_plugin IN ITEMS bytedelta delta xordelta shuffle fmap)
-        if (TARGET compressed_${_ci_plugin}_plugin)
-            add_dependencies(compressed_image_py compressed_${_ci_plugin}_plugin)
-            copy_plugin_to_target(compressed_image_py compressed_${_ci_plugin}_plugin)
-        endif ()
-    endforeach ()
-
-    if (NVCOMP_RUNTIME_BINARIES)
-        add_custom_command(
-                TARGET compressed_image_py POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                ${NVCOMP_RUNTIME_BINARIES}
-                $<TARGET_FILE_DIR:compressed_image_py>
-                COMMENT "Syncing nvcomp runtime dependencies next to the python extension..."
-        )
-    endif ()
+    # Runtime dependencies (filter plugins, nvcomp, cudart - whichever this variant has)
+    # have to sit in the same directory as the extension, mirroring what test/ and
+    # benchmark/ do for their executables.
+    compressed_stage_gpu_runtime(compressed_image_py)
 endif ()
 
 # ------------------------------------------------------------------------------

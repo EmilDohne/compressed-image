@@ -3,7 +3,13 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__ = ['Codec', 'Channel', 'Image', 'cuda_available', 'cuda_device_count', 'cuda_device_names', 'cuda_current_device']
+
+# The `cuda` submodule is created by pybind11 and so has no source file of its own; its stub
+# is hand-written alongside this one.
+from . import cuda as cuda
+
+__all__ = ['Codec', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
+           'scratch_pool_cached_buffers']
 
 
 # Pybind11 does not generate enums inheriting from enum.Enum but for all intents and purposes this is an enum when
@@ -369,24 +375,19 @@ class Image:
         ...
 
 
-def cuda_available() -> bool:
+def clear_scratch_pool() -> None:
     """
-    Check whether the CUDA runtime, nvcomp and at least one CUDA device are available.
-    When False, the ``*_gpu`` codecs fall back to their CPU equivalents.
+    Release the buffers currently cached by the global scratch pool. Does not invalidate
+    live channels or in-flight operations.
     """
     ...
 
 
-def cuda_device_count() -> int:
-    """The number of available CUDA devices, or 0 if CUDA is unavailable."""
+def scratch_pool_cached_bytes() -> int:
+    """The number of bytes currently cached by the scratch pool, or 0 if no pool is alive."""
     ...
 
 
-def cuda_device_names() -> list[str]:
-    """The names of all available CUDA devices, or an empty list if CUDA is unavailable."""
-    ...
-
-
-def cuda_current_device() -> int:
-    """The index of the currently active CUDA device, or -1 if CUDA is unavailable."""
+def scratch_pool_cached_buffers() -> int:
+    """The number of buffers currently cached by the scratch pool, or 0 if no pool is alive."""
     ...

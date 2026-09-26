@@ -34,6 +34,38 @@ Features
 - Cross-platform support (linux, windows, macos)
 - Interoperability with NumPy
 
+.. _installing:
+
+Installing
+==========
+
+The python package comes in three flavours, all installing the same ``compressed_image`` module:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 30 40
+
+   * - Package
+     - GPU support
+     - Requirements
+   * - ``pip install compressed-image``
+     - none (cpu only)
+     - linux, windows, macos
+   * - ``pip install compressed-image-cu12``
+     - CUDA 12
+     - linux / windows, nvidia driver >= 525
+   * - ``pip install compressed-image-cu13``
+     - CUDA 13
+     - linux / windows, nvidia driver >= 580
+
+The gpu packages bundle everything they need (the CUDA runtime, nvcomp and the filter kernels); you do
+**not** need a CUDA toolkit installed, only a driver new enough for that CUDA version. Pick the newest
+one your driver supports. Install only one of the three at a time - they overwrite each other.
+
+With any of them the ``*_gpu`` codecs are safe to use: on the cpu package, or on a machine without a
+usable gpu, they fall back to their cpu equivalents. ``compressed_image.cuda.build_variant()`` tells you
+which package you have and ``compressed_image.cuda.report()`` why the gpu is (not) being used.
+
 When should you use this?
 ==========================
 

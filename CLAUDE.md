@@ -128,6 +128,31 @@ denormals).
     cooperative-groups single-launch wavefront backward before the decode cost
     is acceptable.
 
+## Deployment / build variants
+
+- **Three PyPI projects from one tree**: `compressed-image` (cpu-only, all OSes),
+  `compressed-image-cu12`, `compressed-image-cu13` (linux+windows). Same
+  `compressed_image` import package. Selected by `COMPRESSED_IMAGE_GPU_VARIANT`
+  (`cmake/setup_cuda.cmake`), rewritten into `pyproject.toml` + `SKBUILD_CMAKE_DEFINE`
+  by `tools/wheel_variant.py`; `.github/workflows/cmake-wheels.yml` builds cpu on every
+  push and all three on release / manual dispatch.
+- **Nothing links against CUDA.** cudart, nvcomp and the filter plugins are all dlopen'd
+  by name; nvcomp and the plugins statically link cudart. So a gpu wheel ships
+  `cudart64_N.dll`/`libcudart.so.N` (taken from the build toolkit), `nvcomp64_5.dll`/
+  `libnvcomp.so.5` and the plugins next to the extension and needs only an nvidia
+  driver (cu12 ≥ 525, cu13 ≥ 580). The cpu variant needs no toolkit even to *build*:
+  the runtime headers come from nvidia's redist (`cmake/fetch_cudart.cmake`, pinned
+  13.x) and it never probes for gpu libraries at runtime.
+- **The cudart probe is pinned to the compile-time major** (`cuda_hook.h`,
+  `CUDART_VERSION / 1000`). Never widen it to "whatever is installed": `cudaDeviceProp`
+  changed layout in 12 and 13 and CUDA 12 redirects `cudaGetDeviceProperties` to a
+  `_v2` export by macro that string-based symbol lookup bypasses - a cross-major load
+  silently corrupts memory instead of failing.
+- Runtime files install to `COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR` (= the extension's
+  dir under scikit-build); `compressed_stage_gpu_runtime(<target>)` mirrors that into
+  the build tree. Linux ships real files under the soname, never symlinks (a symlink in
+  a wheel becomes a full copy).
+
 ## Known issues / tech debt
 
 - **bytedelta exports `int` overflow: FIXED.** The delta-family kernels now use

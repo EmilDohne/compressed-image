@@ -3,16 +3,23 @@
 add_library(compressed_image INTERFACE)
 target_include_directories(compressed_image INTERFACE
         include
-        ${CUDAToolkit_INCLUDE_DIRS}
 )
 target_link_libraries(compressed_image INTERFACE
         blosc2_static
         compressed::blosc2_include
         nlohmann_json
         OpenImageIO::OpenImageIO
+        compressed::cudart_headers
         compressed::nvcomp_headers
         spdlog::spdlog_header_only
         compressed::bs_thread_pool
+)
+
+# Which gpu variant this build is (cpu / cu12 / cu13), see cmake/setup_cuda.cmake. The
+# cpu variant ships no gpu components, and cuda/gpu.h uses this to say so instead of
+# reporting a missing library.
+target_compile_definitions(compressed_image INTERFACE
+        COMPRESSED_IMAGE_GPU_VARIANT="${COMPRESSED_IMAGE_GPU_VARIANT}"
 )
 
 # `enums.h` pulls in <OpenImageIO/half.h> and the library instantiates half<->float conversions, but

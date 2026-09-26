@@ -7,9 +7,9 @@ free functions
 ###############
 
 Beyond the :ref:`compressed_image` and :ref:`channel_struct` containers, the library exposes a number of
-free functions. These are C++ only; the python bindings surface the equivalent functionality as methods on
-``compressed_image.Image`` / ``compressed_image.Channel`` (or, for the gpu queries, as module-level functions
-documented in :ref:`gpu_queries` below).
+free functions. Most are C++ only, with the python bindings surfacing the equivalent functionality as methods
+on ``compressed_image.Image`` / ``compressed_image.Channel``. Where a python equivalent does exist it is shown
+in a ``python`` tab beside the C++ one.
 
 .. _image_algo:
 
@@ -31,14 +31,32 @@ Querying gpu availability
 **************************
 
 The gpu codecs fall back to their cpu equivalents when no nvidia gpu or CUDA runtime is present, so calling
-them is always safe. These functions let you find out up front whether the gpu path will actually be taken --
-see :ref:`best_practices` for when that matters.
+them is always safe. The flip side is that a misconfigured machine looks exactly like a working one apart from
+the throughput, so these functions exist to make that state inspectable -- see :ref:`best_practices` for when
+that matters.
+
+Start with ``report()``, which answers "is the gpu path on, and if not why" in one block. The individual
+queries below are the same information in pieces.
 
 .. tab:: c++
+
+    .. doxygenfunction:: compressed::cuda::build_variant
+
+    .. doxygenfunction:: compressed::cuda::build_has_gpu_support
 
     .. doxygenfunction:: compressed::gpu::is_available
 
     .. doxygenfunction:: compressed::cuda::is_available
+
+    .. doxygenfunction:: compressed::cuda::unavailable_reason
+
+    .. doxygenfunction:: compressed::cuda::will_use_gpu
+
+    .. doxygenfunction:: compressed::cuda::report
+
+    .. rubric:: Devices
+
+    .. doxygenfunction:: compressed::cuda::has_devices
 
     .. doxygenfunction:: compressed::cuda::device_count
 
@@ -46,19 +64,46 @@ see :ref:`best_practices` for when that matters.
 
     .. doxygenfunction:: compressed::cuda::set_device
 
+    .. doxygenstruct:: compressed::cuda::device_info
+        :members:
+        :undoc-members:
+
+    .. doxygenfunction:: compressed::cuda::describe_device
+
+    .. doxygenfunction:: compressed::cuda::describe_devices
+
     .. doxygenfunction:: compressed::cuda::devices
 
     .. doxygenfunction:: compressed::cuda::device_names
 
+    .. doxygenfunction:: compressed::cuda::memory_info()
+
+    .. doxygenfunction:: compressed::cuda::memory_info(const int)
+
+    .. doxygenstruct:: compressed::cuda::device_guard
+        :members:
+
+    .. rubric:: Versions and provenance
+
+    .. doxygenfunction:: compressed::cuda::runtime_version
+
+    .. doxygenfunction:: compressed::cuda::driver_version
+
+    .. doxygenfunction:: compressed::cuda::driver_too_old
+
+    .. doxygenfunction:: compressed::cuda::nvcomp_version
+
+    .. doxygenfunction:: compressed::cuda::filters_available
+
+    .. doxygenfunction:: compressed::cuda::library_paths
+
 .. tab:: python
 
-    .. autofunction:: compressed_image.cuda_available
+    The python bindings group these into a ``compressed_image.cuda`` submodule.
 
-    .. autofunction:: compressed_image.cuda_device_count
-
-    .. autofunction:: compressed_image.cuda_device_names
-
-    .. autofunction:: compressed_image.cuda_current_device
+    .. automodule:: compressed_image.cuda
+        :members:
+        :member-order: bysource
 
 Codec introspection
 ********************
@@ -86,15 +131,31 @@ scanlines, which is why chunk sizes are rarely exactly the value you pass in.
 Logging and scratch buffers
 ****************************
 
-.. doxygenfunction:: compressed::set_logger
+Compression and decompression reuse pooled temporary buffers rather than reallocating per call, so the pool
+grows to the high-water mark of the work done so far and stays there. These let you see that and hand the
+memory back.
 
-.. doxygenfunction:: compressed::get_logger
+.. tab:: c++
 
-.. doxygenfunction:: compressed::clear_scratch_pool
+    .. doxygenfunction:: compressed::set_logger
 
-.. doxygenfunction:: compressed::scratch_pool_cached_bytes
+    .. doxygenfunction:: compressed::get_logger
 
-.. doxygenfunction:: compressed::scratch_pool_cached_buffers
+    .. doxygenfunction:: compressed::clear_scratch_pool
+
+    .. doxygenfunction:: compressed::scratch_pool_cached_bytes
+
+    .. doxygenfunction:: compressed::scratch_pool_cached_buffers
+
+.. tab:: python
+
+    Logging is not exposed to python; the scratch pool controls are module-level functions.
+
+    .. autofunction:: compressed_image.clear_scratch_pool
+
+    .. autofunction:: compressed_image.scratch_pool_cached_bytes
+
+    .. autofunction:: compressed_image.scratch_pool_cached_buffers
 
 Default sizes
 **************

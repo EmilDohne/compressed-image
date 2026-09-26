@@ -24,6 +24,7 @@ release/
 # Wheel Artifacts
 wheels/
 wheelhouse/
+wheelhouse_local/
 
 # setuptools related artifacts
 .venv/

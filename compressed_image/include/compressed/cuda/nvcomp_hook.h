@@ -1,8 +1,12 @@
 #pragma once
 
+#include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
 
 #include <nvcomp.h>
+#include <nvcomp/version.h>
 #include <nvcomp/lz4.h>
 #include <nvcomp/cascaded.h>
 #include <nvcomp/deflate.h>
@@ -27,6 +31,35 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
         }
 
         bool available() const noexcept { return handle_ != nullptr; }
+
+        /// \brief The library file name we try to load, e.g. "nvcomp64_5.dll".
+        ///
+        /// This is the soname, which is what ships next to our binaries (see
+        /// cmake/fetch_nvcomp.cmake); a toolkit-style install carrying only the unversioned
+        /// libnvcomp.so development symlink is not a supported deployment.
+        static constexpr std::string_view library_name() noexcept
+        {
+#if defined(_WIN32)
+            return "nvcomp64_5.dll";
+#elif defined(__linux__)
+            return "libnvcomp.so.5";
+#else
+            return {};
+#endif
+        }
+
+        /// \brief The full path nvcomp was resolved from, or nullopt if it is not loaded.
+        std::optional<std::string> library_path() const { return proc::module_path(handle_); }
+
+        /// \brief The nvcomp version, as (major, minor, patch).
+        ///
+        /// This comes from the headers we compiled against rather than from the loaded library -
+        /// nvcomp exposes no runtime version symbol - so it describes what this build expects, which
+        /// is what matters when a symbol fails to resolve.
+        static constexpr std::tuple<int, int, int> version() noexcept
+        {
+            return {NVCOMP_VER_MAJOR, NVCOMP_VER_MINOR, NVCOMP_VER_PATCH};
+        }
 
         // --- LZ4 API ---
         nvcompStatus_t LZ4CompressGetTempSizeAsync(size_t n,
@@ -336,13 +369,11 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
     private:
         nvcomp_api()
         {
-#if defined(_WIN32)
-            const std::string lib_name = "nvcomp64_5.dll";
-#elif defined(__linux__)
-            const std::string lib_name = "libnvcomp.so";
-#else
-            return;
-#endif
+            const std::string lib_name{library_name()};
+            if (lib_name.empty())
+            {
+                return;
+            }
             handle_ = proc::load_library(lib_name);
             if (!handle_) return;
 

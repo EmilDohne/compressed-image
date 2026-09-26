@@ -10,11 +10,15 @@ Note: This expects windows/linux as it is part of the cuda subfolder which only 
 
 #include <format>
 #include <memory>
+#include <optional>
+#include <string>
 
 #if defined(_WIN32)
 #include <windows.h>
 #else
 #include <dlfcn.h>
+// For dlinfo/link_map, used to report which file a library was actually resolved from.
+#include <link.h>
 #endif
 
 #include "compressed/macros.h"
@@ -91,6 +95,62 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 return library_handle(handle);
+            }
+
+            /// \brief Resolve the file a loaded library was actually mapped from.
+            ///
+            /// Everything here is opened by bare name and resolved by the platform loader, so which
+            /// file ends up in the process is not knowable from the call site - it depends on
+            /// AddDllDirectory registrations, PATH, RUNPATH and whatever else the loader consults.
+            /// Reporting the resolved path is what makes "which cudart/plugin did I actually get"
+            /// answerable, and that is normally the question behind a machine silently falling back
+            /// to the cpu.
+            ///
+            /// \param handle The loaded library handle. A null handle yields no path.
+            ///
+            /// \return The absolute (windows) or loader-recorded (linux) path, or nullopt if it
+            ///         cannot be determined.
+            inline std::optional<std::string> module_path(const library_handle& handle)
+            {
+                if (!handle)
+                {
+                    return std::nullopt;
+                }
+
+#if defined(_WIN32)
+                // The path can exceed MAX_PATH, so grow until it fits rather than truncating - a
+                // silently truncated path is worse than no path at all in a diagnostic.
+                std::string buffer(MAX_PATH, '\0');
+                while (true)
+                {
+                    const DWORD written = GetModuleFileNameA(
+                        handle.get(),
+                        buffer.data(),
+                        static_cast<DWORD>(buffer.size())
+                    );
+                    if (written == 0)
+                    {
+                        return std::nullopt;
+                    }
+                    if (written < buffer.size())
+                    {
+                        buffer.resize(written);
+                        return buffer;
+                    }
+                    buffer.resize(buffer.size() * 2);
+                }
+#elif defined(__linux__)
+                // l_name is whatever the loader recorded for the object. It is empty for the main
+                // executable, which is never one of ours, but guard against it anyway.
+                const struct link_map* map = nullptr;
+                if (dlinfo(handle.get(), RTLD_DI_LINKMAP, &map) != 0 || !map || !map->l_name || !*map->l_name)
+                {
+                    return std::nullopt;
+                }
+                return std::string(map->l_name);
+#else
+                return std::nullopt;
+#endif
             }
 
             /// \brief retrieves the symbol `symbol_name` from the given library handle

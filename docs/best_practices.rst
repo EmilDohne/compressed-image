@@ -49,20 +49,25 @@ consider a gpu codec for large images
 **************************************
 
 The ``*_gpu`` codecs (see :ref:`in_mem_compression`) hand the compression work to an NVIDIA gpu via nvcomp.
-They are always safe to select: with no gpu or CUDA runtime present they fall back to a cpu equivalent
+They are always safe to select, with no gpu or CUDA runtime present they fall back to a cpu equivalent
 (``zstd_gpu`` to ``zstd``, ``lz4_gpu`` to ``lz4``, and so on), so your code does not need to branch.
 
-They pay off when there is enough data to hide the cost of moving it across the PCIe bus - large images, or
-many channels compressed in one go. For small or few channels that transfer can cost more than the
-compression saves, and a cpu codec is the better choice.
+In python the gpu path only exists in the ``compressed-image-cu12`` / ``compressed-image-cu13`` packages;
+the plain ``compressed-image`` package is the cpu-only build and always takes the fallback (see
+:ref:`installing`).
 
-``cascaded_gpu`` is worth calling out separately: it combines run-length encoding, bitpacking and delta, which
-makes it a strong fit for piecewise-constant data such as id, mask or coverage channels where the other codecs
-have little to work with.
+They pay off if you have a discrete GPU that is otherwise sitting idly as gpu compression can achieve much higher
+compression ratios at a constant (or reduced) runtime cost.
 
 If you want to know whether the gpu path is actually being taken rather than the fallback, query it up front
-with ``compressed::gpu::is_available()`` in c++ or ``compressed_image.cuda_available()`` in python - see
-:ref:`gpu_queries`.
+with ``compressed::gpu::is_available()`` in c++ or ``compressed_image.cuda.available()`` in python.
+
+When the answer is "no" and you expected "yes", ``cuda::report()`` / ``compressed_image.cuda.report()`` prints
+the whole picture in one block -- which of the runtime, nvcomp or the device is missing, what the driver and
+runtime versions are, and which file each library was actually loaded from. That last part is usually the
+answer: a second cuda toolkit earlier on the search path, or filter plugins that never made it next to the
+binary. A missing filter plugin is worth calling out separately, since it is not an error and shows up only as
+a worse compression ratio -- ``cuda.filters_available()`` is the check. See :ref:`gpu_queries`.
 
 prefer lazy channels
 *********************

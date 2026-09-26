@@ -88,13 +88,16 @@ add_library(compressed::blosc2_include ALIAS compressed__blosc2_include)
 # Third-party libraries - GPU Compression
 #########################################################################################
 
-# Detect the CUDA toolkit, resolve the nvcomp variant, and pick GPU architectures.
-# Defines COMPRESSED_IMAGE_CUDA_MAJOR and sets CMAKE_CUDA_ARCHITECTURES.
+# Resolve the gpu variant (cpu / cu12 / cu13), the CUDA runtime headers and, for the
+# gpu variants, the toolkit + GPU architectures. Defines COMPRESSED_IMAGE_GPU_VARIANT,
+# COMPRESSED_IMAGE_CUDA_MAJOR, compressed::cudart_headers and CUDART_RUNTIME_BINARIES,
+# and may switch COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS off (cpu variant).
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/setup_cuda.cmake)
 
 # Nvcomp, this is our CUDA accelerated gpu compression/decompression library
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/fetch_nvcomp.cmake)
-# Expose `copy_plugin_to_target` to copy one of the cuda filter plugins.
+# Expose `copy_plugin_to_target` / `compressed_stage_gpu_runtime` to put the cuda filter
+# plugins and runtime libraries next to a target.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/load_cuda_plugins.cmake)
 
 #########################################################################################
@@ -133,11 +136,9 @@ add_subdirectory(compressed_image)
 
 
 if (COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS)
-    add_subdirectory(plugins/bytedelta)
-    add_subdirectory(plugins/delta)
-    add_subdirectory(plugins/xordelta)
-    add_subdirectory(plugins/shuffle)
-    add_subdirectory(plugins/fmap)
+    foreach (_ci_plugin IN LISTS COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS)
+        add_subdirectory(plugins/${_ci_plugin})
+    endforeach ()
 endif ()
 
 if (COMPRESSED_IMAGE_BUILD_TESTS)

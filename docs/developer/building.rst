@@ -33,9 +33,10 @@ dependencies
 	- included as git submodule, built automatically
 - `thread-pool <https://github.com/bshoshany/thread-pool>`_ for the internal thread pool used during read/write
 	- included as git submodule, built automatically
-- `CUDA Toolkit <https://developer.nvidia.com/cuda-toolkit>`_ [optional] 11, 12 or 13 for the gpu codecs and filter kernels
-	- has to be installed on the system; see ``COMPRESSED_IMAGE_CUDA_VERSION`` below. Without it the library still
-	  builds and the gpu codecs fall back to their cpu equivalents.
+- `CUDA Toolkit <https://developer.nvidia.com/cuda-toolkit>`_ [optional] 12 or 13 for the gpu codecs and filter kernels
+	- has to be installed on the system; see ``COMPRESSED_IMAGE_GPU_VARIANT`` below. Without it the library still
+	  builds (the cpu variant, the CUDA runtime *headers* it needs to compile are downloaded automatically) and the
+	  gpu codecs fall back to their cpu equivalents.
 - `nvcomp <https://developer.nvidia.com/nvcomp>`_ [optional] for the gpu compression codecs
 	- downloaded automatically as an nvidia redistributable during configure, see ``COMPRESSED_IMAGE_NVCOMP_VERSION`` below.
 - `doctest <https://github.com/doctest/doctest>`_ [optional] >= 2.4.11 for generating the test suite
@@ -93,7 +94,8 @@ The ``compressed-image`` api comes with a couple of configurable options for ena
 - ``COMPRESSED_IMAGE_BUILD_PYTHON`` - Default OFF -  Whether to build the python bindings
 - ``COMPRESSED_IMAGE_BUILD_DOCS`` - Default OFF -  Whether to build the documentation locally, requires the python bindings.
 - ``COMPRESSED_IMAGE_BUILD_BENCHMARKS`` - Default OFF -  Whether to build the benchmarks
-- ``COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS`` - Default **ON** - Whether to compile the CUDA filter kernels that run prior to compression/decompression.
-- ``COMPRESSED_IMAGE_CUDA_VERSION`` - Default ``AUTO`` - The CUDA major version to build against (``11``, ``12`` or ``13``). ``AUTO`` detects the installed toolkit.
+- ``COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS`` - Default **ON** - Whether to compile the CUDA filter kernels that run prior to compression/decompression. Requires nvcc; forced off for the ``cpu`` variant.
+- ``COMPRESSED_IMAGE_GPU_VARIANT`` - Default ``AUTO`` - Which gpu variant to build: ``cpu`` (no toolkit needed, no gpu components shipped), ``cu12`` or ``cu13`` (requires a matching toolkit; ships that toolkit's cudart, nvcomp and the filter kernels next to the binaries). ``AUTO`` picks ``cu<major>`` of an installed toolkit, else ``cpu``. Only the CUDA major the build compiled against is ever loaded at runtime, so a ``cu12`` build ignores a ``cudart64_13.dll`` on the path.
+- ``CMAKE_CUDA_ARCHITECTURES`` - Default ``native`` - GPU architectures for the filter kernels. On a machine without a GPU (CI) pass an explicit list or ``all-major``.
 - ``COMPRESSED_IMAGE_NVCOMP_VERSION`` - Default ``AUTO`` - The nvcomp redistributable version to fetch. ``AUTO`` picks a version matching the CUDA major.
 - ``COMPRESSED_IMAGE_EXTENDED_WARNINGS`` - Default OFF -  Whether to enable the extended warnings as shown above as `INTERFACE` options, this should only be enabled when your project also compiles under these flags.

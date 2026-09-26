@@ -33,3 +33,11 @@ if (COMPRESSED_IMAGE_EXTENDED_WARNINGS)
 endif ()
 
 target_link_libraries(compressed_xordelta_plugin PRIVATE CUDA::cudart)
+
+# Shipped next to whatever opens it (the python extension in a wheel), see
+# COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR in cmake/setup_cuda.cmake. The windows import
+# library is deliberately not installed: the plugin is only ever dlopen'd.
+install(TARGETS compressed_xordelta_plugin
+   LIBRARY DESTINATION ${COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR}
+   RUNTIME DESTINATION ${COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR}
+   ARCHIVE DESTINATION ${COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR} EXCLUDE_FROM_ALL)

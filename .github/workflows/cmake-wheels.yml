@@ -1,8 +1,23 @@
- # Build wheels and publish them to PyPi (for the master branch)
+# Build wheels and publish them to PyPI (on release).
+#
+# Three PyPI projects come out of this one tree (see tools/wheel_variant.py):
+#   compressed-image        cpu-only, all three platforms, no CUDA toolkit needed to build
+#   compressed-image-cu12   gpu build, linux + windows, needs a CUDA 12 toolkit on the runner
+#   compressed-image-cu13   gpu build, linux + windows, needs a CUDA 13 toolkit on the runner
+# All three install the same `compressed_image` package; the gpu ones bundle cudart, nvcomp
+# and the filter kernels so users need nothing but an nvidia driver.
+#
+# The gpu variants cost a toolkit install per job, so pushes and pull requests only build
+# the cpu wheels; releases and manual runs build everything.
 name: Python Wheels
 
 on:
   workflow_dispatch:
+    inputs:
+      variants:
+        description: "Comma-separated wheel variants to build (cpu, cu12, cu13)"
+        default: "cpu,cu12,cu13"
+        required: false
   push:
     branches:
      - dev
@@ -14,6 +29,29 @@ on:
       - published
 
 jobs:
+  # Which variants this run builds. A job-level `if` cannot see the matrix, so the list is
+  # computed up front and fed into the matrix instead.
+  variants:
+    name: Select variants
+    runs-on: ubuntu-latest
+    outputs:
+      variants: ${{ steps.select.outputs.variants }}
+    steps:
+    - id: select
+      shell: bash
+      run: |
+        if [ "${{ github.event_name }}" = "release" ]; then
+          requested="cpu,cu12,cu13"
+        elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          requested="${{ github.event.inputs.variants }}"
+        else
+          requested="cpu"
+        fi
+        # "cpu, cu12" -> ["cpu","cu12"]
+        json=$(echo "$requested" | tr -d ' ' | jq -R -c 'split(",") | map(select(length > 0)) | unique')
+        echo "variants=$json" >> "$GITHUB_OUTPUT"
+        echo "building variants: $json"
+
   build_sdist:
     name: Build SDist
     runs-on: ubuntu-latest
@@ -22,6 +60,8 @@ jobs:
       with:
         submodules: 'recursive'
 
+    # The sdist is always the base `compressed-image` project; a source build picks the
+    # variant itself from whatever toolkit the building machine has (AUTO).
     - name: Build SDist
       run: pipx run build --sdist
 
@@ -39,29 +79,37 @@ jobs:
       actions: read
       contents: read
 
-    name: Wheels on ${{ matrix.os_dist.os }}-${{ matrix.os_dist.dist }}
-    runs-on: ${{ matrix.os_dist.os }}
+    name: ${{ matrix.variant }} wheel ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    needs: [variants]
     strategy:
       fail-fast: false
       matrix:
-         os_dist: [
-          {os: ubuntu-latest, dist: cp39-manylinux_x86_64},
-          {os: ubuntu-latest, dist: cp310-manylinux_x86_64},
-          {os: ubuntu-latest, dist: cp311-manylinux_x86_64},
-          {os: ubuntu-latest, dist: cp312-manylinux_x86_64},
-          {os: ubuntu-latest, dist: cp313-manylinux_x86_64},
-          
-          {os: windows-latest, dist: cp39-win_amd64},
-          {os: windows-latest, dist: cp310-win_amd64},
-          {os: windows-latest, dist: cp311-win_amd64},
-          {os: windows-latest, dist: cp312-win_amd64},
-          {os: windows-latest, dist: cp313-win_amd64},
-
-          {os: macos-latest, dist: cp310-macosx_arm64},
-          {os: macos-latest, dist: cp311-macosx_arm64},
-          {os: macos-latest, dist: cp312-macosx_arm64},
-          {os: macos-latest, dist: cp313-macosx_arm64}
-          ]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: [cp39, cp310, cp311, cp312, cp313]
+        variant: ${{ fromJSON(needs.variants.outputs.variants) }}
+        exclude:
+          # No CUDA on macOS.
+          - {os: macos-latest, variant: cu12}
+          - {os: macos-latest, variant: cu13}
+          - {os: macos-latest, python: cp39}
+        include:
+          # Toolkit versions per gpu variant. `cuda` is what Jimver/cuda-toolkit installs on
+          # windows, `cuda_short`/`cuda_dnf` address the rhel packages + install dir inside the
+          # manylinux container. The pinned cudart shipped in the wheel is the one from this
+          # toolkit (cmake/setup_cuda.cmake).
+          - variant: cu12
+            cuda: "12.9.1"
+            cuda_short: "12.9"
+            cuda_dnf: "12-9"
+            # 12.x ships the crt headers inside nvcc; thrust brings the cccl headers nvcc needs.
+            cuda_win_subpackages: '["nvcc", "cudart", "thrust", "visual_studio_integration"]'
+          - variant: cu13
+            cuda: "13.3.1"
+            cuda_short: "13.3"
+            cuda_dnf: "13-3"
+            # From 13 on crt is its own sub-package.
+            cuda_win_subpackages: '["nvcc", "crt", "cudart", "thrust", "visual_studio_integration"]'
 
     steps:
     - uses: actions/checkout@v4
@@ -71,38 +119,65 @@ jobs:
 
     # Further brew packages needed to run/install vcpkg dependencies
     - name: Setup macos dependencies
-      if: matrix.os_dist.os == 'macos-latest'
+      if: matrix.os == 'macos-latest'
       run: |
           brew install autoconf
           brew install libtool
           brew install automake
-      
+
+    # Windows gpu variants: the toolkit is installed natively (cibuildwheel runs natively
+    # there). Only the pieces the build needs - nvcc for the filter kernels, cudart for the
+    # headers and the dll we ship - not the multi-GB full install.
+    - name: Install CUDA toolkit (windows)
+      if: matrix.os == 'windows-latest' && matrix.variant != 'cpu'
+      uses: Jimver/cuda-toolkit@v0.2.36
+      with:
+        cuda: ${{ matrix.cuda }}
+        method: network
+        sub-packages: ${{ matrix.cuda_win_subpackages }}
+
+    # Rewrites the project name in pyproject.toml (PEP 621 forbids a dynamic name) and
+    # exports SKBUILD_CMAKE_DEFINE / COMPRESSED_IMAGE_WHEEL_VARIANT for the build.
+    - name: Select wheel variant
+      run: python tools/wheel_variant.py ${{ matrix.variant }} --github
+      shell: bash
 
     - name: Restore vcpkg cache
       id: vcpkg-cache
       uses: TAServers/vcpkg-cache@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        prefix: ${{ matrix.os_dist.os }}_wheels_vcpkg
+        prefix: ${{ matrix.os }}_wheels_vcpkg
 
     - uses: pypa/cibuildwheel@v2.23.1
       env:
         VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
         # Override the binary sources on linux only
         VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
+        # Linux builds run in the manylinux container; the variant defines have to be passed
+        # through explicitly, and the toolkit installed by CIBW_BEFORE_ALL_LINUX below has no
+        # /usr/local/cuda symlink so cmake is pointed at it directly (harmless for cpu, where
+        # find_package(CUDAToolkit) is disabled by the variant defines anyway).
+        CIBW_ENVIRONMENT_PASS_LINUX: SKBUILD_CMAKE_DEFINE COMPRESSED_IMAGE_WHEEL_VARIANT
         CIBW_ENVIRONMENT_LINUX: >
             VCPKG_FEATURE_FLAG="binarycaching"
             VCPKG_BINARY_SOURCES="clear;files,/output/.vcpkg-cache,readwrite"
+            CUDAToolkit_ROOT=/usr/local/cuda-${{ matrix.cuda_short }}
+            CUDACXX=/usr/local/cuda-${{ matrix.cuda_short }}/bin/nvcc
         CC: gcc-13
         CXX: g++-13
         CIBW_ARCHS: auto64
         MACOSX_DEPLOYMENT_TARGET: 14.0
-        CIBW_BUILD: "${{ matrix.os_dist.dist }}"
+        CIBW_BUILD: "${{ matrix.python }}-*"
 
         # Linux unlike windows/macos doesn't run cibuildwheel natively but rather in a container
         # so to restore the vcpkg cache we need to manually copy things back and forth. We (ab)use the /output
         # directory meant for wheels as that is copied back natively. Note: `zip` is needed here as it doesn't come
         # by default and vcpkg used it for its binary caching
+        #
+        # The gpu variants additionally install the CUDA toolkit from nvidia's rhel9 repo
+        # (manylinux_2_34 is AlmaLinux 9): nvcc + crt for the filter kernels, cudart-devel for
+        # the headers and the libcudart.so we ship, cccl for the headers nvcc pulls in.
         CIBW_BEFORE_ALL_LINUX: |
             dnf install -y zip
             dnf install -y unzip
@@ -113,26 +188,40 @@ jobs:
                 COUNT=$(find /output/.vcpkg-cache -type f | wc -l)
                 echo "Copied $COUNT binary caches"
             fi
+            if [ "${{ matrix.variant }}" != "cpu" ]; then
+                echo "Installing CUDA ${{ matrix.cuda_short }} toolkit..."
+                curl -sSL -o /etc/yum.repos.d/cuda-rhel9.repo \
+                    https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/cuda-rhel9.repo
+                dnf install -y \
+                    cuda-nvcc-${{ matrix.cuda_dnf }} \
+                    cuda-cudart-devel-${{ matrix.cuda_dnf }} \
+                    cuda-cccl-${{ matrix.cuda_dnf }}
+                /usr/local/cuda-${{ matrix.cuda_short }}/bin/nvcc --version
+            fi
 
     # Since in the previous step we cached our dependencies into /output/.vcpkg-cache, we now restore this into
     # the directory expected by vcpkg-cache. The container copies from /output -> /wheelhouse
     - name: Copy vcpkg cache (linux only)
-      if: matrix.os_dist.os == 'ubuntu-latest'
+      if: matrix.os == 'ubuntu-latest'
       run: |
         rm -rf ${{ steps.vcpkg-cache.outputs.path }}
         mv ./wheelhouse/.vcpkg-cache ${{ steps.vcpkg-cache.outputs.path }}
         ls -la ${{ steps.vcpkg-cache.outputs.path }}
 
+    - name: Restore pyproject.toml
+      run: python tools/wheel_variant.py --restore
+      shell: bash
+
     - name: Verify clean directory
       run: git diff --exit-code
       shell: bash
-      
+
     - name: Upload wheels
       uses: actions/upload-artifact@v4
       with:
-        name: compressed_image-${{ matrix.os_dist.os }}-${{ matrix.os_dist.dist }}
+        name: compressed_image-${{ matrix.variant }}-${{ matrix.os }}-${{ matrix.python }}
         path: wheelhouse/*.whl
-        
+
   # Step to check if we can fetch the artifacts and they all come as expected, primarily a debugging
   # sanity step
   mock-publish:
@@ -155,6 +244,11 @@ jobs:
     - run: ls -R compressed_image
 
 
+  # One upload for all three projects. The trusted-publisher token pypi mints for this
+  # workflow is scoped to every project that lists it as a publisher, so `compressed-image`,
+  # `compressed-image-cu12` and `compressed-image-cu13` each need this workflow registered
+  # as their trusted publisher on pypi.org; each wheel then lands in the project its
+  # metadata names.
   pypi-publish:
     name: Upload release to PyPI
     permissions:

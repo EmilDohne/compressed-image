@@ -8,8 +8,8 @@ python bindings
 
 This document will cover the basic steps for building the python bindings, executing the tests and building the wheels that are distributed from scratch.
 
-This documentation is aimed at developers trying to modify, extend or fix the python bindings. Users trying to use them should install these via pip instead.
-``py -m pip install compressed_image``.
+This documentation is aimed at developers trying to modify, extend or fix the python bindings. Users trying to use them should install these via pip instead,
+see :ref:`installing` for the cpu / cuda flavours.
 
 Building the python bindings
 *****************************
@@ -121,7 +121,17 @@ For building wheels the process is quite similar to the build but even easier!
 
 ``py -m pip install cibuildwheel`` (if not already done)
 
+``py tools/wheel_variant.py cpu`` (or ``cu12`` / ``cu13``, see below)
+
 ``cibuildwheel``
+
+The wheels are published as three PyPI projects - ``compressed-image`` (cpu only), ``compressed-image-cu12`` and
+``compressed-image-cu13`` - built from this one tree. ``tools/wheel_variant.py`` selects which one a build produces:
+it rewrites the project name in ``pyproject.toml`` (PEP 621 does not allow it to be dynamic) and prints the
+``SKBUILD_CMAKE_DEFINE`` environment variable that has to be set for the build (the gpu variant, the CUDA
+architectures). A ``cu12`` / ``cu13`` build needs that CUDA toolkit installed; the ``cpu`` one needs none. Run
+``py tools/wheel_variant.py --restore`` afterwards to put ``pyproject.toml`` back. ``.github/workflows/cmake-wheels.yml``
+is the reference for the whole procedure including the toolkit installs.
 
 Now you should see a build being kicked off, this will likely take some time especially since the dependencies need to be downloaded and built, this could take up to 10-15 minutes so please stand by!
 

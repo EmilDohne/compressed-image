@@ -10,6 +10,8 @@ Note: This header should only ever be included on a machine that also has the cu
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -28,6 +30,32 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
+        namespace detail
+        {
+            /// Build "cudart64_<major>.dll" / "libcudart.so.<major>" at compile time from the header
+            /// version, so the probed name can never drift from what the code was compiled against.
+            struct cudart_library_name
+            {
+                char data_[32]{};
+                std::size_t size_{0};
+
+                constexpr cudart_library_name(const char* prefix, const int major, const char* suffix)
+                {
+                    for (const char* c = prefix; *c; ++c) data_[size_++] = *c;
+                    // The major is at most two digits for any release this compiles against.
+                    if (major >= 10) data_[size_++] = static_cast<char>('0' + major / 10);
+                    data_[size_++] = static_cast<char>('0' + major % 10);
+                    for (const char* c = suffix; *c; ++c) data_[size_++] = *c;
+                    data_[size_] = '\0';
+                }
+
+                constexpr std::string_view view() const noexcept { return {data_, size_}; }
+            };
+
+            inline constexpr cudart_library_name cudart_library_name_windows{"cudart64_", CUDART_VERSION / 1000, ".dll"};
+            inline constexpr cudart_library_name cudart_library_name_linux{"libcudart.so.", CUDART_VERSION / 1000, ""};
+        } // namespace detail
+
         /// \brief Singleton class for dynamically loading CUDA functions at runtime.
         ///
         /// This allows calling CUDA functions like cudaMalloc/cudaFree
@@ -64,6 +92,56 @@ NAMESPACE_COMPRESSED_IMAGE
             bool has_device() const;
             cudaDeviceProp device_properties(int device) const;
             int device_attribute(cudaDeviceAttr attr, int device) const;
+
+            // --- Provenance and versions ---
+
+            /// \brief The CUDA major this translation unit's headers belong to (e.g. 13).
+            ///
+            /// The runtime is only ever loaded at this major, see \ref library_candidates.
+            static constexpr int header_major() noexcept { return CUDART_VERSION / 1000; }
+
+            /// \brief The library file names probed at load time, in order.
+            ///
+            /// Only the major the headers were compiled against is probed - never "whatever cuda
+            /// happens to be installed". The runtime api is not ABI-stable across majors: the
+            /// layout of `cudaDeviceProp` changed in both 12 and 13, and CUDA 12 silently redirects
+            /// `cudaGetDeviceProperties` to a `_v2` export by macro, which resolving by string name
+            /// bypasses. A 13-header build calling into cudart 12 would fill a 13-layout struct
+            /// through a 12-layout function. The shipped builds carry the matching cudart next to
+            /// the binary precisely so this pin never costs anyone gpu support.
+            ///
+            /// Exposed so a diagnostic can say what was looked for without duplicating the list.
+            static constexpr auto library_candidates() noexcept
+            {
+#if defined(_WIN32)
+                // The 64-bit runtime api dll carries the major in its name: cudart64_13.dll.
+                return std::array<std::string_view, 1>{detail::cudart_library_name_windows.view()};
+#elif defined(__linux__)
+                // The soname first - it is what a runtime-only install (or our wheel) has - and the
+                // unversioned development symlink as a fallback for toolkit installs.
+                return std::array<std::string_view, 2>{detail::cudart_library_name_linux.view(), "libcudart.so"};
+#else
+                return std::array<std::string_view, 0>{};
+#endif
+            }
+
+            /// \brief The library file name that was successfully loaded, e.g. "cudart64_13.dll".
+            ///
+            /// Empty when the runtime could not be loaded. The name matters because the candidates are
+            /// probed newest-first, so it identifies which toolkit major is actually in the process.
+            const std::string& library_name() const noexcept { return library_name_; }
+
+            /// \brief The full path the cuda runtime was resolved from, or nullopt if unavailable.
+            std::optional<std::string> library_path() const { return proc::module_path(handle_); }
+
+            /// \brief The cuda runtime version the loaded library reports, as (major, minor).
+            std::pair<int, int> runtime_version() const;
+
+            /// \brief The cuda driver version the installed driver reports, as (major, minor).
+            ///
+            /// A driver older than the runtime is a common cause of gpu support failing on an
+            /// otherwise correctly configured machine. Returns (0, 0) if no driver is installed.
+            std::pair<int, int> driver_version() const;
 
             // --- Memory management ---
             void malloc(void*& ptr, size_t size) const;
@@ -113,6 +191,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
             // CUDA library handle
             proc::library_handle handle_ = nullptr;
+            // The candidate name that actually loaded; kept so it can be reported.
+            std::string library_name_;
 
             // --- Function pointer typedefs ---
             using cuda_malloc_t = cudaError_t(*)(void**, size_t);
@@ -146,6 +226,9 @@ NAMESPACE_COMPRESSED_IMAGE
 
             using cuda_get_error_str_t = decltype(&cudaGetErrorString);
 
+            using cuda_runtime_version_t = decltype(&cudaRuntimeGetVersion);
+            using cuda_driver_version_t = decltype(&cudaDriverGetVersion);
+
             // --- Function pointers ---
             cuda_malloc_t malloc_fn_ = nullptr;
             cuda_malloc_host_t malloc_host_fn_ = nullptr;
@@ -173,6 +256,9 @@ NAMESPACE_COMPRESSED_IMAGE
             cuda_get_attr_t get_attr_fn_ = nullptr;
 
             cuda_get_error_str_t get_error_str_fn_ = nullptr;
+
+            cuda_runtime_version_t runtime_version_fn_ = nullptr;
+            cuda_driver_version_t driver_version_fn_ = nullptr;
         };
 
         // ===========================================================
@@ -265,6 +351,46 @@ NAMESPACE_COMPRESSED_IMAGE
         inline void cuda_api::mem_get_info(size_t& free_bytes, size_t& total_bytes) const
         {
             cuda_call(mem_get_info_fn_, "cudaMemGetInfo", &free_bytes, &total_bytes);
+        }
+
+        namespace detail
+        {
+            /// Split the packed integer cuda reports versions as (1000 * major + 10 * minor).
+            constexpr std::pair<int, int> split_cuda_version(int packed) noexcept
+            {
+                return {packed / 1000, (packed % 1000) / 10};
+            }
+        }
+
+        inline std::pair<int, int> cuda_api::runtime_version() const
+        {
+            // Deliberately not routed through cuda_call: these are diagnostics, and a diagnostic that
+            // throws when things are broken is useless precisely when it is needed.
+            if (!runtime_version_fn_)
+            {
+                return {0, 0};
+            }
+            int packed = 0;
+            if (runtime_version_fn_(&packed) != cudaSuccess)
+            {
+                return {0, 0};
+            }
+            return detail::split_cuda_version(packed);
+        }
+
+        inline std::pair<int, int> cuda_api::driver_version() const
+        {
+            if (!driver_version_fn_)
+            {
+                return {0, 0};
+            }
+            int packed = 0;
+            // Reports 0 rather than an error when no driver is installed.
+            if (driver_version_fn_(&packed) != cudaSuccess)
+            {
+                return {0, 0};
+            }
+            return detail::split_cuda_version(packed);
         }
 
 
@@ -395,20 +521,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
         inline cuda_api::cuda_api()
         {
-#if defined(_WIN32)
-            // The 64-bit runtime API dll carries the toolkit major in its name and there is no
-            // unversioned alias, so probe the supported majors newest-first rather than pinning one.
-            // The runtime is loaded dynamically precisely so the binary is not tied to the toolkit it
-            // was built against, and hardcoding a single major silently disabled all gpu support on
-            // machines with any other cuda version installed.
-            constexpr std::array<std::string_view, 3> cuda_candidates = {
-                "cudart64_13.dll", "cudart64_12.dll", "cudart64_11.dll"
-            };
-#elif defined(__linux__)
-            constexpr std::array<std::string_view, 1> cuda_candidates = {"libcudart.so"};
-#else
-            constexpr std::array<std::string_view, 0> cuda_candidates = {};
-#endif
+            constexpr auto cuda_candidates = library_candidates();
 
             std::string cuda_name;
             for (const auto candidate : cuda_candidates)
@@ -417,6 +530,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 if (handle_)
                 {
                     cuda_name = candidate;
+                    library_name_ = cuda_name;
                     break;
                 }
             }
@@ -457,6 +571,9 @@ NAMESPACE_COMPRESSED_IMAGE
             LOAD(cudaDeviceGetAttribute, get_attr_fn_);
 
             LOAD(cudaGetErrorString, get_error_str_fn_);
+
+            LOAD(cudaRuntimeGetVersion, runtime_version_fn_);
+            LOAD(cudaDriverGetVersion, driver_version_fn_);
 
 #undef LOAD
         }

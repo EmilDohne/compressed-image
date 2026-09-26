@@ -175,9 +175,10 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 m_codec = enums::s_gpu_codec_fallback.at(m_codec);
                 get_logger()->warn(
-                    "Unable to use the provided gpu codec '{}' as no cuda device is available."
+                    "Unable to use the provided gpu codec '{}': {}."
                     " Falling back to cpu codec '{}'.",
                     enums::to_string(compression_codec),
+                    cuda::unavailable_reason().value_or("the gpu path is unavailable"),
                     enums::to_string(m_codec)
                 );
             }

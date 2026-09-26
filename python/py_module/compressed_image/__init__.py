@@ -72,3 +72,21 @@ _extension = importlib.import_module(_extension_module)
 # Mirror `from <extension> import *`.
 __all__ = [_name for _name in vars(_extension) if not _name.startswith("_")]
 globals().update({_name: getattr(_extension, _name) for _name in __all__})
+
+# `cuda` is a pybind11 submodule: a real module object, but one that lives as an attribute of
+# the extension rather than as a file on disk. Registering it under this package's name is what
+# makes `import compressed_image.cuda` and `from compressed_image.cuda import available` work
+# rather than only attribute access on an already-imported `compressed_image`.
+sys.modules[f"{__name__}.cuda"] = _extension.cuda
+
+# Keep the package namespace to just the public api. Everything above is import-time
+# scaffolding, and `lib`/`lib64` is the private directory the extension happens to live in -
+# none of it is part of what `compressed_image.` should offer on tab-completion.
+#
+# This only unbinds the attributes; the modules themselves stay in sys.modules, so
+# `import compressed_image.lib.compressed_image` still resolves. Reaching it as an attribute
+# of this package (`compressed_image.lib`) does not - deliberately, it is an internal layout
+# detail that differs between the wheels and a local build.
+for _name in ("importlib", "os", "sys", "Path", "TYPE_CHECKING", _extension_subdir):
+    globals().pop(_name, None)
+del _name

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -61,6 +62,22 @@ NAMESPACE_COMPRESSED_IMAGE
                 bool available() const noexcept
                 {
                     return handle_ != nullptr;
+                }
+
+                /// \brief The plugin file name this hook looks for on the search path.
+                static constexpr std::string_view plugin_name() noexcept
+                {
+                    return detail::shuffle::s_plugin_name;
+                }
+
+                /// \brief The full path the plugin was resolved from, or nullopt if it is not loaded.
+                ///
+                /// A plugin failing to load is not an error - the pipeline silently skips that filter -
+                /// so this and `available()` are the only way to tell a skipped filter from an applied
+                /// one, which otherwise shows up only as a worse compression ratio.
+                std::optional<std::string> library_path() const
+                {
+                    return proc::module_path(handle_);
                 }
 
                 void forward(

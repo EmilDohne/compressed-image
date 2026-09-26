@@ -8,12 +8,15 @@ include(FetchContent)
 ##############################################################
 # Fetch dynamically from NVIDIA Redistributables
 #
-# The CUDA variant (cuda11 / cuda12 / cuda13) is chosen automatically from the
-# toolkit resolved in setup_cuda.cmake (COMPRESSED_IMAGE_CUDA_MAJOR), so nvcomp
-# always matches the CUDA runtime the rest of the build uses. The nvcomp version
-# is tied to the CUDA major because nvcomp 5.2 dropped the cuda11 build:
-#   CUDA 11        -> nvcomp 5.0.0.6   (last release with a cuda11 redistributable)
+# The CUDA variant (cuda12 / cuda13) follows the major resolved in setup_cuda.cmake
+# (COMPRESSED_IMAGE_CUDA_MAJOR), so nvcomp always matches the CUDA runtime the rest
+# of the build uses. Both majors are served by the same nvcomp release, which is what
+# lets one set of headers describe either variant:
 #   CUDA 12 / 13   -> nvcomp 5.2.0.10
+# (nvcomp 5.2 dropped the cuda11 build; CUDA 11 is not supported.)
+#
+# For the cpu variant only the headers are used - nvcomp_hook.h has to compile - and
+# nothing is installed.
 ##############################################################
 
 if (NOT DEFINED COMPRESSED_IMAGE_CUDA_MAJOR)
@@ -22,11 +25,7 @@ endif ()
 
 # Select the pinned version + known-good x86_64 SHA256 hashes for the resolved
 # CUDA major. Hashes are the sha256 fields from NVIDIA's nvcomp redist JSON.
-if (COMPRESSED_IMAGE_CUDA_MAJOR STREQUAL "11")
-   set(_nvcomp_pinned_version "5.0.0.6")
-   set(_nvcomp_sha_windows "5c2e1ee55398f47d28806eb7c53aca33b9e22d6d5b3acec86bbc4253c7e6d1d3")
-   set(_nvcomp_sha_linux   "64f5f7cc622f36006c503ee5a3f9d730b5c6cc49e4fab0fc0507c1272d5efa7b")
-elseif (COMPRESSED_IMAGE_CUDA_MAJOR STREQUAL "12")
+if (COMPRESSED_IMAGE_CUDA_MAJOR STREQUAL "12")
    set(_nvcomp_pinned_version "5.2.0.10")
    set(_nvcomp_sha_windows "531670d2fea73d3d499b9ea71c56381ef6a619226510d95f7e8ed588234257e1")
    set(_nvcomp_sha_linux   "3412fb302b3319e64fbbbc5b3cfc17148c872c0b939bf439aee82b328d758d09")
@@ -37,7 +36,7 @@ elseif (COMPRESSED_IMAGE_CUDA_MAJOR STREQUAL "13")
 else ()
    message(FATAL_ERROR
       "fetch_nvcomp.cmake: no nvcomp mapping for CUDA major '${COMPRESSED_IMAGE_CUDA_MAJOR}' "
-      "(expected 11, 12 or 13).")
+      "(expected 12 or 13).")
 endif ()
 
 # Allow overriding the version; 'AUTO' (default) uses the pinned version above.
@@ -52,16 +51,16 @@ endif ()
 
 set(_nvcomp_base "https://developer.download.nvidia.com/compute/nvcomp/redist/nvcomp")
 
+# There is no macOS nvcomp; the cpu variant there only needs the (platform-neutral)
+# headers, so it takes the linux archive.
 if (WIN32)
    set(_nvcomp_platform "windows-x86_64")
    set(_nvcomp_ext "zip")
    set(NVCOMP_SHA256 "${_nvcomp_sha_windows}")
-elseif (UNIX AND NOT APPLE)
+else ()
    set(_nvcomp_platform "linux-x86_64")
    set(_nvcomp_ext "tar.xz")
    set(NVCOMP_SHA256 "${_nvcomp_sha_linux}")
-else ()
-   message(FATAL_ERROR "Unsupported platform for NVCOMP")
 endif ()
 
 set(NVCOMP_URL
@@ -90,14 +89,28 @@ set(NVCOMP_ROOT ${_nvcomp_src_SOURCE_DIR})
 ##############################################################
 # Locate Runtime Binaries
 ##############################################################
-
-if (WIN32)
-   file(GLOB FOUND_BINARIES "${NVCOMP_ROOT}/bin/*.dll")
-else ()
-   file(GLOB FOUND_BINARIES "${NVCOMP_ROOT}/lib/libnvcomp.so*")
+# Only the gpu library itself is shipped: nvcomp_hook.h opens it by the soname
+# (nvcomp64_5.dll / libnvcomp.so.5) and it has no further nvcomp dependencies (the
+# cpu-side libnvcomp_cpu is a separate api this project does not use). On linux the
+# archive holds the real file as libnvcomp.so.5.2.0.10 plus symlinks; the real file is
+# resolved and shipped under the soname, because a symlink inside a wheel would be
+# materialised as a second 20 MB copy.
+set(NVCOMP_RUNTIME_BINARIES "")
+set(NVCOMP_RUNTIME_INSTALL_NAME "")
+if (NOT COMPRESSED_IMAGE_GPU_VARIANT STREQUAL "cpu")
+   if (WIN32)
+      set(_nvcomp_lib "${NVCOMP_ROOT}/bin/nvcomp64_5.dll")
+      set(NVCOMP_RUNTIME_INSTALL_NAME "nvcomp64_5.dll")
+   else ()
+      set(_nvcomp_lib "${NVCOMP_ROOT}/lib/libnvcomp.so.5")
+      set(NVCOMP_RUNTIME_INSTALL_NAME "libnvcomp.so.5")
+   endif ()
+   if (NOT EXISTS "${_nvcomp_lib}")
+      message(FATAL_ERROR "fetch_nvcomp.cmake: expected ${_nvcomp_lib} in the nvcomp archive.")
+   endif ()
+   get_filename_component(_nvcomp_lib "${_nvcomp_lib}" REALPATH)
+   set(NVCOMP_RUNTIME_BINARIES "${_nvcomp_lib}")
 endif ()
-
-set(NVCOMP_RUNTIME_BINARIES "${FOUND_BINARIES}" CACHE INTERNAL "nvcomp runtime binaries")
 
 ##############################################################
 # Set up Compile-Time Header Targets
@@ -116,10 +129,12 @@ add_library(compressed::nvcomp_headers ALIAS compressed_nvcomp_headers)
 # Install Rules (For Deployment / Packaging)
 ##############################################################
 
-install(DIRECTORY ${NVCOMP_ROOT}/include/ DESTINATION include)
-
-if (WIN32)
-   install(FILES ${NVCOMP_RUNTIME_BINARIES} DESTINATION bin)
-else ()
-   install(FILES ${NVCOMP_RUNTIME_BINARIES} DESTINATION lib)
+if (NVCOMP_RUNTIME_BINARIES)
+   # Headers are for a c++ install; the python wheel only wants the runtime library.
+   if (NOT SKBUILD)
+      install(DIRECTORY ${NVCOMP_ROOT}/include/ DESTINATION include)
+   endif ()
+   install(FILES ${NVCOMP_RUNTIME_BINARIES}
+      DESTINATION ${COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR}
+      RENAME ${NVCOMP_RUNTIME_INSTALL_NAME})
 endif ()
