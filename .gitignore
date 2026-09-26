@@ -405,3 +405,4 @@ FodyWeavers.xsd
 # Small A/B benchmark corpus (tools/make_bench_corpus.py) and A/B results/patches
 benchmark/images_small/
 benchmark/ab/
+benchmark/images_small_zips/
