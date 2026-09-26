@@ -14,6 +14,7 @@ are flagged as '~'.
 import argparse
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -74,14 +75,49 @@ class Sampler:
         }
 
 
+def estimate_seconds(pattern, reps):
+    """Predict a run's wall time from any earlier result file that contains the same benchmarks.
+
+    Per benchmark: reps x 3 timed iterations x median real time, plus (for iter_* benchmarks) one untimed
+    read_compressed of the same image/type/codec as setup. Returns (seconds, matched, missing).
+    """
+    known = {}
+    for path in RESULTS.glob("*.json"):
+        if path.name.endswith(".util.json"):
+            continue
+        try:
+            for name, row in load(path.stem).items():
+                known.setdefault(name, statistics.median(row["times"]) / 1000.0)
+        except (json.JSONDecodeError, KeyError):
+            continue  # a run that is still being written
+    regex = re.compile(pattern)
+    total, matched = 0.0, 0
+    for name, seconds in known.items():
+        if not regex.search(name):
+            continue
+        matched += 1
+        total += reps * 3 * seconds
+        if name.startswith("iter_"):
+            total += reps * known.get("read_compressed" + name[name.index("<"):], seconds)
+    return total, matched
+
+
 def run(args):
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = RESULTS / f"{args.name}.json"
+    pattern = PRESETS.get(args.filter, args.filter)
+    predicted, matched = estimate_seconds(pattern, args.reps)
+    if matched:
+        print(f"estimate: {predicted:.0f} s for {matched} known benchmarks (budget {args.budget} s)")
+        if predicted > args.budget and not args.force:
+            sys.exit("estimate exceeds the budget - narrow the filter, lower --reps, or pass --force")
+    else:
+        print(f"estimate: unknown (no earlier results match); hard limit {args.budget} s")
     env = dict(os.environ, COMPRESSED_BENCH_IMAGES=str(ROOT / "benchmark" / "images_small"))
     for kv in args.env:
         key, value = kv.split("=", 1)
         env[key] = value
-    cmd = [str(args.exe), f"--benchmark_filter={PRESETS.get(args.filter, args.filter)}",
+    cmd = [str(args.exe), f"--benchmark_filter={pattern}",
            f"--benchmark_repetitions={args.reps}", "--benchmark_out_format=json", f"--benchmark_out={out}"]
     print(" ".join(cmd), flush=True)
     # cwd = exe dir so the staged plugins/nvcomp/cudart are found. The console reporter prints one line per
@@ -90,14 +126,20 @@ def run(args):
     util = {}
     proc = subprocess.Popen(cmd + ["--benchmark_color=false"], env=env, cwd=args.exe.parent,
                             stdout=subprocess.PIPE, text=True)
-    last = time.monotonic()
+    last = started = time.monotonic()
+    # Hard stop at 1.5x the budget (the estimate is approximate); a killed run leaves no usable JSON.
+    limit = args.budget * 1.5 if not args.force else float("inf")
+    killer = threading.Timer(limit, proc.kill)
+    killer.start()
     for line in proc.stdout:
         now = time.monotonic()
         token = line.split(" ", 1)[0]
         if "<" in token and token.rsplit("_", 1)[-1] not in ("mean", "median", "stddev", "cv"):
             util.setdefault(token, []).append(sampler.window(last, now))
             last = now
+    killer.cancel()
     sampler.close()
+    print(f"took {time.monotonic() - started:.0f} s")
     if proc.wait() != 0:
         sys.exit(f"benchmark exited with {proc.returncode}")
     whole = sampler.window(float("-inf"), float("inf"))
@@ -196,6 +238,8 @@ def main():
     r.add_argument("--reps", type=int, default=5)
     r.add_argument("--env", nargs="*", default=[], help="extra KEY=VALUE for the benchmark process")
     r.add_argument("--exe", type=Path, default=DEFAULT_EXE)
+    r.add_argument("--budget", type=float, default=300, help="seconds; refuse/kill runs expected to exceed it")
+    r.add_argument("--force", action="store_true", help="ignore the budget (full baselines only)")
     c = sub.add_parser("compare")
     c.add_argument("base")
     c.add_argument("candidate")
