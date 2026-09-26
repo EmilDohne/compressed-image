@@ -142,6 +142,36 @@ void bench_construct_mem(benchmark::State& state, const std::filesystem::path& i
     state.counters["compressed_bytes"] = static_cast<double>(compressed_size);
 }
 
+/// The image(vector<span>) constructor, which Python's Image(list of arrays) uses. Pixels are read and
+/// deinterleaved outside the timed region.
+template <typename T, compressed::enums::codec Codec>
+void bench_construct_image_mem(benchmark::State& state, const std::filesystem::path& image_path)
+{
+    auto input_ptr = OIIO::ImageInput::open(image_path);
+    if (!input_ptr) return;
+    const OIIO::ImageSpec& spec = input_ptr->spec();
+    const auto width = static_cast<size_t>(spec.width);
+    const auto height = static_cast<size_t>(spec.height);
+    std::vector<T> pixels(width * height * spec.nchannels);
+    std::vector<std::vector<T>> channels(spec.nchannels, std::vector<T>(width * height));
+    input_ptr->read_image(0, 0, 0, spec.nchannels, compressed::enums::get_type_desc<T>(), pixels.data());
+    compressed::image_algo::deinterleave(std::span<const T>(pixels), channels);
+    pixels = {};
+    std::vector<std::span<const T>> spans(channels.begin(), channels.end());
+
+    size_t compressed_size = 0;
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            compressed::image<T> image(spans, width, height, {}, Codec, 9, s_block_size, s_chunk_size);
+            compressed_size = image.compressed_bytes();
+            benchmark::DoNotOptimize(image);
+        }
+    );
+    state.counters["compressed_bytes"] = static_cast<double>(compressed_size);
+}
+
 template <typename T>
 void bench_image_iteration_normal(benchmark::State& state, const std::filesystem::path& image_path)
 {
@@ -311,6 +341,13 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
     benchmark::RegisterBenchmark(
             std::format("construct_mem<{}_{}>/{}", tname, cname, filename),
             &bench_construct_mem<T, codec>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+
+    benchmark::RegisterBenchmark(
+            std::format("construct_image_mem<{}_{}>/{}", tname, cname, filename),
+            &bench_construct_image_mem<T, codec>,
             image
         )
         ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
