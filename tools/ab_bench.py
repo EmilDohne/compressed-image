@@ -31,7 +31,9 @@ PRESETS = {
     "ALL": r"(read_compressed|iter_chunked|iter_get_decompressed)<",
     # Targeted (<= ~3 min): the default gpu codec on 1-, 2- and 3-filter pipelines, compress + decompress.
     "GPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t|uint32_t)_zstd_gpu>/",
-    "CPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t)_(lz4|zstd)>/.*_(512|1024)x",
+    # CPU zstd reads at ~28 MB/s, so only its 512-wide reads are included; lz4 covers read + decompress.
+    "CPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t)_lz4>/.*_(512|1024)x"
+             r"|read_compressed<(float|uint16_t)_zstd>/.*_512x",
 }
 COUNTERS = ("compressed_bytes", "compression_ratio", "uncompressed_bytes", "mem_max_mb", "gpu_max_mb",
             "gpu_peak_mb", "gpu_resident_mb")
