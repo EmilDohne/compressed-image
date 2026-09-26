@@ -1,11 +1,25 @@
 #pragma once
 
+#include <cstdlib>
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 #include <OpenImageIO/imageio.h>
 
-static const std::filesystem::path s_images_path = std::filesystem::current_path() / "images";
+/// Read a size_t from the environment, falling back to `fallback` when unset or empty.
+inline size_t env_size_t(const char* name, size_t fallback)
+{
+    const char* value = std::getenv(name);
+    return value && *value ? static_cast<size_t>(std::stoull(value)) : fallback;
+}
+
+/// The benchmark images, overridable via COMPRESSED_BENCH_IMAGES (e.g. to point at the small A/B corpus).
+static const std::filesystem::path s_images_path = []
+{
+    const char* dir = std::getenv("COMPRESSED_BENCH_IMAGES");
+    return dir && *dir ? std::filesystem::path(dir) : std::filesystem::current_path() / "images";
+}();
 
 
 /// Helper to get clean string representations of types for benchmark naming

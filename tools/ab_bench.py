@@ -1,0 +1,199 @@
+"""A/B benchmark driver for the small corpus (see tools/make_bench_corpus.py).
+
+    python tools/ab_bench.py run NAME [--filter RE] [--reps 5] [--env KEY=VALUE ...]
+    python tools/ab_bench.py compare BASE CANDIDATE [--noise NOISE_RUN]
+
+`run` executes the google-benchmark binary against benchmark/images_small and stores the JSON in
+benchmark/ab/results/NAME.json. While it runs, system CPU utilisation (psutil) and GPU utilisation / VRAM
+(nvidia-smi) are sampled every 100 ms and attributed to the benchmark whose result line was printed next;
+stored in NAME.util.json. Note the iter_* benchmarks read (compress) the image before timing starts, so
+their utilisation window includes that setup. `compare` prints a markdown table of median-time / size / memory deltas.
+With --noise (an A/A re-run of BASE) the per-benchmark noise is shown and speed deltas inside 2x noise
+are flagged as '~'.
+"""
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "benchmark" / "ab" / "results"
+DEFAULT_EXE = ROOT / "bin-int" / "compressed-image" / "x64-release" / "benchmark" / "compressed_image_benchmark.exe"
+PRESETS = {
+    "CPU": r"(read_compressed|iter_chunked|iter_get_decompressed)<[a-z0-9_]+_(lz4|zstd)>",
+    "GPU": r"(read_compressed|iter_chunked|iter_get_decompressed)<[a-z0-9_]+_(zstd_gpu|lz4_gpu|cascaded_gpu)>",
+    "ALL": r"(read_compressed|iter_chunked|iter_get_decompressed)<",
+}
+COUNTERS = ("compressed_bytes", "compression_ratio", "mem_max_mb", "gpu_max_mb")
+
+
+class Sampler:
+    """Samples (time, cpu %, gpu %, vram MiB) every 100 ms on background threads."""
+
+    def __init__(self):
+        import psutil
+        self.psutil = psutil
+        self.cpu, self.gpu = [], []
+        self.stop = threading.Event()
+        self.smi = subprocess.Popen(
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits", "-lms", "100"],
+            stdout=subprocess.PIPE, text=True)
+        self.threads = [threading.Thread(target=self._cpu, daemon=True), threading.Thread(target=self._gpu, daemon=True)]
+        for t in self.threads:
+            t.start()
+
+    def _cpu(self):
+        self.psutil.cpu_percent(None)
+        while not self.stop.wait(0.1):
+            self.cpu.append((time.monotonic(), self.psutil.cpu_percent(None)))
+
+    def _gpu(self):
+        for line in self.smi.stdout:
+            util, mem = (float(v) for v in line.split(",")[:2])
+            self.gpu.append((time.monotonic(), util, mem))
+
+    def close(self):
+        self.stop.set()
+        self.smi.terminate()
+
+    def window(self, t0, t1):
+        cpu = [c for t, c in self.cpu if t0 <= t <= t1]
+        gpu = [(u, m) for t, u, m in self.gpu if t0 <= t <= t1]
+        return {
+            "seconds": t1 - t0,
+            "cpu_avg": statistics.fmean(cpu) if cpu else None,
+            "cpu_max": max(cpu) if cpu else None,
+            "gpu_avg": statistics.fmean(u for u, _ in gpu) if gpu else None,
+            "gpu_max": max(u for u, _ in gpu) if gpu else None,
+            "vram_max_mib": max(m for _, m in gpu) if gpu else None,
+        }
+
+
+def run(args):
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    out = RESULTS / f"{args.name}.json"
+    env = dict(os.environ, COMPRESSED_BENCH_IMAGES=str(ROOT / "benchmark" / "images_small"))
+    for kv in args.env:
+        key, value = kv.split("=", 1)
+        env[key] = value
+    cmd = [str(args.exe), f"--benchmark_filter={PRESETS.get(args.filter, args.filter)}",
+           f"--benchmark_repetitions={args.reps}", "--benchmark_out_format=json", f"--benchmark_out={out}"]
+    print(" ".join(cmd), flush=True)
+    # cwd = exe dir so the staged plugins/nvcomp/cudart are found. The console reporter prints one line per
+    # finished repetition; the samples between two lines belong to the benchmark on the second line.
+    sampler = Sampler()
+    util = {}
+    proc = subprocess.Popen(cmd + ["--benchmark_color=false"], env=env, cwd=args.exe.parent,
+                            stdout=subprocess.PIPE, text=True)
+    last = time.monotonic()
+    for line in proc.stdout:
+        now = time.monotonic()
+        token = line.split(" ", 1)[0]
+        if "<" in token and "/repeats:" in token and not token.rsplit("_", 1)[-1] in ("mean", "median", "stddev", "cv"):
+            util.setdefault(token.split("/repeats:")[0], []).append(sampler.window(last, now))
+            last = now
+    sampler.close()
+    if proc.wait() != 0:
+        sys.exit(f"benchmark exited with {proc.returncode}")
+    whole = sampler.window(float("-inf"), float("inf"))
+    (RESULTS / f"{args.name}.util.json").write_text(json.dumps({"benchmarks": util, "run": whole}, indent=1))
+    print(f"wrote {out}")
+    print(f"run utilisation: cpu avg {whole['cpu_avg']:.0f}% (max {whole['cpu_max']:.0f}%), "
+          f"gpu avg {whole['gpu_avg']:.0f}% (max {whole['gpu_max']:.0f}%), vram max {whole['vram_max_mib']:.0f} MiB")
+
+
+def load(name):
+    """name -> {benchmark: {"times": [...], counters...}} from per-repetition entries."""
+    data = json.loads((RESULTS / f"{name}.json").read_text())
+    rows = {}
+    for b in data["benchmarks"]:
+        if b.get("run_type") != "iteration":
+            continue
+        row = rows.setdefault(b["run_name"], {"times": []})
+        row["times"].append(b["real_time"])
+        for c in COUNTERS:
+            if c in b:
+                row.setdefault(c, []).append(b[c])
+    return rows
+
+
+def load_util(name):
+    path = RESULTS / f"{name}.util.json"
+    if not path.exists():
+        return {}
+    out = {}
+    for bench, windows in json.loads(path.read_text())["benchmarks"].items():
+        def avg(key):
+            vals = [w[key] for w in windows if w[key] is not None]
+            return statistics.fmean(vals) if vals else None
+        out[bench] = (avg("cpu_avg"), avg("gpu_avg"))
+    return out
+
+
+def fmt_util(u):
+    return "" if not u or u[0] is None else f"{u[0]:.0f}/{u[1]:.0f}" if u[1] is not None else f"{u[0]:.0f}/-"
+
+
+def median(row, key):
+    values = row.get(key)
+    return statistics.median(values) if values else None
+
+
+def pct(a, b):
+    return 100.0 * (b - a) / a if a else 0.0
+
+
+def compare(args):
+    base, cand = load(args.base), load(args.candidate)
+    noise = load(args.noise) if args.noise else None
+    ubase, ucand = load_util(args.base), load_util(args.candidate)
+    print(f"\n### {args.candidate} vs {args.base}\n")
+    print("| benchmark | base ms | cand ms | Δ time | noise | Δ bytes | Δ mem MB | Δ gpu MB |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    speed, bytes_changed, faster, slower = [], 0, 0, 0
+    for name in sorted(base.keys() & cand.keys()):
+        b, c = base[name], cand[name]
+        tb, tc = median(b, "times"), median(c, "times")
+        dt = pct(tb, tc)
+        n = abs(pct(tb, median(noise[name], "times"))) if noise and name in noise else None
+        significant = n is None or abs(dt) > max(3.0, 2 * n)
+        faster += significant and dt < 0
+        slower += significant and dt > 0
+        speed.append(dt)
+        db = (median(c, "compressed_bytes") or 0) - (median(b, "compressed_bytes") or 0)
+        bytes_changed += db != 0
+        dm = (median(c, "mem_max_mb") or 0) - (median(b, "mem_max_mb") or 0)
+        dg = (median(c, "gpu_max_mb") or 0) - (median(b, "gpu_max_mb") or 0)
+        mark = "" if significant else " ~"
+        print(f"| {name} | {tb:.2f} | {tc:.2f} | {dt:+.1f}%{mark} | {'' if n is None else f'{n:.1f}%'} "
+              f"| {db:+.0f} | {dm:+.1f} | {dg:+.1f} | {fmt_util(ubase.get(name))} | {fmt_util(ucand.get(name))} |")
+    geo = statistics.fmean(speed) if speed else 0.0
+    print(f"\n**summary:** {len(speed)} benchmarks, mean Δ time {geo:+.2f}%, "
+          f"{faster} significantly faster, {slower} significantly slower, "
+          f"compressed size changed in {bytes_changed}.\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("name")
+    r.add_argument("--filter", default="ALL", help=f"preset {list(PRESETS)} or a regex")
+    r.add_argument("--reps", type=int, default=5)
+    r.add_argument("--env", nargs="*", default=[], help="extra KEY=VALUE for the benchmark process")
+    r.add_argument("--exe", type=Path, default=DEFAULT_EXE)
+    c = sub.add_parser("compare")
+    c.add_argument("base")
+    c.add_argument("candidate")
+    c.add_argument("--noise", help="A/A re-run of base, used to flag deltas within noise")
+    args = ap.parse_args()
+    {"run": run, "compare": compare}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

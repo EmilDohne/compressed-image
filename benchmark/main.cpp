@@ -29,6 +29,16 @@
 /// The number of executions per benchmark
 constexpr static size_t s_iterations = 3;
 
+/// Block/chunk size for all compressed reads, overridable for block/chunk size experiments.
+static const size_t s_block_size = env_size_t("COMPRESSED_BENCH_BLOCK_SIZE", compressed::s_default_blocksize);
+static const size_t s_chunk_size = env_size_t("COMPRESSED_BENCH_CHUNK_SIZE", compressed::s_default_chunksize);
+
+template <typename T>
+compressed::image<T> read_compressed(const std::filesystem::path& image_path, compressed::enums::codec codec)
+{
+    return compressed::image<T>::read(image_path, 0, codec, 9, s_block_size, s_chunk_size);
+}
+
 // ============================================================================
 // BENCHMARK DEFINITIONS
 // ============================================================================
@@ -73,7 +83,7 @@ void bench_image_read_compressed(benchmark::State& state, const std::filesystem:
         {
             _COMPRESSED_PROFILE_FUNCTION();
             // Pass 0 for subimage, followed by the specific Codec
-            auto image = compressed::image<T>::read(image_path, 0, Codec);
+            auto image = read_compressed<T>(image_path, Codec);
             benchmark::DoNotOptimize(image);
             benchmark::ClobberMemory();
             compressed_size = image.compressed_bytes();
@@ -127,7 +137,7 @@ void bench_image_iteration_normal(benchmark::State& state, const std::filesystem
 template <typename T, compressed::enums::codec Codec>
 void bench_image_iteration_compressed(benchmark::State& state, const std::filesystem::path& image_path)
 {
-    auto image = compressed::image<T>::read(image_path, 0, Codec);
+    auto image = read_compressed<T>(image_path, Codec);
 
     bench_util::run_with_memory_sampling(
         state,
@@ -158,7 +168,7 @@ void bench_image_iteration_compressed(benchmark::State& state, const std::filesy
 template <typename T, compressed::enums::codec Codec>
 void bench_image_iteration_compressed_zip(benchmark::State& state, const std::filesystem::path& image_path)
 {
-    auto image = compressed::image<T>::read(image_path, 0, Codec);
+    auto image = read_compressed<T>(image_path, Codec);
 
 
     bench_util::run_with_memory_sampling(
@@ -193,7 +203,7 @@ void bench_image_iteration_compressed_zip(benchmark::State& state, const std::fi
 template <typename T, compressed::enums::codec Codec>
 void bench_image_iteration_compressed_get_decompressed(benchmark::State& state, const std::filesystem::path& image_path)
 {
-    auto image = compressed::image<T>::read(image_path, 0, Codec);
+    auto image = read_compressed<T>(image_path, Codec);
 
 
     bench_util::run_with_memory_sampling(
@@ -253,25 +263,25 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
         )
         ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
 
-    // benchmark::RegisterBenchmark(
-    //         std::format("iter_chunked<{}_{}>/{}", tname, cname, filename),
-    //         &bench_image_iteration_compressed<T, codec>,
-    //         image
-    //     )
-    //     ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
-    //
-    // benchmark::RegisterBenchmark(
-    //         std::format("iter_zip_rgb<{}_{}>/{}", tname, cname, filename),
-    //         &bench_image_iteration_compressed_zip<T, codec>,
-    //         image
-    //     )
-    //     ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
-    // benchmark::RegisterBenchmark(
-    //         std::format("iter_get_decompressed<{}_{}>/{}", tname, cname, filename),
-    //         &bench_image_iteration_compressed_get_decompressed<T, codec>,
-    //         image
-    //     )
-    //     ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+    benchmark::RegisterBenchmark(
+            std::format("iter_chunked<{}_{}>/{}", tname, cname, filename),
+            &bench_image_iteration_compressed<T, codec>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+
+    benchmark::RegisterBenchmark(
+            std::format("iter_zip_rgb<{}_{}>/{}", tname, cname, filename),
+            &bench_image_iteration_compressed_zip<T, codec>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+    benchmark::RegisterBenchmark(
+            std::format("iter_get_decompressed<{}_{}>/{}", tname, cname, filename),
+            &bench_image_iteration_compressed_get_decompressed<T, codec>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
 }
 
 /// Unrolls the global codec array via index_sequence mapping

@@ -346,11 +346,12 @@ private:
 REGISTER_LISTENER("test_log", /*priority=*/1, test_log_reporter);
 
 
-int main()
+int main(int argc, char** argv)
 {
     compressed::detail::Instrumentor::Get().BeginSession("Tests");
 
     doctest::Context context;
+    context.applyCommandLine(argc, argv);
     int res = context.run();
 
     if (context.shouldExit())
