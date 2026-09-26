@@ -32,6 +32,8 @@ PRESETS = {
     # Targeted (<= ~3 min): the default gpu codec on 1-, 2- and 3-filter pipelines, compress + decompress.
     "GPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t|uint32_t)_zstd_gpu>/",
     # CPU zstd reads at ~28 MB/s, so only its 512-wide reads are included; lz4 covers read + decompress.
+    # In-memory construction (channel(span) / numpy), the path read() does not cover.
+    "MEM_T": r"construct_mem<(float|uint16_t|uint32_t)_zstd_gpu>/",
     "CPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t)_lz4>/.*_(512|1024)x"
              r"|read_compressed<(float|uint16_t)_zstd>/.*_512x",
 }

@@ -102,6 +102,46 @@ void bench_image_read_compressed(benchmark::State& state, const std::filesystem:
     state.counters["gpu_resident_mb"] = static_cast<double>(gpu_resident) / (1024.0 * 1024.0);
 }
 
+/// In-memory construction: compress already-decoded planar channels (numpy/Python and C++ buffer users), the
+/// path `read` does not cover. Pixels are read and deinterleaved outside the timed region.
+template <typename T, compressed::enums::codec Codec>
+void bench_construct_mem(benchmark::State& state, const std::filesystem::path& image_path)
+{
+    auto input_ptr = OIIO::ImageInput::open(image_path);
+    if (!input_ptr) return;
+    const OIIO::ImageSpec& spec = input_ptr->spec();
+    const auto width = static_cast<size_t>(spec.width);
+    const auto height = static_cast<size_t>(spec.height);
+    std::vector<T> pixels(width * height * spec.nchannels);
+    std::vector<std::vector<T>> channels(spec.nchannels, std::vector<T>(width * height));
+    input_ptr->read_image(0, 0, 0, spec.nchannels, compressed::enums::get_type_desc<T>(), pixels.data());
+    compressed::image_algo::deinterleave(std::span<const T>(pixels), channels);
+    pixels = {};
+
+    size_t compressed_size = 0;
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            std::vector<compressed::channel<T>> compressed_channels;
+            compressed_channels.reserve(channels.size());
+            for (const auto& channel : channels)
+            {
+                compressed_channels.emplace_back(
+                    std::span<const T>(channel), width, height, Codec, uint8_t{9}, s_block_size, s_chunk_size
+                );
+            }
+            compressed_size = 0;
+            for (const auto& channel : compressed_channels)
+            {
+                compressed_size += channel.compressed_bytes();
+            }
+            benchmark::DoNotOptimize(compressed_channels);
+        }
+    );
+    state.counters["compressed_bytes"] = static_cast<double>(compressed_size);
+}
+
 template <typename T>
 void bench_image_iteration_normal(benchmark::State& state, const std::filesystem::path& image_path)
 {
@@ -264,6 +304,13 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
     benchmark::RegisterBenchmark(
             std::format("read_compressed<{}_{}>/{}", tname, cname, filename),
             &bench_image_read_compressed<T, codec>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+
+    benchmark::RegisterBenchmark(
+            std::format("construct_mem<{}_{}>/{}", tname, cname, filename),
+            &bench_construct_mem<T, codec>,
             image
         )
         ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
