@@ -1,3 +1,4 @@
+#include <iostream>
 #include <vector>
 #include <filesystem>
 #include <execution>
@@ -341,6 +342,8 @@ auto main(int argc, char** argv) -> int
 
     register_all_permutations<uint8_t, uint16_t, uint32_t, Imath::half, float>(images);
 
+    // Flush every result line so tools/ab_bench.py can attribute cpu/gpu utilisation samples per benchmark.
+    std::cout << std::unitbuf;
     benchmark::Initialize(&argc, argv);
     benchmark::RunSpecifiedBenchmarks();
 

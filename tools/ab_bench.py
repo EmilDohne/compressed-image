@@ -94,8 +94,8 @@ def run(args):
     for line in proc.stdout:
         now = time.monotonic()
         token = line.split(" ", 1)[0]
-        if "<" in token and "/repeats:" in token and not token.rsplit("_", 1)[-1] in ("mean", "median", "stddev", "cv"):
-            util.setdefault(token.split("/repeats:")[0], []).append(sampler.window(last, now))
+        if "<" in token and token.rsplit("_", 1)[-1] not in ("mean", "median", "stddev", "cv"):
+            util.setdefault(token, []).append(sampler.window(last, now))
             last = now
     sampler.close()
     if proc.wait() != 0:
@@ -110,9 +110,14 @@ def run(args):
 def load(name):
     """name -> {benchmark: {"times": [...], counters...}} from per-repetition entries."""
     data = json.loads((RESULTS / f"{name}.json").read_text())
-    rows = {}
+    rows, seen = {}, set()
     for b in data["benchmarks"]:
         if b.get("run_type") != "iteration":
+            continue
+        # The first repetition of each benchmark carries warm-up (CUDA/plugin init, first pool growth,
+        # cold file cache) - measured at 2x the steady state - so it is dropped.
+        if b["run_name"] not in seen:
+            seen.add(b["run_name"])
             continue
         row = rows.setdefault(b["run_name"], {"times": []})
         row["times"].append(b["real_time"])
@@ -129,8 +134,11 @@ def load_util(name):
     out = {}
     for bench, windows in json.loads(path.read_text())["benchmarks"].items():
         def avg(key):
-            vals = [w[key] for w in windows if w[key] is not None]
-            return statistics.fmean(vals) if vals else None
+            # Repetitions are printed together when a benchmark finishes, so one window usually covers all of
+            # them (including warm-up); weight any non-empty windows by their duration.
+            vals = [(w[key], w["seconds"]) for w in windows if w[key] is not None and w["seconds"] > 0]
+            total = sum(sec for _, sec in vals)
+            return sum(v * sec for v, sec in vals) / total if total else None
         out[bench] = (avg("cpu_avg"), avg("gpu_avg"))
     return out
 
@@ -153,8 +161,8 @@ def compare(args):
     noise = load(args.noise) if args.noise else None
     ubase, ucand = load_util(args.base), load_util(args.candidate)
     print(f"\n### {args.candidate} vs {args.base}\n")
-    print("| benchmark | base ms | cand ms | Δ time | noise | Δ bytes | Δ mem MB | Δ gpu MB |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    print("| benchmark | base ms | cand ms | Δ time | noise | Δ bytes | Δ mem MB | Δ gpu MB | cpu/gpu % base | cpu/gpu % cand |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     speed, bytes_changed, faster, slower = [], 0, 0, 0
     for name in sorted(base.keys() & cand.keys()):
         b, c = base[name], cand[name]
@@ -179,6 +187,7 @@ def compare(args):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
