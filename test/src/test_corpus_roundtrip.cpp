@@ -1,5 +1,6 @@
 #include "doctest.h"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -23,22 +24,34 @@ namespace
         return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
     }
 
+    // Plain loops + INFO instead of SUBCASEs: same-named subcases inside a loop over files make doctest's
+    // re-entry traversal run away (two small files never finished), and each re-entry re-read every file.
+    constexpr std::array s_codecs = {
+        compressed::enums::codec::blosclz, compressed::enums::codec::lz4, compressed::enums::codec::lz4hc,
+        compressed::enums::codec::zstd, compressed::enums::codec::lz4_gpu, compressed::enums::codec::snappy_gpu,
+        compressed::enums::codec::zstd_gpu, compressed::enums::codec::deflate_gpu,
+        compressed::enums::codec::gdeflate_gpu, compressed::enums::codec::cascaded_gpu
+    };
+
     template <typename T>
     void roundtrip_file(const std::filesystem::path& path)
     {
         const auto expected = test_util::read_oiio<T>(path);
-        test_util::parametrize_codecs(
-            [&](compressed::enums::codec codec)
+        for (const auto codec : s_codecs)
+        {
+            if (compressed::enums::is_gpu_codec(codec) && !compressed::cuda::is_available())
             {
-                auto decompressed = compressed::image<T>::read(path, 0, codec).get_decompressed();
-                REQUIRE(decompressed.size() == expected.size());
-                for (size_t c = 0; c < expected.size(); ++c)
-                {
-                    INFO(path.filename().string(), " channel ", c);
-                    CHECK(bit_equal(decompressed[c], expected[c]));
-                }
+                continue;
             }
-        );
+            auto decompressed = compressed::image<T>::read(path, 0, codec).get_decompressed();
+            REQUIRE(decompressed.size() == expected.size());
+            for (size_t c = 0; c < expected.size(); ++c)
+            {
+                INFO(path.filename().string(), " <", typeid(T).name(), "> ", compressed::enums::to_string(codec),
+                     " channel ", c);
+                CHECK(bit_equal(decompressed[c], expected[c]));
+            }
+        }
     }
 
     /// Bit patterns every float pipeline must preserve: +-0, +-Inf, several NaN payloads, denormals, extremes.
@@ -114,12 +127,11 @@ TEST_CASE("Corpus round-trip is bit-exact for every codec and type")
         {
             continue;
         }
-        test_util::parametrize<uint8_t, uint16_t, uint32_t, Imath::half, float>(
-            [&]<typename T>(T)
-            {
-                roundtrip_file<T>(entry.path());
-            }
-        );
+        roundtrip_file<uint8_t>(entry.path());
+        roundtrip_file<uint16_t>(entry.path());
+        roundtrip_file<uint32_t>(entry.path());
+        roundtrip_file<Imath::half>(entry.path());
+        roundtrip_file<float>(entry.path());
     }
 }
 
