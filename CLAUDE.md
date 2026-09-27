@@ -136,9 +136,21 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
 
 - **nvcomp scratch is codec- and architecture-specific.** zstd compress: ~420 MB *fixed* (barely grows with block
   count; 588 MB at 64 KB blocks). deflate/gdeflate: ~0.19 MB per 32 KB block; lz4: 32 KB per block; snappy/cascaded
-  ~0. So: batch a whole band into one call (`compress_batch`) but size batches per codec (`batch_bytes()`: zstd 64 MB,
-  others 16 MB), and allow **one batched call per device at a time** (the gate) - parallel per-channel calls or extra
-  ring slots multiply scratch (X2 doubled VRAM; 6 ring slots reached ~2.5 GB). Decompression batches: 16 MB.
+  ~0. So: batch a whole band into one call (`compress_batch`) and size batches per codec (`batch_bytes()`), and bound
+  the batches in flight per device with **lanes** (`run_lanes`, default 2) - unbounded parallel calls multiply scratch.
+- **GPU engine (G-campaign, Sept 2026; gains vs the old engine at the same block/chunk, bit-exact):** zstd_gpu compress
+  3.4 -> 5.1 GB/s, decompress to device 3.3 -> 19.5, to host 1.7 -> 3.3; lz4/snappy/deflate/gdeflate similar
+  (compress ~2.5x, decompress to device 5-7x). What mattered, in order: (1) the backward filters were single-block
+  scans (fixed, CUB device scans); (2) 2 lanes = one batch uploads/filters while the other's nvcomp kernels run;
+  (3) pinned double-buffered staging with coalesced windows instead of pageable copies (the host thread staged every
+  byte at ~8 GB/s); (4) compaction via the `gather` plugin (cub batched memcpy) - ~1000 per-block memcpys cost ~9 ms
+  of host time per batch, and **`cudaMemcpyBatchAsync` was no faster** (driver still splits it); (5) batches: zstd/lz4
+  128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16 MB; decompression 64 MB. Cost: VRAM (zstd compress ~1-2.2 GB,
+  decompress ~0.5-0.65 GB); knobs `COMPRESSED_GPU_LANES`, `COMPRESSED_GPU_{COMPRESS,DECOMPRESS}_BATCH_MB`,
+  `COMPRESSED_GPU_STAGING_MB` are still env-tunable (marked `ponytail:`) until the VRAM budget is settled.
+  **Ceilings now:** zstd compress is nvcomp-kernel bound (~3.7 GB/s per stream, no zstd compression options in
+  nvcomp 5); decompress to host is host bound (~3.3-3.5 GB/s for every codec: PCIe + pinned->pageable copy + first-touch
+  page faults on fresh output vectors).
 - **Don't pin per read.** `cudaHostRegister` of the ring buffers cost 50-130 ms per read (more than the zstd kernels);
   pageable copies are faster overall. **Ring slots > 2 bought no speed** and cost >1 GB RAM/VRAM on large images.
 - **blosc2 threading goes through `blosc2_set_threads_callback`** onto one process-wide, intentionally leaked pool.
@@ -177,6 +189,20 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   the build tree. Linux ships real files under the soname, never symlinks (a symlink in
   a wheel becomes a full copy).
 
+## Build / test / benchmark (Windows dev box)
+
+- Build (Ninja, release): `cmd /c "\"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat\" >nul && cmake --build bin-int/compressed-image/x64-release -- -k 0"`
+  (the vswhere warning is harmless; the `docs` target fails on 3 pre-existing doxygen errors - ignore it). Re-run
+  `cmake bin-int/compressed-image/x64-release` after adding a plugin.
+- Unit tests: `bin-int/compressed-image/x64-release/test/compressed_image_test.exe`. Lossless gate (must stay
+  bit-exact): same exe with `COMPRESSED_BENCH_IMAGES=<repo>/benchmark/images_small --test-case="*Corpus*,*IEEE*"`.
+  Python: `python -m pytest python/test -q` (root conftest.py finds the staged build package); must exit cleanly.
+- Benchmarks: `tools/ab_bench.py run NAME --filter RE --exe <frozen exe> --env KEY=VAL ...` then
+  `compare BASE CAND`. Freeze binaries under `benchmark/ab/bin_*` (gitignored, with BUILT_FROM.txt). Bench env
+  knobs: `COMPRESSED_BENCH_{BLOCK_SIZE,CHUNK_SIZE,CLEVEL}` (unset = per-codec defaults). Profiling:
+  Nsight Systems 2026.1 (`nsys profile -t cuda,nvtx`, export sqlite) - nvidia-smi utilisation under-reports.
+- Campaign state lives in `benchmark/ab/REPORT.md` (read its last sections first) and the auto-memory.
+
 ## Known issues / tech debt
 
 - **bytedelta exports `int` overflow: FIXED.** The delta-family kernels now use
@@ -186,11 +212,9 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   `length % typesize != 0`) are never inverted. `fit_block_size` should
   prevent this; add an explicit `length % typesize != 0 → cudaErrorInvalidValue`
   guard in both exports.
-- **Backward-scan occupancy**: `bytedelta_backward` launches `typesize` blocks
-  (2–8 total) and typed `delta_backward` launches **one** block for the whole
-  buffer. On a 28-SM device this bottlenecks decompression. Fixes (increasing
-  effort): restart deltas at nvcomp block boundaries (independently decodable;
-  format bump) or a decoupled-lookback multi-block scan per lane.
+- **Backward-scan occupancy: FIXED.** `bytedelta` / `delta` / `xordelta` backward
+  are now cub single-pass device scans (bytedelta: scan-by-key per lane); they
+  were 1-8 block loops and took more time than nvcomp's zstd decompression.
 - Add a round-trip unit test pushing ±0.0, ±Inf, multiple NaN payloads,
   denormals, FLT_MAX/MIN through the full `fmap + shuffle + bytedelta` chain
   (memcmp). Failure mode would be silent corruption.
