@@ -7,6 +7,16 @@
 #include <vector>
 #include <limits>
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <ctime>
+#endif
 
 #include <benchmark/benchmark.h>
 
@@ -32,6 +42,25 @@ namespace bench_util
         inline std::vector<int64_t> g_memory_diffs;
         inline std::vector<int64_t> g_vram_usage;
     } // detail
+
+    /// CPU seconds consumed by this process (all threads) so far.
+    inline double process_cpu_seconds()
+    {
+#ifdef _WIN32
+        FILETIME create, exit, kernel, user;
+        GetProcessTimes(GetCurrentProcess(), &create, &exit, &kernel, &user);
+        auto seconds = [](FILETIME t) { return (static_cast<double>(t.dwHighDateTime) * 4294967296.0 + t.dwLowDateTime) * 1e-7; };
+        return seconds(kernel) + seconds(user);
+#else
+        timespec ts{};
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+#endif
+    }
+
+    /// With COMPRESSED_BENCH_MARKERS set, the timed loop is bracketed by '@@begin' / '@@end' lines on stdout so
+    /// tools/ab_bench.py can attribute its external gpu utilisation samples to the timed region only.
+    inline const bool s_print_markers = std::getenv("COMPRESSED_BENCH_MARKERS") != nullptr;
 
     void memory_profiler()
     {
@@ -73,6 +102,9 @@ namespace bench_util
         detail::g_sampling = true;
         std::thread mem_thread(memory_profiler); // Start memory profiler
 
+        if (s_print_markers) std::cout << "@@begin" << std::endl;
+        const double cpu_start = process_cpu_seconds();
+        const auto wall_start = std::chrono::steady_clock::now();
         for (auto _ : state)
         {
             // Pause benchmark timer so memory floor calculations do not skew execution time metrics
@@ -88,6 +120,11 @@ namespace bench_util
             gpu_peak = std::max(gpu_peak, cuda_memory_tracker::get_peak_bytes() - vram_base);
             state.ResumeTiming();
         }
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall_start).count();
+        const double cpu = process_cpu_seconds() - cpu_start;
+        if (s_print_markers) std::cout << "@@end" << std::endl;
+        // Average cores busy over the loop (includes the 1 ms sampler thread, ~negligible).
+        state.counters["cpu_cores"] = wall > 0 ? cpu / wall : 0.0;
 
         // Stop memory profiling
         detail::g_sampling = false;

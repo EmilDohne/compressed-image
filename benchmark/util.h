@@ -5,13 +5,15 @@
 #include <string>
 #include <string_view>
 
+#include <optional>
+
 #include <OpenImageIO/imageio.h>
 
-/// Read a size_t from the environment, falling back to `fallback` when unset or empty.
-inline size_t env_size_t(const char* name, size_t fallback)
+/// Read a size_t from the environment, nullopt when unset or empty.
+inline std::optional<size_t> env_optional(const char* name)
 {
     const char* value = std::getenv(name);
-    return value && *value ? static_cast<size_t>(std::stoull(value)) : fallback;
+    return value && *value ? std::optional<size_t>(std::stoull(value)) : std::nullopt;
 }
 
 /// The benchmark images, overridable via COMPRESSED_BENCH_IMAGES (e.g. to point at the small A/B corpus).

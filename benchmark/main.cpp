@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <span>
 #include <string_view>
+#include <optional>
 #include <utility>
 
 #include <benchmark/benchmark.h>
@@ -30,14 +31,17 @@
 /// The number of executions per benchmark
 constexpr static size_t s_iterations = 3;
 
-/// Block/chunk size for all compressed reads, overridable for block/chunk size experiments.
-static const size_t s_block_size = env_size_t("COMPRESSED_BENCH_BLOCK_SIZE", compressed::s_default_blocksize);
-static const size_t s_chunk_size = env_size_t("COMPRESSED_BENCH_CHUNK_SIZE", compressed::s_default_chunksize);
+/// Block/chunk size and compression level for every benchmark: the per-codec defaults (compressed::get_codec_defaults)
+/// unless overridden for sweeps. blosc2 maps zstd clevel 9 to zstd level 22.
+static const std::optional<size_t> s_block_size = env_optional("COMPRESSED_BENCH_BLOCK_SIZE");
+static const std::optional<size_t> s_chunk_size = env_optional("COMPRESSED_BENCH_CHUNK_SIZE");
+static const std::optional<uint8_t> s_clevel = [] { const auto v = env_optional("COMPRESSED_BENCH_CLEVEL");
+    return v ? std::optional<uint8_t>(static_cast<uint8_t>(*v)) : std::nullopt; }();
 
 template <typename T>
 compressed::image<T> read_compressed(const std::filesystem::path& image_path, compressed::enums::codec codec)
 {
-    return compressed::image<T>::read(image_path, 0, codec, 9, s_block_size, s_chunk_size);
+    return compressed::image<T>::read(image_path, 0, codec, s_clevel, s_block_size, s_chunk_size);
 }
 
 // ============================================================================
@@ -128,7 +132,7 @@ void bench_construct_mem(benchmark::State& state, const std::filesystem::path& i
             for (const auto& channel : channels)
             {
                 compressed_channels.emplace_back(
-                    std::span<const T>(channel), width, height, Codec, uint8_t{9}, s_block_size, s_chunk_size
+                    std::span<const T>(channel), width, height, Codec, s_clevel, s_block_size, s_chunk_size
                 );
             }
             compressed_size = 0;
@@ -164,7 +168,7 @@ void bench_construct_image_mem(benchmark::State& state, const std::filesystem::p
         state,
         [&]()
         {
-            compressed::image<T> image(spans, width, height, {}, Codec, 9, s_block_size, s_chunk_size);
+            compressed::image<T> image(spans, width, height, {}, Codec, s_clevel, s_block_size, s_chunk_size);
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
         }
@@ -178,7 +182,7 @@ template <typename T, compressed::enums::codec Codec>
 void bench_decompress_device(benchmark::State& state, const std::filesystem::path& image_path)
 {
     if (!compressed::enums::is_gpu_codec(Codec) || !compressed::cuda::is_available()) return;
-    auto image = compressed::image<T>::read(image_path, 0, Codec, 9, s_block_size, s_chunk_size);
+    auto image = compressed::image<T>::read(image_path, 0, Codec, s_clevel, s_block_size, s_chunk_size);
     const size_t count = image.width() * image.height();
     std::vector<compressed::cuda::cuda_device_buffer<T>> buffers;
     std::vector<compressed::cuda::device_span<T>> outputs;
@@ -230,7 +234,7 @@ void bench_construct_device(benchmark::State& state, const std::filesystem::path
         state,
         [&]()
         {
-            compressed::image<T> image(inputs, width, height, {}, Codec, 9, s_block_size, s_chunk_size);
+            compressed::image<T> image(inputs, width, height, {}, Codec, s_clevel, s_block_size, s_chunk_size);
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
         }

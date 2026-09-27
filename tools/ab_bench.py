@@ -38,7 +38,7 @@ PRESETS = {
              r"|read_compressed<(float|uint16_t)_zstd>/.*_512x",
 }
 COUNTERS = ("compressed_bytes", "compression_ratio", "uncompressed_bytes", "mem_max_mb", "gpu_max_mb",
-            "gpu_peak_mb", "gpu_resident_mb")
+            "gpu_peak_mb", "gpu_resident_mb", "cpu_cores")
 
 
 class Sampler:
@@ -50,7 +50,7 @@ class Sampler:
         self.cpu, self.gpu = [], []
         self.stop = threading.Event()
         self.smi = subprocess.Popen(
-            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits", "-lms", "100"],
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits", "-lms", "50"],
             stdout=subprocess.PIPE, text=True)
         self.threads = [threading.Thread(target=self._cpu, daemon=True), threading.Thread(target=self._gpu, daemon=True)]
         for t in self.threads:
@@ -121,7 +121,9 @@ def run(args):
             sys.exit("estimate exceeds the budget - narrow the filter, lower --reps, or pass --force")
     else:
         print(f"estimate: unknown (no earlier results match); hard limit {args.budget} s")
-    env = dict(os.environ, COMPRESSED_BENCH_IMAGES=str(ROOT / "benchmark" / "images_small"))
+    # Binaries that know COMPRESSED_BENCH_MARKERS bracket each timed loop with '@@begin' / '@@end' lines; the
+    # utilisation windows are then the timed regions only (older binaries: the whole span between result lines).
+    env = dict(os.environ, COMPRESSED_BENCH_IMAGES=str(ROOT / "benchmark" / "images_small"), COMPRESSED_BENCH_MARKERS="1")
     for kv in args.env:
         key, value = kv.split("=", 1)
         env[key] = value
@@ -139,12 +141,19 @@ def run(args):
     limit = args.budget * 1.5 if not args.force else float("inf")
     killer = threading.Timer(limit, proc.kill)
     killer.start()
+    marked, begin = [], None
     for line in proc.stdout:
         now = time.monotonic()
+        if line.startswith("@@begin"):
+            begin = now
+            continue
+        if line.startswith("@@end"):
+            marked.append(sampler.window(begin, now))
+            continue
         token = line.split(" ", 1)[0]
         if "<" in token and token.rsplit("_", 1)[-1] not in ("mean", "median", "stddev", "cv"):
-            util.setdefault(token, []).append(sampler.window(last, now))
-            last = now
+            util.setdefault(token, []).extend(marked or [sampler.window(last, now)])
+            marked, last = [], now
     killer.cancel()
     sampler.close()
     print(f"took {time.monotonic() - started:.0f} s")
