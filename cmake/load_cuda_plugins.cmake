@@ -1,4 +1,4 @@
-set(COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS bytedelta delta xordelta shuffle fmap)
+set(COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS bytedelta delta xordelta shuffle fmap gather)
 
 # Copy a single filter plugin next to an executable/module target. A no-op if the plugin
 # target does not exist (cpu variant, or the kernels switched off).

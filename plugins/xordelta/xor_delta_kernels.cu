@@ -13,7 +13,7 @@
 struct XorOp
 {
     template <typename T>
-    __device__ __forceinline__ T operator()(const T& a, const T& b) const
+    __host__ __device__ __forceinline__ T operator()(const T& a, const T& b) const
     {
         return a ^ b;
     }
@@ -34,36 +34,6 @@ __global__ void xor_delta_forward_kernel(const T* input, T* output, size_t num_e
         {
             output[tid] = input[tid] ^ input[tid - 1];
         }
-    }
-}
-
-template <typename T, int BLOCK_THREADS>
-__global__ void xor_delta_backward_kernel(const T* input, T* output, size_t num_elements)
-{
-    typedef cub::BlockScan<T, BLOCK_THREADS> BlockScan;
-    __shared__ typename BlockScan::TempStorage temp_storage;
-
-    T carry = 0;
-
-    for (size_t i_base = 0; i_base < num_elements; i_base += BLOCK_THREADS)
-    {
-        size_t i = i_base + threadIdx.x;
-        bool valid = (i < num_elements);
-
-        T thread_data = valid ? input[i] : 0;
-        T block_sum;
-
-        // XOR is its own inverse; we use a custom XorOp for the prefix scan
-        BlockScan(temp_storage).InclusiveScan(thread_data, thread_data, XorOp(), block_sum);
-
-        if (valid)
-        {
-            output[i] = thread_data ^ carry;
-        }
-
-        carry ^= block_sum;
-
-        __syncthreads();
     }
 }
 
@@ -89,13 +59,22 @@ void launch_xor_forward(const uint8_t* d_in, uint8_t* d_out, size_t num_elements
     xor_delta_forward_kernel<T><<<blocks, threads, 0, stream>>>(in, out, num_elements);
 }
 
+// The backward pass is an inclusive XOR prefix scan, done by cub's single-pass decoupled-lookback device scan; the
+// former single-block loop serialized the whole buffer on one SM.
 template <typename T>
-void launch_xor_backward(const uint8_t* d_in, uint8_t* d_out, size_t num_elements, cudaStream_t stream)
+cudaError_t launch_xor_backward(const uint8_t* d_in, uint8_t* d_out, size_t num_elements, cudaStream_t stream)
 {
     const auto* in = reinterpret_cast<const T*>(d_in);
     auto* out = reinterpret_cast<T*>(d_out);
-    const int block_threads = 256;
-    xor_delta_backward_kernel<T, block_threads><<<1, block_threads, 0, stream>>>(in, out, num_elements);
+    size_t temp_bytes = 0;
+    cudaError_t err = cub::DeviceScan::InclusiveScan(nullptr, temp_bytes, in, out, XorOp{}, num_elements, stream);
+    if (err != cudaSuccess) return err;
+    void* temp = nullptr;
+    err = cudaMallocAsync(&temp, temp_bytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cub::DeviceScan::InclusiveScan(temp, temp_bytes, in, out, XorOp{}, num_elements, stream);
+    const cudaError_t free_err = cudaFreeAsync(temp, stream);
+    return err != cudaSuccess ? err : free_err;
 }
 }
 
@@ -137,14 +116,14 @@ PLUGIN_EXPORT cudaError_t run_xor_delta_backward(
 
     size_t num_elements = length_bytes / type_size;
 
+    if (num_elements == 0) return cudaSuccess;
     switch (type_size)
     {
-    case 1: launch_xor_backward<uint8_t>(d_input, d_output, num_elements, stream); break;
-    case 2: launch_xor_backward<uint16_t>(d_input, d_output, num_elements, stream); break;
-    case 4: launch_xor_backward<uint32_t>(d_input, d_output, num_elements, stream); break;
-    case 8: launch_xor_backward<uint64_t>(d_input, d_output, num_elements, stream); break;
+    case 1: return launch_xor_backward<uint8_t>(d_input, d_output, num_elements, stream);
+    case 2: return launch_xor_backward<uint16_t>(d_input, d_output, num_elements, stream);
+    case 4: return launch_xor_backward<uint32_t>(d_input, d_output, num_elements, stream);
+    case 8: return launch_xor_backward<uint64_t>(d_input, d_output, num_elements, stream);
     default: return cudaErrorInvalidValue;
     }
-    return cudaGetLastError();
 }
 }

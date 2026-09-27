@@ -172,11 +172,24 @@ NAMESPACE_COMPRESSED_IMAGE
 
             void memset_async(void* ptr, int value, size_t count, cudaStream_t stream = cudaStreamPerThread);
 
+
             // --- Streams & Pools ---
             void stream_synchronize(cudaStream_t stream) const;
 
             /// \brief Make `waiter` wait for all work enqueued on `producer` so far, without blocking the host.
             void stream_wait_stream(cudaStream_t waiter, cudaStream_t producer);
+
+            // --- Events (for host <-> device staging pipelines) ---
+            /// \brief Create an event without timing (cheaper to record and wait on).
+            cudaEvent_t event_create();
+            /// \brief Record `event` on `stream`.
+            void event_record(cudaEvent_t event, cudaStream_t stream = cudaStreamPerThread);
+            /// \brief Block the host until `event` has completed (returns at once if it was never recorded).
+            void event_synchronize(cudaEvent_t event);
+            /// \brief Make `stream` wait for `event` without blocking the host.
+            void stream_wait_event(cudaStream_t stream, cudaEvent_t event);
+            /// \brief Destroy an event from event_create (safe while waits on it are still pending).
+            void event_destroy(cudaEvent_t event);
 
             /// \brief Whether `ptr` is device (or managed) memory, i.e. safe to hand to kernels and device copies.
             bool is_device_pointer(const void* ptr) const;
@@ -265,6 +278,8 @@ NAMESPACE_COMPRESSED_IMAGE
             cuda_event_create_t event_create_fn_ = nullptr;
             cuda_event_record_t event_record_fn_ = nullptr;
             cuda_event_destroy_t event_destroy_fn_ = nullptr;
+            using cuda_event_synchronize_t = cudaError_t(CUDARTAPI*)(cudaEvent_t);
+            cuda_event_synchronize_t event_synchronize_fn_ = nullptr;
             cuda_stream_wait_event_t stream_wait_event_fn_ = nullptr;
             cuda_pointer_attributes_t pointer_attributes_fn_ = nullptr;
 
@@ -491,9 +506,36 @@ NAMESPACE_COMPRESSED_IMAGE
             cuda_call(memcpy_async_fn_, "cudaMemcpyAsync", dst, src, count, kind, stream);
         }
 
+        inline cudaEvent_t cuda_api::event_create()
+        {
+            cudaEvent_t event = nullptr;
+            cuda_call(event_create_fn_, "cudaEventCreateWithFlags", &event, cudaEventDisableTiming);
+            return event;
+        }
+
+        inline void cuda_api::event_record(cudaEvent_t event, cudaStream_t stream)
+        {
+            cuda_call(event_record_fn_, "cudaEventRecord", event, stream);
+        }
+
+        inline void cuda_api::event_synchronize(cudaEvent_t event)
+        {
+            cuda_call(event_synchronize_fn_, "cudaEventSynchronize", event);
+        }
+
         inline void cuda_api::memset_async(void* ptr, int value, size_t count, cudaStream_t stream)
         {
             cuda_call(memset_async_fn_, "cudaMemsetAsync", ptr, value, count, stream);
+        }
+
+        inline void cuda_api::stream_wait_event(cudaStream_t stream, cudaEvent_t event)
+        {
+            cuda_call(stream_wait_event_fn_, "cudaStreamWaitEvent", stream, event, 0u);
+        }
+
+        inline void cuda_api::event_destroy(cudaEvent_t event)
+        {
+            cuda_call(event_destroy_fn_, "cudaEventDestroy", event);
         }
 
         inline void cuda_api::stream_wait_stream(cudaStream_t waiter, cudaStream_t producer)
@@ -619,6 +661,7 @@ NAMESPACE_COMPRESSED_IMAGE
             LOAD(cudaEventCreateWithFlags, event_create_fn_);
             LOAD(cudaEventRecord, event_record_fn_);
             LOAD(cudaEventDestroy, event_destroy_fn_);
+            LOAD(cudaEventSynchronize, event_synchronize_fn_);
             LOAD(cudaStreamWaitEvent, stream_wait_event_fn_);
             LOAD(cudaPointerGetAttributes, pointer_attributes_fn_);
 

@@ -1,5 +1,8 @@
 #include <cuda_runtime.h>
 #include <cub/cub.cuh>
+#include <cuda/std/functional>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
 #include <stdint.h>
 
 // ##########################################################################
@@ -27,39 +30,18 @@ __global__ void bytedelta_forward_kernel(const uint8_t* input, uint8_t* output, 
     }
 }
 
-template <int BLOCK_THREADS>
-__global__ void bytedelta_backward_kernel(const uint8_t* input, uint8_t* output, size_t stream_len, size_t typesize)
+// The backward pass is a prefix sum (mod 256) that restarts at every lane: a segmented scan keyed by the lane index,
+// done by cub's single-pass decoupled-lookback scan over the whole buffer (one block per lane was ~100x slower).
+struct lane_of
 {
-    size_t ich = blockIdx.x;
-    if (ich >= typesize) return;
+    size_t stream_len;
+    __host__ __device__ size_t operator()(size_t i) const { return i / stream_len; }
+};
 
-    size_t offset = ich * stream_len;
-
-    typedef cub::BlockScan<uint8_t, BLOCK_THREADS> BlockScan;
-    __shared__ typename BlockScan::TempStorage temp_storage;
-
-    uint8_t carry = 0;
-
-    for (size_t i_base = 0; i_base < stream_len; i_base += BLOCK_THREADS)
-    {
-        size_t i = i_base + threadIdx.x;
-        bool valid = (i < stream_len);
-
-        uint8_t thread_data = valid ? input[offset + i] : 0;
-        uint8_t block_sum;
-
-        BlockScan(temp_storage).InclusiveSum(thread_data, thread_data, block_sum);
-
-        if (valid)
-        {
-            output[offset + i] = thread_data + carry;
-        }
-
-        carry += block_sum;
-
-        __syncthreads();
-    }
-}
+struct add_mod_256
+{
+    __host__ __device__ uint8_t operator()(uint8_t a, uint8_t b) const { return static_cast<uint8_t>(a + b); }
+};
 
 // ##########################################################################
 // C-/C++-API exports
@@ -103,14 +85,20 @@ PLUGIN_EXPORT cudaError_t run_bytedelta_backward(
     if (length == 0 || type_size == 0) return cudaErrorInvalidValue;
 
     const size_t stream_len = length / type_size;
-    const int block_threads = 256;
+    const size_t count = stream_len * type_size;
+    if (count == 0) return cudaSuccess;
+    const auto keys = thrust::make_transform_iterator(thrust::counting_iterator<size_t>(0), lane_of{stream_len});
 
-    bytedelta_backward_kernel<block_threads><<<type_size, block_threads, 0, stream>>>(
-        d_input,
-        d_output,
-        stream_len,
-        type_size
-    );
-    return cudaGetLastError();
+    size_t temp_bytes = 0;
+    cudaError_t err = cub::DeviceScan::InclusiveScanByKey(
+        nullptr, temp_bytes, keys, d_input, d_output, add_mod_256{}, count, cuda::std::equal_to<>{}, stream);
+    if (err != cudaSuccess) return err;
+    void* temp = nullptr;
+    err = cudaMallocAsync(&temp, temp_bytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cub::DeviceScan::InclusiveScanByKey(
+        temp, temp_bytes, keys, d_input, d_output, add_mod_256{}, count, cuda::std::equal_to<>{}, stream);
+    const cudaError_t free_err = cudaFreeAsync(temp, stream);
+    return err != cudaSuccess ? err : free_err;
 }
 }

@@ -14,10 +14,22 @@ cuda_device_buffer
 
 cuda_device_buffer_async
     A RAII-managed GPU buffer allocated using CUDAs async memory functions.
+
+pinned_staging
+    Persistent pinned slots for pipelined host <-> device copies of pageable memory.
 */
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <execution>
 #include <memory>
+#include <numeric>
+#include <span>
+#include <string>
+#include <vector>
 
 #include <cuda_runtime.h>
 
@@ -401,5 +413,200 @@ NAMESPACE_COMPRESSED_IMAGE
             cuda_api::instance().malloc_host(raw, count * sizeof(T));
             return cuda_host_ptr<T>(static_cast<T*>(raw));
         }
+
+        /// rief Two persistent pinned slots per device for pipelined copies between pageable host memory and the gpu.
+        ///
+        /// A pageable cudaMemcpyAsync makes the calling thread stage every byte through a driver buffer (~8 GB/s
+        /// measured) while holding the stream. Here host threads copy one slot in parallel while the DMA engine drains
+        /// (or fills) the other, so both run at full speed and overlap. The slots are allocated once per device and
+        /// intentionally never freed (process lifetime, like the blosc2 pool): pinning per call costs 50-130 ms.
+        ///
+        /// Not thread-safe: callers hold the lane's mutex (see compressor::run_lanes).
+        class pinned_staging
+        {
+        public:
+            /// rief The staging slots of one batch lane of `device`, created on first use.
+            ///
+            /// Callers hold that lane's mutex, so creation and use never race for the same instance.
+            static pinned_staging& for_lane(const int device, const size_t lane)
+            {
+                static std::array<std::array<pinned_staging*, 4>, 16> instances{};
+                auto& instance = instances[static_cast<size_t>(device) % 16][lane % 4];
+                if (!instance)
+                {
+                    instance = new pinned_staging();
+                }
+                return *instance;
+            }
+
+            /// rief One host input destined for `device_base + offset` (see upload).
+            struct piece
+            {
+                size_t offset;
+                const std::byte* data;
+                size_t bytes;
+            };
+
+            /// rief Upload pageable host pieces into one device buffer of `total_bytes`, enqueued on `stream`.
+            ///
+            /// Each slot mirrors a window of the device buffer: every piece overlapping the window is copied in at its
+            /// offset (in parallel), then the window goes up in one DMA - small inputs (1 MB chunks) no longer cost one
+            /// transfer each. Gaps between pieces are sent as-is (the destination is padding). Returns once the last
+            /// window is enqueued; the sources may be reused then.
+            void upload(std::byte* device_base, const size_t total_bytes, std::span<const piece> pieces, cudaStream_t stream)
+            {
+                auto& api = cuda_api::instance();
+                size_t first = 0;  // first piece that may still overlap the current window
+                std::vector<copy_task> tasks;
+                for (size_t window = 0; window < total_bytes; window += m_slot_bytes)
+                {
+                    const size_t window_end = std::min(window + m_slot_bytes, total_bytes);
+                    auto& slot = m_slots[m_next++ % m_slots.size()];
+                    api.event_synchronize(slot.drained);  // its previous upload has left the slot
+                    tasks.clear();
+                    size_t used = 0;
+                    for (size_t i = first; i < pieces.size() && pieces[i].offset < window_end; ++i)
+                    {
+                        const size_t begin = std::max(pieces[i].offset, window);
+                        const size_t end = std::min(pieces[i].offset + pieces[i].bytes, window_end);
+                        if (end <= begin)
+                        {
+                            first = i + 1;
+                            continue;
+                        }
+                        split_task(slot.data + (begin - window), pieces[i].data + (begin - pieces[i].offset), end - begin, tasks);
+                        used = end - window;
+                        if (end == pieces[i].offset + pieces[i].bytes)
+                        {
+                            first = i + 1;
+                        }
+                    }
+                    if (used == 0)
+                    {
+                        continue;
+                    }
+                    run_tasks(tasks);
+                    api.memcpy_async(device_base + window, slot.data, used, cudaMemcpyHostToDevice, stream);
+                    api.event_record(slot.drained, stream);
+                }
+            }
+
+            /// rief One host output taken from `device_base + offset` (see download).
+            struct out_piece
+            {
+                size_t offset;
+                std::byte* data;
+                size_t bytes;
+            };
+
+            /// rief Download a device buffer of `total_bytes` (ready in `stream` order) into pageable host pieces.
+            ///
+            /// The mirror of upload: each window of the device buffer comes down in one DMA, then the pieces
+            /// overlapping it are copied out in parallel while the next window is in flight. Returns once every host
+            /// piece is complete.
+            void download(const std::byte* device_base, const size_t total_bytes, std::span<const out_piece> pieces, cudaStream_t stream)
+            {
+                auto& api = cuda_api::instance();
+                const size_t windows = (total_bytes + m_slot_bytes - 1) / m_slot_bytes;
+                auto enqueue = [&](const size_t w)
+                {
+                    auto& slot = m_slots[w % m_slots.size()];
+                    const size_t begin = w * m_slot_bytes;
+                    api.memcpy_async(slot.data, device_base + begin, std::min(m_slot_bytes, total_bytes - begin),
+                                     cudaMemcpyDeviceToHost, stream);
+                    api.event_record(slot.drained, stream);
+                };
+                for (size_t w = 0; w < windows && w < m_slots.size(); ++w)
+                {
+                    api.event_synchronize(m_slots[w % m_slots.size()].drained);  // a pending upload from this slot
+                    enqueue(w);
+                }
+                size_t first = 0;
+                std::vector<copy_task> tasks;
+                for (size_t w = 0; w < windows; ++w)
+                {
+                    auto& slot = m_slots[w % m_slots.size()];
+                    const size_t window = w * m_slot_bytes;
+                    const size_t window_end = std::min(window + m_slot_bytes, total_bytes);
+                    tasks.clear();
+                    for (size_t i = first; i < pieces.size() && pieces[i].offset < window_end; ++i)
+                    {
+                        const size_t begin = std::max(pieces[i].offset, window);
+                        const size_t end = std::min(pieces[i].offset + pieces[i].bytes, window_end);
+                        if (end > begin)
+                        {
+                            split_task(pieces[i].data + (begin - pieces[i].offset), slot.data + (begin - window), end - begin, tasks);
+                        }
+                        if (end == pieces[i].offset + pieces[i].bytes || end <= begin)
+                        {
+                            first = i + 1;
+                        }
+                    }
+                    api.event_synchronize(slot.drained);
+                    run_tasks(tasks);
+                    if (w + m_slots.size() < windows)
+                    {
+                        enqueue(w + m_slots.size());
+                    }
+                }
+            }
+
+        private:
+            struct slot
+            {
+                std::byte* data = nullptr;
+                cudaEvent_t drained = nullptr;
+            };
+
+            pinned_staging()
+            {
+                // ponytail: experiment knob (GPU tuning campaign), fix the size once measured.
+                const char* env = std::getenv("COMPRESSED_GPU_STAGING_MB");
+                m_slot_bytes = (env && *env ? static_cast<size_t>(std::stoull(env)) : size_t{16}) << 20;
+                for (auto& s : m_slots)
+                {
+                    void* raw = nullptr;
+                    cuda_api::instance().malloc_host(raw, m_slot_bytes);
+                    s.data = static_cast<std::byte*>(raw);
+                    s.drained = cuda_api::instance().event_create();
+                }
+            }
+
+            struct copy_task
+            {
+                std::byte* dst;
+                const std::byte* src;
+                size_t bytes;
+            };
+
+            /// Split a copy into <= 1 MB tasks: one thread tops out well below the link speed.
+            static void split_task(std::byte* dst, const std::byte* src, const size_t bytes, std::vector<copy_task>& tasks)
+            {
+                constexpr size_t step = size_t{1} << 20;
+                for (size_t done = 0; done < bytes; done += step)
+                {
+                    tasks.push_back({dst + done, src + done, std::min(step, bytes - done)});
+                }
+            }
+
+            static void run_tasks(const std::vector<copy_task>& tasks)
+            {
+                if (tasks.size() == 1)
+                {
+                    std::memcpy(tasks[0].dst, tasks[0].src, tasks[0].bytes);
+                    return;
+                }
+                std::for_each(
+                    std::execution::par,
+                    tasks.begin(),
+                    tasks.end(),
+                    [](const copy_task& t) { std::memcpy(t.dst, t.src, t.bytes); }
+                );
+            }
+
+            std::array<slot, 2> m_slots{};
+            size_t m_slot_bytes = 0;
+            size_t m_next = 0;
+        };
     }
 } // namespace NAMESPACE_COMPRESSED_IMAGE
