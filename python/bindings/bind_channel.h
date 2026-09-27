@@ -38,16 +38,16 @@ operations.
                 size_t,
                 size_t,
                 compressed::enums::codec,
-                uint8_t,
-                size_t,
-                size_t>(),
+                std::optional<uint8_t>,
+                std::optional<size_t>,
+                std::optional<size_t>>(),
                 py::arg("data"),
                 py::arg("width"),
                 py::arg("height"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Initialize a compressed channel from a numpy array with the given compression settings. This numpy array
 should be 1/2-dimensional with it's overall size matching width * height. 
@@ -59,9 +59,9 @@ Typically you do not need to modify any of the defaults for `compression_codec`,
 :param width: Width of the channel.
 :param height: Height of the channel.
 :param compression_codec: Compression codec to use (default: lz4).
-:param compression_level: Compression level (default: 9).
-:param block_size: Block size for compression (default: 32_768).
-:param chunk_size: Chunk size for compression (default: 4_194_304).
+:param compression_level: Compression level (default: None, the codec's tuned default).
+:param block_size: Block size for compression (default: None, the codec's tuned default).
+:param chunk_size: Chunk size for compression (default: None, the codec's tuned default).
             )doc")
             .def_static("full", &compressed_py::dynamic_channel::full,
                 py::arg("dtype"), 
@@ -69,9 +69,9 @@ Typically you do not need to modify any of the defaults for `compression_codec`,
                 py::arg("width"), 
                 py::arg("height"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Create a new lazy-channel initialized with the fill value. This is very efficient
 as it only stores a single value per-chunk only storing compressed data for it if explicitly
@@ -82,9 +82,9 @@ done so via `set_chunk`
 :param width: Image width.
 :param height: Image height.
 :param compression_codec: Compression codec.
-:param compression_level: Compression level.
-:param block_size: Block size for compression.
-:param chunk_size: Chunk size for compression.
+:param compression_level: Compression level (None: the codec's tuned default).
+:param block_size: Block size for compression (None: the codec's tuned default).
+:param chunk_size: Chunk size for compression (None: the codec's tuned default).
 :return: A new compressed_image.Channel.
             )doc")
             .def_static("zeros", &compressed_py::dynamic_channel::zeros,
@@ -92,9 +92,9 @@ done so via `set_chunk`
                 py::arg("width"), 
                 py::arg("height"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Create a new channel filled with zeros. This is very efficient
 as it only stores a single value per-chunk only storing compressed data for it if explicitly
@@ -104,9 +104,9 @@ done so via `set_chunk`
 :param width: Image width.
 :param height: Image height.
 :param compression_codec: Compression codec.
-:param compression_level: Compression level.
-:param block_size: Block size for compression.
-:param chunk_size: Chunk size for compression.
+:param compression_level: Compression level (None: the codec's tuned default).
+:param block_size: Block size for compression (None: the codec's tuned default).
+:param chunk_size: Chunk size for compression (None: the codec's tuned default).
 :return: A new `compressed_image.Channel`.
             )doc")
             .def_static("full_like", &compressed_py::dynamic_channel::full_like,
@@ -251,9 +251,9 @@ Replace a chunk's contents with a new array. This array must match the size `cha
                         py::arg("width") = py::none(),
                         py::arg("height") = py::none(),
                         py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
-                        py::arg("compression_level") = 9,
-                        py::arg("block_size") = compressed::s_default_blocksize,
-                        py::arg("chunk_size") = compressed::s_default_chunksize,
+                        py::arg("compression_level") = py::none(),
+                        py::arg("block_size") = py::none(),
+                        py::arg("chunk_size") = py::none(),
                         R"doc(
 Compress a channel straight from GPU memory, e.g. a CuPy array or a PyTorch cuda tensor (any object implementing
 ``__cuda_array_interface__``). With a gpu codec the data never leaves the device.

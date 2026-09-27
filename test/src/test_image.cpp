@@ -970,3 +970,68 @@ TEST_CASE("Zip modify image channels larger to chunk size parametrized")
         }
     );
 }
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override")
+{
+    // 1024 * sizeof(uint16_t) = 2KB scanlines divide every table entry, so the scanline alignment is a no-op.
+    constexpr size_t width = 1024;
+    constexpr size_t height = 64;
+    std::vector<uint16_t> data(width * height);
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        data[i] = static_cast<uint16_t>(i * 7);
+    }
+
+    std::vector<compressed::enums::codec> codecs = {compressed::enums::codec::zstd, compressed::enums::codec::lz4};
+    if (compressed::cuda::is_available())
+    {
+        codecs.push_back(compressed::enums::codec::zstd_gpu);
+        codecs.push_back(compressed::enums::codec::cascaded_gpu);
+    }
+    for (const auto codec : codecs)
+    {
+        CAPTURE(compressed::enums::to_string(codec));
+        const auto expected = compressed::get_codec_defaults(codec);
+
+        compressed::channel<uint16_t> channel(std::span<const uint16_t>(data), width, height, codec);
+        CHECK(channel.block_size() == expected.block_size);
+        CHECK(channel.chunk_size() == expected.chunk_size);
+        CHECK(channel.compression_level() == expected.compression_level);
+
+        auto zeros = compressed::channel<uint16_t>::zeros(width, height, codec);
+        CHECK(zeros.block_size() == expected.block_size);
+        CHECK(zeros.chunk_size() == expected.chunk_size);
+        CHECK(zeros.compression_level() == expected.compression_level);
+
+        compressed::image<uint16_t> image(
+            std::vector<std::span<const uint16_t>>{data, data},
+            width,
+            height,
+            {"R", "G"},
+            codec
+        );
+        CHECK(image.block_size() == expected.block_size);
+        CHECK(image.chunk_size() == expected.chunk_size);
+        CHECK(image.channel(0).compression_level() == expected.compression_level);
+
+        // A channel added with another codec keeps the image's block/chunk size, its level follows its codec.
+        image.add_channel(std::span<const uint16_t>(data), width, height, "B", compressed::enums::codec::zstd);
+        CHECK(image.block_size() == expected.block_size);
+        CHECK(image.chunk_size() == expected.chunk_size);
+        CHECK(image.channel(2).compression_level() == 4);
+        CHECK(image.get_decompressed().at(2) == data);
+
+        compressed::channel<uint16_t> explicit_channel(
+            std::span<const uint16_t>(data), width, height, codec, uint8_t{2}, 16 * 1024, 512 * 1024
+        );
+        CHECK(explicit_channel.block_size() == 16 * 1024);
+        CHECK(explicit_channel.chunk_size() == 512 * 1024);
+        CHECK(explicit_channel.compression_level() == 2);
+    }
+
+    CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).compression_level == 4);
+    CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).chunk_size == 16 * 1024 * 1024);
+}

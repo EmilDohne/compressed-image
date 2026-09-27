@@ -160,8 +160,14 @@ memory back.
 Default sizes
 **************
 
-These are the defaults used by every ``chunk_size`` / ``block_size`` parameter across the api, and the
-defaults exposed by the python bindings.
+Every ``compression_level`` / ``block_size`` / ``chunk_size`` parameter across the api is optional
+(``std::nullopt`` in c++, ``None`` in python) and then resolves to the codec's tuned default. Explicit values
+always win.
+
+.. doxygenfunction:: compressed::get_codec_defaults
+
+.. doxygenstruct:: compressed::codec_defaults
+    :members:
 
 .. doxygenvariable:: compressed::s_default_chunksize
 

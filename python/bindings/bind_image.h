@@ -38,18 +38,18 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                     size_t,
                     std::vector<std::string>,
                     compressed::enums::codec,
-                    size_t,
-                    size_t,
-                    size_t>(),
+                    std::optional<size_t>,
+                    std::optional<size_t>,
+                    std::optional<size_t>>(),
                 py::arg("dtype"),
                 py::arg("channels"),
                 py::arg("width"),
                 py::arg("height"),
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
 into compressed_image.Channel instances. The compresion settings can be controlled with 
@@ -64,16 +64,13 @@ the `compression_codec`, `compression_level`, `block_size`, `chunk_size` paramet
 :param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level, defaults to 9 for lz4 and typically ranges between 
-                          0-9. For lz4 9 is usually a good value as performance doesn't suffer 
-                          much from having this at its highest.
-:param block_size: The block size used internally in the 3d containers, defaults to 32KB which,
-                   from testing, appears to be a good all-purpose value for both performance and
-                   compression ratio. This is the size of a single run of data to be compressed
-                   and should roughly fit into the L1 cache of your CPU for best performance.
-                   The blocks are not transparent to the user of the API, the lowest level that
-                   can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). Defaults to `4 * 1024 * 1024`.
+:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
+:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
+                   to the user of the API, the lowest level that can be accessed is `chunks`.
+:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+                   tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
@@ -88,16 +85,16 @@ the `compression_codec`, `compression_level`, `block_size`, `chunk_size` paramet
                     std::string,
                     int,
                     compressed::enums::codec,
-                    size_t,
-                    size_t,
-                    size_t>(&compressed_py::dynamic_image::read),
+                    std::optional<size_t>,
+                    std::optional<size_t>,
+                    std::optional<size_t>>(&compressed_py::dynamic_image::read),
                 py::arg("dtype"),
                 py::arg("filepath"), 
                 py::arg("subimage"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading 
@@ -120,16 +117,13 @@ with the image metadata.
 :param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level, defaults to 9 for lz4 and typically ranges between 
-                          0-9. For lz4 9 is usually a good value as performance doesn't suffer 
-                          much from having this at its highest.
-:param block_size: The block size used internally in the 3d containers, defaults to 32KB which,
-                   from testing, appears to be a good all-purpose value for both performance and
-                   compression ratio. This is the size of a single run of data to be compressed
-                   and should roughly fit into the L1 cache of your CPU for best performance.
-                   The blocks are not transparent to the user of the API, the lowest level that
-                   can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). Defaults to `4 * 1024 * 1024`.
+:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
+:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
+                   to the user of the API, the lowest level that can be accessed is `chunks`.
+:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+                   tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
@@ -146,17 +140,17 @@ with the image metadata.
                     int,
                     std::vector<int>,
                     compressed::enums::codec,
-                    size_t,
-                    size_t,
-                    size_t>(&compressed_py::dynamic_image::read),
+                    std::optional<size_t>,
+                    std::optional<size_t>,
+                    std::optional<size_t>>(&compressed_py::dynamic_image::read),
                 py::arg("dtype"),
                 py::arg("filepath"), 
                 py::arg("subimage"), 
                 py::arg("channel_indices"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading 
@@ -181,16 +175,13 @@ with the image metadata.
 :param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level, defaults to 9 for lz4 and typically ranges between 
-                          0-9. For lz4 9 is usually a good value as performance doesn't suffer 
-                          much from having this at its highest.
-:param block_size: The block size used internally in the 3d containers, defaults to 32KB which,
-                   from testing, appears to be a good all-purpose value for both performance and
-                   compression ratio. This is the size of a single run of data to be compressed
-                   and should roughly fit into the L1 cache of your CPU for best performance.
-                   The blocks are not transparent to the user of the API, the lowest level that
-                   can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). Defaults to `4 * 1024 * 1024`.
+:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
+:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
+                   to the user of the API, the lowest level that can be accessed is `chunks`.
+:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+                   tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
@@ -207,17 +198,17 @@ with the image metadata.
                     int,
                     std::vector<std::string>,
                     compressed::enums::codec,
-                    size_t,
-                    size_t,
-                    size_t>(&compressed_py::dynamic_image::read),
+                    std::optional<size_t>,
+                    std::optional<size_t>,
+                    std::optional<size_t>>(&compressed_py::dynamic_image::read),
                 py::arg("dtype"),
                 py::arg("filepath"), 
                 py::arg("subimage"), 
                 py::arg("channel_names"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading 
@@ -242,16 +233,13 @@ with the image metadata.
 :param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level, defaults to 9 for lz4 and typically ranges between 
-                          0-9. For lz4 9 is usually a good value as performance doesn't suffer 
-                          much from having this at its highest.
-:param block_size: The block size used internally in the 3d containers, defaults to 32KB which,
-                   from testing, appears to be a good all-purpose value for both performance and
-                   compression ratio. This is the size of a single run of data to be compressed
-                   and should roughly fit into the L1 cache of your CPU for best performance.
-                   The blocks are not transparent to the user of the API, the lowest level that
-                   can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). Defaults to `4 * 1024 * 1024`.
+:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
+:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
+                   to the user of the API, the lowest level that can be accessed is `chunks`.
+:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+                   tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
@@ -268,9 +256,9 @@ with the image metadata.
                 py::arg("subimage") = 0,
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
 it via OpenImageIO without touching the filesystem. This is the in-memory counterpart to `read`.
@@ -281,9 +269,9 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param subimage: The subimage within the image to read.
 :param channel_names: Channels to read; an empty list (default) reads every channel of the subimage.
 :param compression_codec: Compression codec (default: lz4).
-:param compression_level: Compression level (default: 9).
-:param block_size: Block size for compression.
-:param chunk_size: Chunk size for compression.
+:param compression_level: Compression level (default: None, the codec's tuned default).
+:param block_size: Block size for compression (None: the codec's tuned default).
+:param chunk_size: Chunk size for compression (None: the codec's tuned default).
 :returns: The decoded, compressed image.
             )doc")
 
@@ -322,17 +310,17 @@ it might be like this:
                     size_t,
                     std::optional<std::string>,
                     compressed::enums::codec,
-                    uint8_t,
-                    size_t,
-                    size_t>(&compressed_py::dynamic_image::add_channel),
+                    std::optional<uint8_t>,
+                    std::optional<size_t>,
+                    std::optional<size_t>>(&compressed_py::dynamic_image::add_channel),
                 py::arg("data"),
                 py::arg("width"),
                 py::arg("height"),
                 py::arg("name") = std::nullopt,
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Add a channel to the image from the given uncompressed data. Compresses it and stores it in `self.channels`.
 
@@ -343,23 +331,12 @@ Add a channel to the image from the given uncompressed data. Compresses it and s
 :param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level, defaults to 9 for lz4 and typically ranges between 
-                          0-9. For lz4 9 is usually a good value as performance doesn't suffer 
-                          much from having this at its highest.
-:param block_size: The block size used internally in the 3d containers, defaults to 32KB which,
-                   from testing, appears to be a good all-purpose value for both performance and
-                   compression ratio. This is the size of a single run of data to be compressed
-                   and should roughly fit into the L1 cache of your CPU for best performance.
-                   The blocks are not transparent to the user of the API, the lowest level that
-                   can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). Defaults to `4 * 1024 * 1024`.
-
-                   This value should be:
-                   
-                   - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_size`.
-                   
-                   These defaults are tuned for good performance on a wide range of systems.
+:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
+:param block_size: The block size used internally. None (default) uses the image's block size (the codec's
+                   tuned default if the image has no channels yet).
+:param chunk_size: Chunk size used internally. None (default) uses the image's chunk size (the codec's tuned
+                   default if the image has no channels yet); all channels of an image must share one chunk size.
             )doc")
 
             .def("add_channel",
@@ -478,9 +455,9 @@ underlying channels so it is safe to access these by their logical index.
                 py::arg("arrays"),
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("compression_level") = py::none(),
+                py::arg("block_size") = py::none(),
+                py::arg("chunk_size") = py::none(),
                 R"doc(
 Construct an image by compressing channels straight from GPU memory: one 2D ``(height, width)`` CuPy array,
 PyTorch cuda tensor or other ``__cuda_array_interface__`` object per channel, all with the same dtype and shape.

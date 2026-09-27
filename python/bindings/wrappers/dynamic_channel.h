@@ -31,9 +31,9 @@ namespace compressed_py
 			size_t width,
 			size_t height,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<uint8_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			dispatch_by_dtype(data.dtype(), [&](auto tag)
@@ -62,9 +62,9 @@ namespace compressed_py
 			size_t width,
 			size_t height,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<uint8_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -121,9 +121,9 @@ namespace compressed_py
 			size_t width,
 			size_t height,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize)
+			std::optional<uint8_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
 			// numpy.dtype
@@ -352,9 +352,9 @@ namespace compressed_py
 			std::optional<size_t> width,
 			std::optional<size_t> height,
 			compressed::enums::codec compression_codec,
-			uint8_t compression_level,
-			size_t block_size,
-			size_t chunk_size
+			std::optional<uint8_t> compression_level,
+			std::optional<size_t> block_size,
+			std::optional<size_t> chunk_size
 		)
 		{
 			const auto cuda = parse_cuda_array(array, false, "Channel.from_cuda");

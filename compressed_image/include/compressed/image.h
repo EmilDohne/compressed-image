@@ -63,6 +63,95 @@ NAMESPACE_COMPRESSED_IMAGE
         ~image() = default;
 
 
+        /// \brief Construct an image by compressing planar channels straight from device (gpu) memory.
+        ///
+        /// With a gpu codec every chunk of every channel goes through batched nvcomp calls and the data never leaves
+        /// the device; with a cpu codec each channel is downloaded and compressed on the host.
+        ///
+        /// \param channels          One device buffer of width * height elements per channel; only read.
+        /// \param width             The width of the image in pixels.
+        /// \param height            The height of the image in pixels.
+        /// \param channel_names     Optional channel names, one per channel.
+        /// \param compression_codec The compression codec, defaults to the gpu lz4 codec.
+        /// \param compression_level The compression level, only used by cpu codecs. nullopt: `get_codec_defaults`.
+        /// \param block_size        The block size of the compressed chunks. nullopt: `get_codec_defaults`.
+        /// \param chunk_size        The chunk size, aligned down to whole scanlines. nullopt: `get_codec_defaults`.
+        /// \param stream            If given, the channels are read only after the work already enqueued on it.
+        ///
+        /// \throws std::invalid_argument if a buffer has the wrong size or is not device memory.
+        image(
+            std::vector<cuda::device_span<const T>> channels,
+            size_t width,
+            size_t height,
+            const std::vector<std::string>& channel_names = {},
+            enums::codec compression_codec = enums::codec::lz4_gpu,
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt,
+            std::optional<cudaStream_t> stream = std::nullopt
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            m_width = width;
+            m_height = height;
+            m_channel_names = channel_names.size() == channels.size() ? channel_names : std::vector<std::string>{};
+            const auto defaults = detail::runtime_codec_defaults(compression_codec);
+            const size_t block_bytes = block_size.value_or(defaults.block_size);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            const auto level = static_cast<uint8_t>(util::ensure_compression_level(compression_level.value_or(defaults.compression_level)));
+            for (const auto& channel : channels)
+            {
+                cuda::validate_device_span(channel, width * height, "compressed::image");
+            }
+
+            if (!enums::is_gpu_codec(compression_codec) || channels.size() < 2)
+            {
+                for (const auto& channel : channels)
+                {
+                    m_channels.emplace_back(channel, width, height, compression_codec, level, block_bytes, chunk_bytes, stream);
+                }
+                return;
+            }
+
+            const size_t chunk_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
+            const size_t chunk_elems = chunk_aligned / sizeof(T);
+            std::vector<cuda::device_span<const T>> pieces;
+            std::vector<size_t> first_piece;
+            for (const auto& channel : channels)
+            {
+                first_piece.push_back(pieces.size());
+                for (size_t offset = 0; offset < channel.size(); offset += chunk_elems)
+                {
+                    pieces.push_back(channel.subspan(offset, std::min(chunk_elems, channel.size() - offset)));
+                }
+            }
+            first_piece.push_back(pieces.size());
+
+            const auto context = cuda::make_compression_context<T>(compression_codec, cuda::current_device(), block_bytes, width);
+            std::vector<cuda::compressed_chunk<T>> chunks;
+            auto compressor = cuda::make_compressor<T>(compression_codec);
+            std::visit(
+                [&](auto& _compressor)
+                {
+                    chunks = _compressor.compress_batch(std::span<const cuda::device_span<const T>>(pieces), context, stream);
+                },
+                compressor
+            );
+            for (size_t idx = 0; idx < channels.size(); ++idx)
+            {
+                detail::schunk<T> schunk(block_bytes, chunk_aligned);
+                schunk.resize(first_piece[idx + 1] - first_piece[idx]);
+                for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
+                {
+                    schunk.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
+                }
+                schunk.validate_chunk_sizes();
+                m_channels.push_back(
+                    NAMESPACE_COMPRESSED_IMAGE::channel<T>(schunk_var<T>(std::move(schunk)), width, height, compression_codec, level)
+                );
+            }
+        }
+
         /// Constructs an image object with the specified channels, dimensions, and optional compression parameters.
         ///
         /// This constructor creates an image from a given set of channels. The channel names can optionally be specified.
@@ -81,121 +170,35 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param channel_names (Optional) A list of channel names, must match the number of channels provided.
         ///					     If omitted or incorrect, channel names are ignored.
         /// \param compression_codec (Optional) The codec used for compression, default is `codec::lz4`.
-        /// \param compression_level (Optional) The compression level, default is `9`.
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level (Optional) The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \throws std::runtime_error if a channel fails to be inserted.
-        /// \brief Construct an image by compressing planar channels straight from device (gpu) memory.
-        ///
-        /// With a gpu codec every chunk of every channel goes through batched nvcomp calls and the data never leaves
-        /// the device; with a cpu codec each channel is downloaded and compressed on the host.
-        ///
-        /// \param channels          One device buffer of width * height elements per channel; only read.
-        /// \param width             The width of the image in pixels.
-        /// \param height            The height of the image in pixels.
-        /// \param channel_names     Optional channel names, one per channel.
-        /// \param compression_codec The compression codec, defaults to the gpu lz4 codec.
-        /// \param compression_level The compression level, only used by cpu codecs.
-        /// \param block_size        The block size of the compressed chunks.
-        /// \param chunk_size        The chunk size, aligned down to whole scanlines.
-        /// \param stream            If given, the channels are read only after the work already enqueued on it.
-        ///
-        /// \throws std::invalid_argument if a buffer has the wrong size or is not device memory.
-        image(
-            std::vector<cuda::device_span<const T>> channels,
-            size_t width,
-            size_t height,
-            const std::vector<std::string>& channel_names = {},
-            enums::codec compression_codec = enums::codec::lz4_gpu,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize,
-            std::optional<cudaStream_t> stream = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            m_width = width;
-            m_height = height;
-            m_channel_names = channel_names.size() == channels.size() ? channel_names : std::vector<std::string>{};
-            const auto level = static_cast<uint8_t>(util::ensure_compression_level(compression_level));
-            for (const auto& channel : channels)
-            {
-                cuda::validate_device_span(channel, width * height, "compressed::image");
-            }
-
-            if (!enums::is_gpu_codec(compression_codec) || channels.size() < 2)
-            {
-                for (const auto& channel : channels)
-                {
-                    m_channels.emplace_back(channel, width, height, compression_codec, level, block_size, chunk_size, stream);
-                }
-                return;
-            }
-
-            const size_t chunk_bytes = util::align_chunk_to_scanlines_bytes<T>(width, chunk_size);
-            const size_t chunk_elems = chunk_bytes / sizeof(T);
-            std::vector<cuda::device_span<const T>> pieces;
-            std::vector<size_t> first_piece;
-            for (const auto& channel : channels)
-            {
-                first_piece.push_back(pieces.size());
-                for (size_t offset = 0; offset < channel.size(); offset += chunk_elems)
-                {
-                    pieces.push_back(channel.subspan(offset, std::min(chunk_elems, channel.size() - offset)));
-                }
-            }
-            first_piece.push_back(pieces.size());
-
-            const auto context = cuda::make_compression_context<T>(compression_codec, cuda::current_device(), block_size, width);
-            std::vector<cuda::compressed_chunk<T>> chunks;
-            auto compressor = cuda::make_compressor<T>(compression_codec);
-            std::visit(
-                [&](auto& _compressor)
-                {
-                    chunks = _compressor.compress_batch(std::span<const cuda::device_span<const T>>(pieces), context, stream);
-                },
-                compressor
-            );
-            for (size_t idx = 0; idx < channels.size(); ++idx)
-            {
-                detail::schunk<T> schunk(block_size, chunk_bytes);
-                schunk.resize(first_piece[idx + 1] - first_piece[idx]);
-                for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
-                {
-                    schunk.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
-                }
-                schunk.validate_chunk_sizes();
-                m_channels.push_back(
-                    NAMESPACE_COMPRESSED_IMAGE::channel<T>(schunk_var<T>(std::move(schunk)), width, height, compression_codec, level)
-                );
-            }
-        }
-
         image(
             std::vector<std::span<const T>> channels,
             size_t width,
             size_t height,
             const std::vector<std::string>& channel_names = {},
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
             m_channel_names = channel_names;
-            auto comp_level_adjusted = util::ensure_compression_level(compression_level);
+            const auto defaults = detail::runtime_codec_defaults(compression_codec);
+            const size_t block_bytes = block_size.value_or(defaults.block_size);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            auto comp_level_adjusted = util::ensure_compression_level(compression_level.value_or(defaults.compression_level));
 
             // c-blosc2 chunks can at most be 2 gigabytes so the set chunk size should not exceed this.
-            assert(chunk_size < std::numeric_limits<int32_t>::max());
-            assert(block_size < chunk_size);
+            assert(chunk_bytes < std::numeric_limits<int32_t>::max());
+            assert(block_bytes < chunk_bytes);
             if (channel_names.size() != channels.size() && channel_names.size() != 0)
             {
                 std::cout << std::format(
@@ -213,8 +216,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // the gpu enough blocks. The chunks are identical to the per-channel path.
             if (enums::is_gpu_codec(compression_codec) && cuda::is_available() && channels.size() > 1)
             {
-                const size_t chunk_bytes = util::align_chunk_to_scanlines_bytes<T>(width, chunk_size);
-                const size_t chunk_elems = chunk_bytes / sizeof(T);
+                const size_t chunk_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
+                const size_t chunk_elems = chunk_aligned / sizeof(T);
                 std::vector<std::span<const T>> pieces;
                 std::vector<size_t> first_piece;
                 for (size_t idx = 0; idx < channels.size(); ++idx)
@@ -244,7 +247,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 const auto context = cuda::make_compression_context<T>(
                     compression_codec,
                     cuda::current_device(),
-                    block_size,
+                    block_bytes,
                     width
                 );
                 std::vector<cuda::compressed_chunk<T>> chunks;
@@ -259,7 +262,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 for (size_t idx = 0; idx < channels.size(); ++idx)
                 {
-                    detail::schunk<T> schunk(block_size, chunk_bytes);
+                    detail::schunk<T> schunk(block_bytes, chunk_aligned);
                     schunk.resize(first_piece[idx + 1] - first_piece[idx]);
                     for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
                     {
@@ -293,8 +296,8 @@ NAMESPACE_COMPRESSED_IMAGE
                             height,
                             compression_codec,
                             comp_level_adjusted,
-                            block_size,
-                            chunk_size
+                            block_bytes,
+                            chunk_bytes
                         )
                     );
                 }
@@ -344,14 +347,11 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param channel_names (Optional) A list of channel names, must match the number of channels provided.
         ///					     If omitted or incorrect, channel names are ignored.
         /// \param compression_codec (Optional) The codec used for compression, default is `codec::lz4`.
-        /// \param compression_level (Optional) The compression level, default is `9`.
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level (Optional) The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \throws std::runtime_error if a channel fails to be inserted.
         image(
             std::vector<std::vector<T>> channels,
@@ -359,20 +359,23 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t height,
             std::vector<std::string> channel_names = {},
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
             m_channel_names = channel_names;
-            auto comp_level_adjusted = util::ensure_compression_level(compression_level);
+            const auto defaults = detail::runtime_codec_defaults(compression_codec);
+            const size_t block_bytes = block_size.value_or(defaults.block_size);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            auto comp_level_adjusted = util::ensure_compression_level(compression_level.value_or(defaults.compression_level));
 
             // c-blosc2 chunks can at most be 2 gigabytes so the set chunk size should not exceed this.
-            assert(chunk_size < std::numeric_limits<int32_t>::max());
-            assert(block_size < chunk_size);
+            assert(chunk_bytes < std::numeric_limits<int32_t>::max());
+            assert(block_bytes < chunk_bytes);
             if (channel_names.size() != channels.size() && channel_names.size() != 0)
             {
                 std::cout << std::format(
@@ -399,8 +402,8 @@ NAMESPACE_COMPRESSED_IMAGE
                             height,
                             compression_codec,
                             comp_level_adjusted,
-                            block_size,
-                            chunk_size
+                            block_bytes,
+                            chunk_bytes
                         )
                     );
                 }
@@ -530,22 +533,19 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param filepath The file path of the image to read.
         /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
         /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level (default: 9).
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \return A compressed image instance.
         static image read(
             std::filesystem::path filepath,
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             // Initialize the OIIO primitives
@@ -636,14 +636,11 @@ NAMESPACE_COMPRESSED_IMAGE
         ///					   channel, where this chunk is and what coordinates it represents is not passed along.
         /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
         /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level (default: 9).
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \return A compressed image instance.
         template <typename PostProcess>
             requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>
@@ -652,9 +649,9 @@ NAMESPACE_COMPRESSED_IMAGE
             PostProcess&& postprocess,
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -728,23 +725,20 @@ NAMESPACE_COMPRESSED_IMAGE
         ///						  RGBA. Sorting these back into their underlying channel structure is done on read.
         /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
         /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level (default: 9).
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \return A compressed image instance.
         static image read(
             std::unique_ptr<OIIO::ImageInput> input_ptr,
             std::vector<int> channelindices,
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -850,14 +844,11 @@ NAMESPACE_COMPRESSED_IMAGE
         ///						  RGBA. Sorting these back into their underlying channel structure is done on read.
         /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
         /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level (default: 9).
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \return A compressed image instance.
         template <typename PostProcess>
             requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>
@@ -867,9 +858,9 @@ NAMESPACE_COMPRESSED_IMAGE
             std::vector<int> channelindices,
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -943,23 +934,20 @@ NAMESPACE_COMPRESSED_IMAGE
         ///						RGBA. Sorting these back into their underlying channel structure is done on read.
         /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
         /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level (default: 9).
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \return A compressed image instance.
         static image read(
             std::unique_ptr<OIIO::ImageInput> input_ptr,
             std::vector<std::string> channelnames,
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -1048,14 +1036,11 @@ NAMESPACE_COMPRESSED_IMAGE
         ///						RGBA. Sorting these back into their underlying channel structure is done on read.
         /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
         /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level (default: 9).
-        /// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to
-        ///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle
-        ///					  larger blocks feel free to up this number.
-        /// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel.
-        ///					  This should be tweaked to be no larger than the size of the usual images you are expecting
-        ///					  to compress for optimal performance but this could be upped which might give better compression
-        ///					  ratios. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`).
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
+        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
         /// \return A compressed image instance.
         template <typename PostProcess>
             requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>
@@ -1065,9 +1050,9 @@ NAMESPACE_COMPRESSED_IMAGE
             std::vector<std::string> channelnames,
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -1095,9 +1080,9 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param channelnames Channels to read; empty reads every channel of the subimage.
         /// \param subimage The subimage to read.
         /// \param compression_codec The codec used for compression, default is `codec::lz4`.
-        /// \param compression_level The compression level, default is `9`.
-        /// \param block_size The size of the blocks stored inside the chunks.
-        /// \param chunk_size The size of each individual chunk. Must be a multiple of sizeof(T).
+        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default.
+        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default. Must be a multiple of sizeof(T).
         /// \throws std::runtime_error / std::invalid_argument if the buffer cannot be decoded.
         static image read_from_memory(
             std::span<const std::byte> buffer,
@@ -1105,9 +1090,9 @@ NAMESPACE_COMPRESSED_IMAGE
             std::vector<std::string> channelnames = {},
             int subimage = 0,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -1375,16 +1360,29 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param height The height of the channel
         /// \param name (Optional) Channel name of the channel to be inserted. If no channel names are set this argument is ignored.
         /// \param compression_codec (Optional) Compression codec to apply to the channel, every channel is allowed to have a different one.
-        /// \param compression_level (Optional) Compression level, defaults to 5.
+        /// \param compression_level (Optional) Compression level, defaults to the codec's tuned default (`get_codec_defaults`).
+        /// \param block_size (Optional) Block size, defaults to the image's block size (the codec's default if the
+        ///                   image has no channels yet).
+        /// \param chunk_size (Optional) Chunk size, defaults to the image's chunk size (the codec's default if the
+        ///                   image has no channels yet). All channels of an image must share one chunk size.
         void add_channel(
             std::span<const T> data,
             size_t width,
             size_t height,
             std::optional<std::string> name = std::nullopt,
             enums::codec compression_codec = enums::codec::lz4,
-            uint8_t compression_level = 5
+            std::optional<uint8_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
+            // Every channel of an image shares one block and chunk size, so a new channel inherits them rather than
+            // taking its (possibly different) codec's defaults.
+            if (!m_channels.empty())
+            {
+                block_size = block_size.value_or(this->block_size());
+                chunk_size = chunk_size.value_or(this->chunk_size());
+            }
             if (width != this->width())
             {
                 throw std::invalid_argument(
@@ -1425,7 +1423,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     width,
                     height,
                     compression_codec,
-                    compression_level
+                    compression_level,
+                    block_size,
+                    chunk_size
                 )
             );
         }
@@ -2104,14 +2104,17 @@ NAMESPACE_COMPRESSED_IMAGE
             PostProcess&& postprocess,
             int subimage,
             enums::codec compression_codec = enums::codec::lz4,
-            size_t compression_level = 9,
-            size_t block_size = s_default_blocksize,
-            size_t chunk_size = s_default_chunksize
+            std::optional<size_t> compression_level = std::nullopt,
+            std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            assert(chunk_size % sizeof(T) == 0);
-            auto comp_level_adjusted = util::ensure_compression_level(compression_level);
+            const auto defaults = detail::runtime_codec_defaults(compression_codec);
+            const size_t block_bytes = block_size.value_or(defaults.block_size);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            auto comp_level_adjusted = util::ensure_compression_level(compression_level.value_or(defaults.compression_level));
+            assert(chunk_bytes % sizeof(T) == 0);
 
             // Seek to the right subimage before getting the spec.
             auto res = input_ptr->seek_subimage(subimage, 0);
@@ -2131,11 +2134,11 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t chunk_size_aligned = 0;
             if (spec.tile_height != 0)
             {
-                chunk_size_aligned = util::align_chunk_to_tile_bytes<T>(spec.width, spec.tile_height, chunk_size);
+                chunk_size_aligned = util::align_chunk_to_tile_bytes<T>(spec.width, spec.tile_height, chunk_bytes);
             }
             else
             {
-                chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(spec.width, chunk_size);
+                chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(spec.width, chunk_bytes);
             }
             // A chunk never needs to be larger than the (tile-row padded) image itself; without this clamp small images
             // still allocate (and on gpu, pin) full-size ring buffers for every channel and slot.
@@ -2202,7 +2205,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::vector<detail::schunk<T>> schunks;
                 for ([[maybe_unused]] auto _ : std::views::iota(0, nchannels))
                 {
-                    auto schunk = detail::schunk<T>(block_size, chunk_size_aligned);
+                    auto schunk = detail::schunk<T>(block_bytes, chunk_size_aligned);
                     size_t total_chunks = (spec.height + scanlines_per_chunk - 1) / scanlines_per_chunk;
                     schunk.resize(total_chunks);
 
@@ -2221,7 +2224,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             chend,
                             compression_codec,
                             comp_level_adjusted,
-                            block_size,
+                            block_bytes,
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
@@ -2240,7 +2243,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             chend,
                             compression_codec,
                             comp_level_adjusted,
-                            block_size,
+                            block_bytes,
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
@@ -2262,7 +2265,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             chend,
                             compression_codec,
                             comp_level_adjusted,
-                            block_size,
+                            block_bytes,
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
@@ -2281,7 +2284,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             chend,
                             compression_codec,
                             comp_level_adjusted,
-                            block_size,
+                            block_bytes,
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,

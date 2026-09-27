@@ -19,7 +19,8 @@ The compressed data is stored as a 3-dimensional ndarray that descends as follow
 - chunk
 - block
 
-where a ``block`` is the unit being compressed, this is typically quite small, by default set to 32KB. A ``chunk`` is the
+where a ``block`` is the unit being compressed, this is typically quite small, 32-128KB by default depending on the codec (see
+``compressed::get_codec_defaults``). A ``chunk`` is the
 highest level that is transparent to the user, this is the container that you as a user would set. While a channel contains
 all the ``chunks`` for a single channel.
 

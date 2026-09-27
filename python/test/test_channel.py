@@ -236,3 +236,25 @@ class TestCompressedChannelParametrized:
             chunk = channel.get_chunk(i)
 
             assert np.all(chunk == i)
+
+def test_codec_defaults():
+    # 1024 * 2 bytes divides every default chunk size, so the scanline alignment is a no-op.
+    data = np.arange(1024 * 64, dtype=np.uint16).reshape(64, 1024)
+
+    channel = compressed.Channel(data, 1024, 64, compressed.Codec.zstd)
+    assert channel.compression_level() == 4
+    assert channel.block_size() == 32 * 1024
+    assert channel.chunk_size() == 16 * 1024 * 1024
+
+    channel = compressed.Channel(data, 1024, 64, compressed.Codec.zstd, 2, 16 * 1024, 512 * 1024)
+    assert channel.compression_level() == 2
+    assert channel.block_size() == 16 * 1024
+    assert channel.chunk_size() == 512 * 1024
+
+    image = compressed.Image(np.uint16, [data], 1024, 64, ["R"], compressed.Codec.lz4)
+    assert image.block_size() == 64 * 1024
+    assert image.chunk_size() == 16 * 1024 * 1024
+    # An added channel keeps the image's block/chunk size, its level follows its own codec.
+    image.add_channel(data, 1024, 64, "G", compressed.Codec.zstd)
+    assert image.chunk_size() == 16 * 1024 * 1024
+    assert image.channels()[1].compression_level() == 4

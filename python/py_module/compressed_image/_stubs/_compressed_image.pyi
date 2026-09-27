@@ -70,9 +70,9 @@ class Channel:
         width: typing.SupportsInt, 
         height: typing.SupportsInt, 
         compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ) -> None:
         ...
 
@@ -83,9 +83,9 @@ class Channel:
         width: typing.SupportsInt, 
         height: typing.SupportsInt, 
         compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ) -> Channel:
         ...
 
@@ -99,9 +99,9 @@ class Channel:
         width: typing.SupportsInt, 
         height: typing.SupportsInt, 
         compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ) -> Channel:
         ...
 
@@ -173,9 +173,9 @@ class Channel:
         width: typing.SupportsInt | None = None,
         height: typing.SupportsInt | None = None,
         compression_codec: Codec = ...,
-        compression_level: typing.SupportsInt = 9,
-        block_size: typing.SupportsInt = 32768,
-        chunk_size: typing.SupportsInt = 4194304,
+        compression_level: typing.SupportsInt | None = None,
+        block_size: typing.SupportsInt | None = None,
+        chunk_size: typing.SupportsInt | None = None,
     ) -> Channel:
         """Compress a channel from a CUDA array (any __cuda_array_interface__ object: CuPy, PyTorch, Numba)."""
         ...
@@ -210,9 +210,9 @@ class Image:
         height: typing.SupportsInt, 
         channel_names: collections.abc.Sequence[str] = [], 
         compression_codec: Codec = Codec.lz4,
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ):
        ...
 
@@ -223,9 +223,9 @@ class Image:
         filepath: str, 
         subimage: typing.SupportsInt, 
         compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ) -> Image:
         ...
 
@@ -237,9 +237,9 @@ class Image:
         subimage: typing.SupportsInt, 
         channel_indices: collections.abc.Sequence[typing.SupportsInt], 
         compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ) -> Image:
         ...
 
@@ -251,9 +251,9 @@ class Image:
         subimage: typing.SupportsInt, 
         channel_names: collections.abc.Sequence[str], 
         compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt = 9, 
-        block_size: typing.SupportsInt = 32_768, 
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None, 
+        block_size: typing.SupportsInt | None = None, 
+        chunk_size: typing.SupportsInt | None = None
         ) -> Image:
         ...
 
@@ -265,9 +265,9 @@ class Image:
         subimage: typing.SupportsInt = 0,
         channel_names: collections.abc.Sequence[str] = [],
         compression_codec: Codec = Codec.lz4,
-        compression_level: typing.SupportsInt = 9,
-        block_size: typing.SupportsInt = 32_768,
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None,
+        block_size: typing.SupportsInt | None = None,
+        chunk_size: typing.SupportsInt | None = None
         ) -> Image:
         ...
 
@@ -287,9 +287,9 @@ class Image:
         height: typing.SupportsInt,
         name: typing.Optional[str] = None,
         compression_codec: Codec = Codec.lz4,
-        compression_level: typing.SupportsInt = 9,
-        block_size: typing.SupportsInt = 32_768,
-        chunk_size: typing.SupportsInt = 4_194_304
+        compression_level: typing.SupportsInt | None = None,
+        block_size: typing.SupportsInt | None = None,
+        chunk_size: typing.SupportsInt | None = None
         ) -> None:
         ...
 
@@ -381,9 +381,9 @@ class Image:
         arrays: collections.abc.Sequence[typing.Any],
         channel_names: collections.abc.Sequence[str] = [],
         compression_codec: Codec = ...,
-        compression_level: typing.SupportsInt = 9,
-        block_size: typing.SupportsInt = 32768,
-        chunk_size: typing.SupportsInt = 4194304,
+        compression_level: typing.SupportsInt | None = None,
+        block_size: typing.SupportsInt | None = None,
+        chunk_size: typing.SupportsInt | None = None,
     ) -> Image:
         """Construct an image from CUDA arrays, one 2D (height, width) __cuda_array_interface__ object per channel."""
         ...

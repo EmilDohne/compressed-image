@@ -36,9 +36,9 @@ namespace compressed_py
 			size_t height,
 			std::vector<std::string> channel_names = {},
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			size_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<size_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -75,9 +75,9 @@ namespace compressed_py
 			std::string filepath,
 			int subimage,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			size_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<size_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -101,9 +101,9 @@ namespace compressed_py
 			int subimage,
 			std::vector<int> channel_indices,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			size_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<size_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -133,9 +133,9 @@ namespace compressed_py
 			int subimage,
 			std::vector<std::string> channel_names,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			size_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<size_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -166,9 +166,9 @@ namespace compressed_py
 			int subimage = 0,
 			std::vector<std::string> channel_names = {},
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			size_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-			size_t chunk_size = compressed::s_default_chunksize
+			std::optional<size_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+			std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			auto dtype = py::dtype::from_args(dtype_);
@@ -231,9 +231,9 @@ namespace compressed_py
 			size_t height,
 			std::optional<std::string> name = std::nullopt,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = compressed::s_default_blocksize,
-            size_t chunk_size = compressed::s_default_chunksize
+			std::optional<uint8_t> compression_level = std::nullopt,
+			std::optional<size_t> block_size = std::nullopt,
+            std::optional<size_t> chunk_size = std::nullopt
 		)
 		{
 			std::visit([&](auto&& img_ptr)
@@ -251,16 +251,17 @@ namespace compressed_py
 					}
 
 					py::array_t<T> typed_array = data.cast<py::array_t<T>>();
-					auto channel = compressed::channel<T>(
+					// image::add_channel inherits the image's block/chunk size when these are None.
+					img_ptr->add_channel(
 						py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height),
 						width,
 						height,
+						name,
 						compression_codec,
 						compression_level,
 						block_size,
 						chunk_size
 					);
-					img_ptr->add_channel(std::move(channel), name);
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -469,9 +470,9 @@ namespace compressed_py
 			const std::vector<py::object>& arrays,
 			std::vector<std::string> channel_names,
 			compressed::enums::codec compression_codec,
-			size_t compression_level,
-			size_t block_size,
-			size_t chunk_size
+			std::optional<size_t> compression_level,
+			std::optional<size_t> block_size,
+			std::optional<size_t> chunk_size
 		)
 		{
 			if (arrays.empty())

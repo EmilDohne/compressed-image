@@ -171,7 +171,7 @@ The main thing to worry about when it comes to block size is knowing that:
 
 **B**, it should roughly fit into the L1 cache of your CPU for better data throughput.
 
-These implementation details are usually tackled just fine with ``compressed::s_default_blocksize``
+These implementation details are usually tackled just fine by the per-codec defaults from ``compressed::get_codec_defaults``
 
 
 .. _channel_struct:
