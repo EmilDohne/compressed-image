@@ -167,6 +167,23 @@ class Channel:
     def get_decompressed(self) -> numpy.ndarray:
         ...
 
+    @staticmethod
+    def from_cuda(
+        array: typing.Any,
+        width: typing.SupportsInt | None = None,
+        height: typing.SupportsInt | None = None,
+        compression_codec: Codec = ...,
+        compression_level: typing.SupportsInt = 9,
+        block_size: typing.SupportsInt = 32768,
+        chunk_size: typing.SupportsInt = 4194304,
+    ) -> Channel:
+        """Compress a channel from a CUDA array (any __cuda_array_interface__ object: CuPy, PyTorch, Numba)."""
+        ...
+
+    def decompress_into(self, out: typing.Any) -> None:
+        """Decompress into a CUDA array (__cuda_array_interface__) of the channel's dtype and width * height elements."""
+        ...
+
     def num_chunks(self) -> int:
         ...
 
@@ -357,6 +374,22 @@ class Image:
         ...
         
     def get_decompressed(self) -> list[numpy.ndarray]:
+        ...
+
+    @staticmethod
+    def from_cuda(
+        arrays: collections.abc.Sequence[typing.Any],
+        channel_names: collections.abc.Sequence[str] = [],
+        compression_codec: Codec = ...,
+        compression_level: typing.SupportsInt = 9,
+        block_size: typing.SupportsInt = 32768,
+        chunk_size: typing.SupportsInt = 4194304,
+    ) -> Image:
+        """Construct an image from CUDA arrays, one 2D (height, width) __cuda_array_interface__ object per channel."""
+        ...
+
+    def decompress_into(self, outs: collections.abc.Sequence[typing.Any]) -> None:
+        """Decompress every channel into its CUDA array (__cuda_array_interface__), one per channel in order."""
         ...
 
     def write(self, filepath: str) -> None:

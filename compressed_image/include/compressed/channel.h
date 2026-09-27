@@ -224,6 +224,98 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
 
+        /// \brief Compress a channel straight from device (gpu) memory, e.g. a render or kernel output.
+        ///
+        /// With a gpu codec the data never leaves the device (see compressor::compress_batch for the device
+        /// inputs); with a cpu codec it is downloaded and compressed on the host.
+        ///
+        /// \param data              Device buffer of width * height elements; only read.
+        /// \param width             The width of the image channel.
+        /// \param height            The height of the image channel.
+        /// \param compression_codec The compression codec, defaults to the gpu lz4 codec.
+        /// \param compression_level The compression level, only used by cpu codecs.
+        /// \param block_size        The block size of the compressed chunks.
+        /// \param chunk_size        The chunk size, aligned down to whole scanlines.
+        /// \param stream            If given, `data` is read only after the work already enqueued on this stream.
+        ///
+        /// \throws std::invalid_argument if `data` has the wrong size or is not device memory.
+        channel(
+            const cuda::device_span<const T> data,
+            const size_t width,
+            const size_t height,
+            const enums::codec compression_codec = enums::codec::lz4_gpu,
+            const uint8_t compression_level = 9,
+            const size_t block_size = s_default_blocksize,
+            const size_t chunk_size = s_default_chunksize,
+            std::optional<cudaStream_t> stream = std::nullopt
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
+            m_width = width;
+            m_height = height;
+            m_codec = compression_codec;
+            m_num_threads = std::thread::hardware_concurrency() / 2;
+            m_compression_level = util::ensure_compression_level(compression_level);
+            cuda::validate_device_span(data, width * height, "compressed::channel");
+
+            const auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_width, chunk_size);
+            if (enums::is_gpu_codec(m_codec))
+            {
+                const size_t chunk_elems = chunk_size_aligned / sizeof(T);
+                std::vector<cuda::device_span<const T>> pieces;
+                for (size_t offset = 0; offset < data.size(); offset += chunk_elems)
+                {
+                    pieces.push_back(data.subspan(offset, std::min(chunk_elems, data.size() - offset)));
+                }
+                const auto context = cuda::make_compression_context<T>(
+                    m_codec,
+                    cuda::current_device(),
+                    block_size,
+                    m_width
+                );
+                std::vector<cuda::compressed_chunk<T>> chunks;
+                auto compressor = cuda::make_compressor<T>(m_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        chunks = _compressor.compress_batch(
+                            std::span<const cuda::device_span<const T>>(pieces),
+                            context,
+                            stream
+                        );
+                    },
+                    compressor
+                );
+                detail::schunk<T> schunk(block_size, chunk_size_aligned);
+                schunk.resize(chunks.size());
+                for (size_t idx = 0; idx < chunks.size(); ++idx)
+                {
+                    schunk.set_chunk(std::move(chunks[idx]), idx);
+                }
+                schunk.validate_chunk_sizes();
+                m_schunk = std::make_shared<schunk_var<T>>(std::move(schunk));
+                return;
+            }
+
+            // A cpu codec: download, then compress on the host exactly like the host constructor.
+            util::default_init_vector<T> host(data.size());
+            const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
+            cuda::cuda_api::instance().memcpy_async(host.data(), data.data(), data.size_bytes(), cudaMemcpyDeviceToHost, copy_stream);
+            cuda::cuda_api::instance().stream_synchronize(copy_stream);
+            auto compression_ctx = this->create_compression_context(
+                m_codec,
+                m_num_threads,
+                m_compression_level,
+                block_size,
+                0,
+                m_width
+            );
+            m_schunk = std::make_shared<schunk_var<T>>(
+                detail::schunk<T>(std::span<const T>(host.data(), host.size()), block_size, chunk_size_aligned, std::move(compression_ctx))
+            );
+        }
+
         /// Initialize the channel with the given data.
         ///
         /// \param schunk The initialized super-chunk.
@@ -662,16 +754,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                     else
                     {
-                        auto compression_context = this->create_compression_context(
-                            m_codec,
-                            m_num_threads,
-                            m_compression_level,
-                            this->block_size(),
-                            0
-                        );
-
                         schunk.chunk(
-                            std::get<cpu_compression_context>(compression_context).decompression_ctx.get(),
+                            thread_decompression_context(this->decompression_threads()).decompression_ctx.get(),
                             buffer,
                             chunk_idx
                         );
@@ -758,6 +842,55 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
         ///
         /// \return A vector containing the decompressed data.
+        /// \brief Decompress the whole channel straight into device (gpu) memory.
+        ///
+        /// Gpu-compressed chunks are decompressed on the device and never touch the host; cpu-compressed (and lazy)
+        /// channels are decompressed on the host and uploaded.
+        ///
+        /// \param output Device buffer of exactly width * height elements.
+        /// \param stream If given, the call is asynchronous: ordered after the work already enqueued on this stream,
+        ///               and work enqueued on it afterwards sees the result. Without it the call returns once the
+        ///               output is ready. Per-block status checks only happen in the synchronous form.
+        ///
+        /// \throws std::invalid_argument if `output` has the wrong size or is not device memory.
+        void get_decompressed(cuda::device_span<T> output, std::optional<cudaStream_t> stream = std::nullopt) const
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            cuda::validate_device_span(output, m_width * m_height, "compressed::channel::get_decompressed");
+            if (std::vector<const cuda::compressed_chunk<T>*> chunks; this->gpu_chunks(chunks))
+            {
+                std::vector<cuda::device_span<T>> outputs;
+                size_t offset = 0;
+                for (const auto* chunk : chunks)
+                {
+                    outputs.push_back(output.subspan(offset, chunk->size()));
+                    offset += chunk->size();
+                }
+                auto compressor = cuda::make_compressor<T>(m_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        _compressor.decompress_batch(
+                            std::span<const cuda::compressed_chunk<T>* const>(chunks),
+                            std::span<const cuda::device_span<T>>(outputs),
+                            stream
+                        );
+                    },
+                    compressor
+                );
+                return;
+            }
+
+            const auto host = this->get_decompressed();
+            const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
+            // A pageable upload returns once the data is staged, so `host` may go out of scope right after.
+            cuda::cuda_api::instance().memcpy_async(output.data(), host.data(), output.size_bytes(), cudaMemcpyHostToDevice, copy_stream);
+            if (!stream)
+            {
+                cuda::cuda_api::instance().stream_synchronize(copy_stream);
+            }
+        }
+
         std::vector<T> get_decompressed() const
         {
             if (!m_schunk)
@@ -783,14 +916,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         );
                         return schunk.to_uncompressed(std::get<gpu_compression_context>(compression_context));
                     }
-                    auto compression_context = this->create_compression_context(
-                        m_codec,
-                        m_num_threads,
-                        m_compression_level,
-                        this->block_size(),
-                        0
-                    );
-                    return schunk.to_uncompressed(std::get<cpu_compression_context>(compression_context));
+                    return schunk.to_uncompressed(thread_decompression_context(this->decompression_threads()));
                 },
                 *m_schunk
             );
@@ -857,6 +983,64 @@ NAMESPACE_COMPRESSED_IMAGE
     private
     :
         friend struct image<T>;
+
+        /// \brief Collect this channel's chunks if every one of them is a gpu chunk in a regular schunk.
+        ///
+        /// \return false (leaving `chunks` unspecified) for cpu or lazy channels.
+        bool gpu_chunks(std::vector<const cuda::compressed_chunk<T>*>& chunks) const
+        {
+            if (!enums::is_gpu_codec(m_codec) || !cuda::is_available())
+            {
+                return false;
+            }
+            const auto* schunk = std::get_if<detail::schunk<T>>(m_schunk.get());
+            if (!schunk)
+            {
+                return false;
+            }
+            chunks.clear();
+            for (size_t idx = 0; idx < schunk->num_chunks(); ++idx)
+            {
+                const auto* chunk = schunk->gpu_chunk_at(idx);
+                if (!chunk)
+                {
+                    return false;
+                }
+                chunks.push_back(chunk);
+            }
+            return true;
+        }
+
+        /// \brief The calling thread's blosc2 decompression context, created once and reused.
+        ///
+        /// A context with nthreads > 1 owns a thread pool; creating one per call cost more than the decompression
+        /// itself (up to 7x slower on small chunks). Reused per thread, decompression can use several cores, and
+        /// no locking is needed because a context is only ever used by its own thread.
+        static cpu_compression_context& thread_decompression_context(const size_t nthreads)
+        {
+            // Separate single- and multi-threaded slots, so alternating between small and large channels does not
+            // rebuild a context (and its thread pool) every call.
+            thread_local std::array<std::optional<cpu_compression_context>, 2> contexts;
+            auto& context = contexts[nthreads > 1 ? 1 : 0];
+            if (!context || context->nthreads != nthreads)
+            {
+                context = cpu_compression_context{
+                    .compression_ctx = nullptr,
+                    .decompression_ctx = blosc2::create_decompression_context(nthreads),
+                    .nthreads = nthreads
+                };
+            }
+            return *context;
+        }
+
+        /// \brief Threads for decompressing this channel's chunks.
+        ///
+        /// Threads only pay off on large chunks: waking a pool for a small one costs more than decompressing it
+        /// (16 threads on a 0.5 MB lz4 chunk measured +67%, while 2 MB zstd chunks got 37% faster).
+        size_t decompression_threads() const
+        {
+            return this->chunk_size() >= (size_t{1} << 20) ? std::max<size_t>(1, m_num_threads) : size_t{1};
+        }
 
         /// The storage for the internal data, stored contiguously in a compressed data format
         schunk_var_ptr<T> m_schunk = nullptr;

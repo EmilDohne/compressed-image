@@ -5,6 +5,7 @@
 
 #include "util/npy_half.h"
 #include "util/variant_t.h"
+#include "util/cuda_array.h"
 #include "compressed/channel.h"
 #include "compressed/util.h"
 
@@ -342,6 +343,80 @@ namespace compressed_py
 					std::span<T> buffer(static_cast<T*>(info.ptr), info.size);
 
 					ch_ptr->set_chunk(buffer, chunk_idx);
+				}, base_variant_class::m_ClassVariant);
+		}
+
+		/// Compress a channel straight from a CUDA array (__cuda_array_interface__: CuPy, PyTorch, Numba).
+		static std::shared_ptr<dynamic_channel> from_cuda(
+			const py::object& array,
+			std::optional<size_t> width,
+			std::optional<size_t> height,
+			compressed::enums::codec compression_codec,
+			uint8_t compression_level,
+			size_t block_size,
+			size_t chunk_size
+		)
+		{
+			const auto cuda = parse_cuda_array(array, false, "Channel.from_cuda");
+			size_t w = 0;
+			size_t h = 0;
+			if (cuda.shape.size() == 2)
+			{
+				std::tie(w, h) = cuda.width_height("Channel.from_cuda");
+				if ((width && *width != w) || (height && *height != h))
+				{
+					throw py::value_error("Channel.from_cuda: width/height do not match the array shape");
+				}
+			}
+			else if (width && height)
+			{
+				w = *width;
+				h = *height;
+			}
+			else
+			{
+				throw py::value_error("Channel.from_cuda: pass a 2D (height, width) array, or width and height");
+			}
+			return dispatch_by_typestr(cuda.typestr, [&](auto tag) -> std::shared_ptr<dynamic_channel>
+				{
+					using T = decltype(tag);
+					auto channel = std::make_shared<compressed::channel<T>>(
+						cuda.template span<const T>(),
+						w,
+						h,
+						compression_codec,
+						compression_level,
+						block_size,
+						chunk_size,
+						cuda.stream
+					);
+					return std::make_shared<dynamic_channel>(std::move(channel));
+				});
+		}
+
+		/// Decompress the channel into a CUDA array of the same dtype and width * height elements.
+		void decompress_into(const py::object& out) const
+		{
+			const auto cuda = parse_cuda_array(out, true, "Channel.decompress_into");
+			std::visit([&](auto&& ch_ptr)
+				{
+					using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
+					if (cuda.typestr.substr(1) != typestr_of<T>())
+					{
+						throw py::type_error(
+							std::format("Channel.decompress_into: the output dtype '{}' does not match the channel's '{}'",
+								cuda.typestr, typestr_of<T>())
+						);
+					}
+					if (cuda.size() != ch_ptr->width() * ch_ptr->height())
+					{
+						throw py::value_error(
+							std::format("Channel.decompress_into: expected {} elements, got {}",
+								ch_ptr->width() * ch_ptr->height(), cuda.size())
+						);
+					}
+					py::gil_scoped_release release;
+					ch_ptr->get_decompressed(cuda.template span<T>(), cuda.stream);
 				}, base_variant_class::m_ClassVariant);
 		}
 

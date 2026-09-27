@@ -106,22 +106,43 @@ NAMESPACE_COMPRESSED_IMAGE
                 // use a memory-pool on the gpu that we reuse between compressions, making allocations quite cheap.
                 if (std::holds_alternative<gpu_compression_context>(compression_ctx))
                 {
+                    // All chunks of the channel go through batched nvcomp calls (one scratch buffer and one sync per
+                    // batch instead of per chunk); the chunks are identical to compressing them one by one.
+                    std::vector<std::span<const T>> subspans;
+                    subspans.reserve(num_full_chunks + 1);
                     size_t data_offset = 0;
-
                     for ([[maybe_unused]] auto idx : std::views::iota(size_t{0}, num_full_chunks))
                     {
-                        auto subspan = std::span<const T>(data.data() + data_offset, this->chunk_elements());
-                        this->append_chunk(std::get<gpu_compression_context>(compression_ctx).ctx, subspan);
-
+                        subspans.emplace_back(data.data() + data_offset, this->chunk_elements());
                         data_offset += this->chunk_elements();
                     }
                     if (remainder_bytes > 0)
                     {
-                        auto subspan = std::span<const T>(data.data() + data_offset, data.size() - data_offset);
-
-                        this->append_chunk(std::get<gpu_compression_context>(compression_ctx).ctx, subspan);
-                        // no need to move over the data_offset.
+                        subspans.emplace_back(data.data() + data_offset, data.size() - data_offset);
                     }
+
+                    const auto& nvcomp_ctx = std::get<gpu_compression_context>(compression_ctx).ctx;
+                    auto compressor = cuda::make_compressor<T>(nvcomp_ctx.codec);
+                    std::visit(
+                        [&](auto& _compressor)
+                        {
+                            // A single chunk has nothing to batch; the plain call is cheaper (measured +10% otherwise).
+                            if (subspans.size() == 1)
+                            {
+                                this->m_chunks.push_back(_compressor.compress(subspans.front(), nvcomp_ctx));
+                                return;
+                            }
+                            for (auto& chunk : _compressor.compress_batch(
+                                     std::span<const std::span<const T>>(subspans),
+                                     nvcomp_ctx
+                                 ))
+                            {
+                                this->m_chunks.push_back(std::move(chunk));
+                            }
+                        },
+                        compressor
+                    );
+                    this->validate_chunk_sizes();
                 }
                 else
                 {
@@ -263,6 +284,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     this->validate_chunk_sizes();
                 }
+            }
+
+            /// Store an already compressed gpu chunk (e.g. from `compressor::compress_batch`) at `index`.
+            void set_chunk(cuda::compressed_chunk<T> chunk, size_t index)
+            {
+                this->validate_chunk_index(index);
+                this->m_chunks[index] = std::move(chunk);
             }
 
             void set_chunk(compression_context_var compression_ctx,

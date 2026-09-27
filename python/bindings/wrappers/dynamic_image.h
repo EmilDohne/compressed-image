@@ -464,6 +464,114 @@ namespace compressed_py
 			);
 		}
 
+		/// Construct an image from CUDA arrays (one 2D (height, width) array per channel, same dtype and shape).
+		static std::shared_ptr<dynamic_image> from_cuda(
+			const std::vector<py::object>& arrays,
+			std::vector<std::string> channel_names,
+			compressed::enums::codec compression_codec,
+			size_t compression_level,
+			size_t block_size,
+			size_t chunk_size
+		)
+		{
+			if (arrays.empty())
+			{
+				throw py::value_error("Image.from_cuda: expected at least one array");
+			}
+			std::vector<cuda_array> cuda;
+			for (const auto& array : arrays)
+			{
+				cuda.push_back(parse_cuda_array(array, false, "Image.from_cuda"));
+			}
+			const auto [width, height] = cuda.front().width_height("Image.from_cuda");
+			for (const auto& c : cuda)
+			{
+				if (c.typestr != cuda.front().typestr || c.shape != cuda.front().shape)
+				{
+					throw py::value_error("Image.from_cuda: all arrays must share one dtype and shape");
+				}
+			}
+			// Order after every producer stream the arrays name, then run on our own stream.
+			for (const auto& c : cuda)
+			{
+				if (c.stream)
+				{
+					compressed::cuda::cuda_api::instance().stream_wait_stream(cudaStreamPerThread, *c.stream);
+				}
+			}
+			return dispatch_by_typestr(cuda.front().typestr, [&](auto tag) -> std::shared_ptr<dynamic_image>
+				{
+					using T = decltype(tag);
+					std::vector<compressed::cuda::device_span<const T>> spans;
+					for (const auto& c : cuda)
+					{
+						spans.push_back(c.template span<const T>());
+					}
+					py::gil_scoped_release release;
+					auto image = std::make_shared<compressed::image<T>>(
+						spans, width, height, channel_names, compression_codec, compression_level, block_size, chunk_size
+					);
+					return std::make_shared<dynamic_image>(std::move(image));
+				});
+		}
+
+		/// Decompress every channel into its CUDA array (one per channel, in channel order).
+		void decompress_into(const std::vector<py::object>& outs) const
+		{
+			std::vector<cuda_array> cuda;
+			for (const auto& out : outs)
+			{
+				cuda.push_back(parse_cuda_array(out, true, "Image.decompress_into"));
+			}
+			std::visit([&](auto&& image_ptr)
+				{
+					using T = typename std::decay_t<decltype(*image_ptr)>::value_type;
+					if (cuda.size() != image_ptr->num_channels())
+					{
+						throw py::value_error(
+							std::format("Image.decompress_into: expected {} arrays (one per channel), got {}",
+								image_ptr->num_channels(), cuda.size())
+						);
+					}
+					std::vector<compressed::cuda::device_span<T>> spans;
+					std::optional<cudaStream_t> stream = cuda.front().stream;
+					for (const auto& c : cuda)
+					{
+						if (c.typestr.substr(1) != typestr_of<T>())
+						{
+							throw py::type_error(
+								std::format("Image.decompress_into: output dtype '{}' does not match the image's '{}'",
+									c.typestr, typestr_of<T>())
+							);
+						}
+						if (c.size() != image_ptr->width() * image_ptr->height())
+						{
+							throw py::value_error(
+								std::format("Image.decompress_into: expected {} elements per array, got {}",
+									image_ptr->width() * image_ptr->height(), c.size())
+							);
+						}
+						spans.push_back(c.template span<T>());
+						if (c.stream != stream)
+						{
+							stream.reset();  // several streams: order after all of them and run synchronously
+						}
+					}
+					if (!stream)
+					{
+						for (const auto& c : cuda)
+						{
+							if (c.stream)
+							{
+								compressed::cuda::cuda_api::instance().stream_wait_stream(cudaStreamPerThread, *c.stream);
+							}
+						}
+					}
+					py::gil_scoped_release release;
+					image_ptr->get_decompressed(std::span<const compressed::cuda::device_span<T>>(spans), stream);
+				}, base_variant_class::m_ClassVariant);
+		}
+
 		std::vector<py::array> get_decompressed()
 		{
 			std::vector<py::array> out;

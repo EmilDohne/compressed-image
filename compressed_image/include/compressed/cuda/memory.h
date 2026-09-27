@@ -313,6 +313,51 @@ NAMESPACE_COMPRESSED_IMAGE
         template <typename T>
         using cuda_host_ptr = std::unique_ptr<T, detail::host_deleter>;
 
+        /// \brief A non-owning view of `size()` elements of T in device (gpu) memory.
+        ///
+        /// Deliberately a different type from std::span: device memory must never be passed where host memory is
+        /// expected, so the overloads taking a device_span are the explicit way in and out of gpu memory.
+        template <typename T>
+        struct device_span
+        {
+            T* ptr = nullptr;
+            size_t count = 0;
+
+            device_span() = default;
+            device_span(T* data, size_t size) noexcept : ptr(data), count(size) {}
+
+            /// A device_span<T> converts to a device_span<const T>.
+            template <typename U> requires std::is_same_v<const U, T> && (!std::is_same_v<U, T>)
+            device_span(device_span<U> other) noexcept : ptr(other.data()), count(other.size()) {}
+
+            [[nodiscard]] T* data() const noexcept { return ptr; }
+            [[nodiscard]] size_t size() const noexcept { return count; }
+            [[nodiscard]] size_t size_bytes() const noexcept { return count * sizeof(T); }
+            [[nodiscard]] bool empty() const noexcept { return count == 0; }
+            [[nodiscard]] device_span subspan(size_t offset, size_t n) const noexcept { return {ptr + offset, n}; }
+        };
+
+        /// \brief Check a user-provided device buffer before any work touches it.
+        ///
+        /// \throws std::invalid_argument if the size is not `expected_size` or the memory is not device memory
+        ///         (a host pointer here would otherwise mean silent memory corruption).
+        template <typename T>
+        void validate_device_span(const device_span<T>& span, const size_t expected_size, std::string_view what)
+        {
+            if (span.size() != expected_size)
+            {
+                throw std::invalid_argument(
+                    std::format("{}: expected a device buffer of {} elements, got {}", what, expected_size, span.size())
+                );
+            }
+            if (expected_size > 0 && !cuda_api::instance().is_device_pointer(span.data()))
+            {
+                throw std::invalid_argument(
+                    std::format("{}: the buffer is not device (gpu) memory", what)
+                );
+            }
+        }
+
         // -------------------------------------------------------------------------
         // Factory functions, use these whenever possible!
         // -------------------------------------------------------------------------

@@ -34,6 +34,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 return nvcompZstdCompressionMaxAllowedChunkSize;
             };
 
+            /// zstd's ~420 MB scratch is fixed (it barely grows with the block count), so a large batch costs
+            /// little extra device memory and keeps the gpu busy.
+            [[nodiscard]] size_t batch_bytes() const noexcept override
+            {
+                return size_t{64} << 20;
+            }
+
         private:
             size_t get_temp_bytes(
                 size_t block_size,

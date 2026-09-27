@@ -172,6 +172,72 @@ void bench_construct_image_mem(benchmark::State& state, const std::filesystem::p
     state.counters["compressed_bytes"] = static_cast<double>(compressed_size);
 }
 
+/// Decompress a compressed image straight into device buffers (one per channel). Device buffers are allocated
+/// outside the timed region; compare against iter_get_decompressed (into host vectors).
+template <typename T, compressed::enums::codec Codec>
+void bench_decompress_device(benchmark::State& state, const std::filesystem::path& image_path)
+{
+    if (!compressed::enums::is_gpu_codec(Codec) || !compressed::cuda::is_available()) return;
+    auto image = compressed::image<T>::read(image_path, 0, Codec, 9, s_block_size, s_chunk_size);
+    const size_t count = image.width() * image.height();
+    std::vector<compressed::cuda::cuda_device_buffer<T>> buffers;
+    std::vector<compressed::cuda::device_span<T>> outputs;
+    for (size_t i = 0; i < image.num_channels(); ++i)
+    {
+        buffers.push_back(compressed::cuda::make_device_buffer<T>(count));
+        outputs.emplace_back(buffers.back().get(), count);
+    }
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            image.get_decompressed(std::span<const compressed::cuda::device_span<T>>(outputs));
+        }
+    );
+}
+
+/// Compress planar channels that already live in device memory (uploaded outside the timed region); compare
+/// against construct_image_mem (host memory).
+template <typename T, compressed::enums::codec Codec>
+void bench_construct_device(benchmark::State& state, const std::filesystem::path& image_path)
+{
+    if (!compressed::enums::is_gpu_codec(Codec) || !compressed::cuda::is_available()) return;
+    auto input_ptr = OIIO::ImageInput::open(image_path);
+    if (!input_ptr) return;
+    const OIIO::ImageSpec& spec = input_ptr->spec();
+    const auto width = static_cast<size_t>(spec.width);
+    const auto height = static_cast<size_t>(spec.height);
+    std::vector<T> pixels(width * height * spec.nchannels);
+    std::vector<std::vector<T>> channels(spec.nchannels, std::vector<T>(width * height));
+    input_ptr->read_image(0, 0, 0, spec.nchannels, compressed::enums::get_type_desc<T>(), pixels.data());
+    compressed::image_algo::deinterleave(std::span<const T>(pixels), channels);
+    pixels = {};
+
+    std::vector<compressed::cuda::cuda_device_buffer<T>> buffers;
+    std::vector<compressed::cuda::device_span<const T>> inputs;
+    for (const auto& channel : channels)
+    {
+        buffers.push_back(compressed::cuda::make_device_buffer<T>(channel.size()));
+        compressed::cuda::cuda_api::instance().memcpy(
+            buffers.back().get(), channel.data(), channel.size() * sizeof(T), cudaMemcpyHostToDevice
+        );
+        inputs.emplace_back(buffers.back().get(), channel.size());
+    }
+    channels = {};
+
+    size_t compressed_size = 0;
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            compressed::image<T> image(inputs, width, height, {}, Codec, 9, s_block_size, s_chunk_size);
+            compressed_size = image.compressed_bytes();
+            benchmark::DoNotOptimize(image);
+        }
+    );
+    state.counters["compressed_bytes"] = static_cast<double>(compressed_size);
+}
+
 template <typename T>
 void bench_image_iteration_normal(benchmark::State& state, const std::filesystem::path& image_path)
 {
@@ -351,6 +417,22 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
             image
         )
         ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+
+    if (compressed::enums::is_gpu_codec(codec))
+    {
+        benchmark::RegisterBenchmark(
+                std::format("decompress_device<{}_{}>/{}", tname, cname, filename),
+                &bench_decompress_device<T, codec>,
+                image
+            )
+            ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+        benchmark::RegisterBenchmark(
+                std::format("construct_device<{}_{}>/{}", tname, cname, filename),
+                &bench_construct_device<T, codec>,
+                image
+            )
+            ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+    }
 
     benchmark::RegisterBenchmark(
             std::format("iter_chunked<{}_{}>/{}", tname, cname, filename),

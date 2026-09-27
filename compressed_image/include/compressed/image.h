@@ -90,6 +90,92 @@ NAMESPACE_COMPRESSED_IMAGE
         ///					  to compress for optimal performance but this could be upped which might give better compression
         ///					  ratios. Must be a multiple of sizeof(T).
         /// \throws std::runtime_error if a channel fails to be inserted.
+        /// \brief Construct an image by compressing planar channels straight from device (gpu) memory.
+        ///
+        /// With a gpu codec every chunk of every channel goes through batched nvcomp calls and the data never leaves
+        /// the device; with a cpu codec each channel is downloaded and compressed on the host.
+        ///
+        /// \param channels          One device buffer of width * height elements per channel; only read.
+        /// \param width             The width of the image in pixels.
+        /// \param height            The height of the image in pixels.
+        /// \param channel_names     Optional channel names, one per channel.
+        /// \param compression_codec The compression codec, defaults to the gpu lz4 codec.
+        /// \param compression_level The compression level, only used by cpu codecs.
+        /// \param block_size        The block size of the compressed chunks.
+        /// \param chunk_size        The chunk size, aligned down to whole scanlines.
+        /// \param stream            If given, the channels are read only after the work already enqueued on it.
+        ///
+        /// \throws std::invalid_argument if a buffer has the wrong size or is not device memory.
+        image(
+            std::vector<cuda::device_span<const T>> channels,
+            size_t width,
+            size_t height,
+            const std::vector<std::string>& channel_names = {},
+            enums::codec compression_codec = enums::codec::lz4_gpu,
+            size_t compression_level = 9,
+            size_t block_size = s_default_blocksize,
+            size_t chunk_size = s_default_chunksize,
+            std::optional<cudaStream_t> stream = std::nullopt
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            m_width = width;
+            m_height = height;
+            m_channel_names = channel_names.size() == channels.size() ? channel_names : std::vector<std::string>{};
+            const auto level = static_cast<uint8_t>(util::ensure_compression_level(compression_level));
+            for (const auto& channel : channels)
+            {
+                cuda::validate_device_span(channel, width * height, "compressed::image");
+            }
+
+            if (!enums::is_gpu_codec(compression_codec) || channels.size() < 2)
+            {
+                for (const auto& channel : channels)
+                {
+                    m_channels.emplace_back(channel, width, height, compression_codec, level, block_size, chunk_size, stream);
+                }
+                return;
+            }
+
+            const size_t chunk_bytes = util::align_chunk_to_scanlines_bytes<T>(width, chunk_size);
+            const size_t chunk_elems = chunk_bytes / sizeof(T);
+            std::vector<cuda::device_span<const T>> pieces;
+            std::vector<size_t> first_piece;
+            for (const auto& channel : channels)
+            {
+                first_piece.push_back(pieces.size());
+                for (size_t offset = 0; offset < channel.size(); offset += chunk_elems)
+                {
+                    pieces.push_back(channel.subspan(offset, std::min(chunk_elems, channel.size() - offset)));
+                }
+            }
+            first_piece.push_back(pieces.size());
+
+            const auto context = cuda::make_compression_context<T>(compression_codec, cuda::current_device(), block_size, width);
+            std::vector<cuda::compressed_chunk<T>> chunks;
+            auto compressor = cuda::make_compressor<T>(compression_codec);
+            std::visit(
+                [&](auto& _compressor)
+                {
+                    chunks = _compressor.compress_batch(std::span<const cuda::device_span<const T>>(pieces), context, stream);
+                },
+                compressor
+            );
+            for (size_t idx = 0; idx < channels.size(); ++idx)
+            {
+                detail::schunk<T> schunk(block_size, chunk_bytes);
+                schunk.resize(first_piece[idx + 1] - first_piece[idx]);
+                for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
+                {
+                    schunk.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
+                }
+                schunk.validate_chunk_sizes();
+                m_channels.push_back(
+                    NAMESPACE_COMPRESSED_IMAGE::channel<T>(schunk_var<T>(std::move(schunk)), width, height, compression_codec, level)
+                );
+            }
+        }
+
         image(
             std::vector<std::span<const T>> channels,
             size_t width,
@@ -120,6 +206,77 @@ NAMESPACE_COMPRESSED_IMAGE
                 ) << std::endl;
 
                 m_channel_names = {};
+            }
+
+            // On the gpu, compress every chunk of every channel through batched nvcomp calls instead of one call per
+            // channel chunk: small images have a single chunk per channel, so only batching across channels gives
+            // the gpu enough blocks. The chunks are identical to the per-channel path.
+            if (enums::is_gpu_codec(compression_codec) && cuda::is_available() && channels.size() > 1)
+            {
+                const size_t chunk_bytes = util::align_chunk_to_scanlines_bytes<T>(width, chunk_size);
+                const size_t chunk_elems = chunk_bytes / sizeof(T);
+                std::vector<std::span<const T>> pieces;
+                std::vector<size_t> first_piece;
+                for (size_t idx = 0; idx < channels.size(); ++idx)
+                {
+                    if (channels[idx].size() != width * height)
+                    {
+                        throw std::runtime_error(
+                            std::format(
+                                "Invalid channel data passed for channel {}. Expected its size to match up to width *"
+                                " height ({} * {}) which would be {:L}. Instead received {:L}",
+                                idx,
+                                width,
+                                height,
+                                width * height,
+                                channels[idx].size()
+                            )
+                        );
+                    }
+                    first_piece.push_back(pieces.size());
+                    for (size_t offset = 0; offset < channels[idx].size(); offset += chunk_elems)
+                    {
+                        pieces.push_back(channels[idx].subspan(offset, std::min(chunk_elems, channels[idx].size() - offset)));
+                    }
+                }
+                first_piece.push_back(pieces.size());
+
+                const auto context = cuda::make_compression_context<T>(
+                    compression_codec,
+                    cuda::current_device(),
+                    block_size,
+                    width
+                );
+                std::vector<cuda::compressed_chunk<T>> chunks;
+                auto compressor = cuda::make_compressor<T>(compression_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        chunks = _compressor.compress_batch(std::span<const std::span<const T>>(pieces), context);
+                    },
+                    compressor
+                );
+
+                for (size_t idx = 0; idx < channels.size(); ++idx)
+                {
+                    detail::schunk<T> schunk(block_size, chunk_bytes);
+                    schunk.resize(first_piece[idx + 1] - first_piece[idx]);
+                    for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
+                    {
+                        schunk.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
+                    }
+                    schunk.validate_chunk_sizes();
+                    m_channels.push_back(
+                        NAMESPACE_COMPRESSED_IMAGE::channel<T>(
+                            schunk_var<T>(std::move(schunk)),
+                            width,
+                            height,
+                            compression_codec,
+                            static_cast<uint8_t>(comp_level_adjusted)
+                        )
+                    );
+                }
+                return;
             }
 
             // Iterate all channels and start creating channels for it.
@@ -1559,8 +1716,82 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Each channel's decompressed data is stored as a separate vector.
         ///
         /// \return A vector of decompressed channel data, where each inner vector corresponds to a channel.
+        /// \brief Decompress every channel straight into device (gpu) memory, one planar buffer per channel.
+        ///
+        /// Gpu-compressed channels are decompressed on the device in batched calls across all channels and never
+        /// touch the host; cpu-compressed or lazy channels are decompressed on the host and uploaded.
+        ///
+        /// \param outputs One device buffer of width * height elements per channel, in channel order.
+        /// \param stream  If given, the call is asynchronous: ordered after the work already enqueued on this
+        ///                stream, and work enqueued on it afterwards sees the results. Without it the call returns
+        ///                once every buffer is ready. Per-block status checks only happen in the synchronous form.
+        ///
+        /// \throws std::invalid_argument on a buffer count or size mismatch, or a buffer that is not device memory.
+        void get_decompressed(
+            std::span<const cuda::device_span<T>> outputs,
+            std::optional<cudaStream_t> stream = std::nullopt) const
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            if (outputs.size() != m_channels.size())
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "compressed::image::get_decompressed: expected {} device buffers (one per channel), got {}",
+                        m_channels.size(),
+                        outputs.size()
+                    )
+                );
+            }
+            for (const auto& output : outputs)
+            {
+                cuda::validate_device_span(output, m_width * m_height, "compressed::image::get_decompressed");
+            }
+
+            // All gpu channels of one codec: a single batched decompression across every channel.
+            std::vector<const cuda::compressed_chunk<T>*> chunks;
+            std::vector<cuda::device_span<T>> chunk_outputs;
+            bool batched = !m_channels.empty() && enums::is_gpu_codec(m_channels.front().m_codec);
+            for (size_t idx = 0; batched && idx < m_channels.size(); ++idx)
+            {
+                std::vector<const cuda::compressed_chunk<T>*> channel_chunks;
+                batched = m_channels[idx].m_codec == m_channels.front().m_codec &&
+                    m_channels[idx].gpu_chunks(channel_chunks);
+                size_t offset = 0;
+                for (const auto* chunk : channel_chunks)
+                {
+                    chunks.push_back(chunk);
+                    chunk_outputs.push_back(outputs[idx].subspan(offset, chunk->size()));
+                    offset += chunk->size();
+                }
+            }
+            if (batched)
+            {
+                auto compressor = cuda::make_compressor<T>(m_channels.front().m_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        _compressor.decompress_batch(
+                            std::span<const cuda::compressed_chunk<T>* const>(chunks),
+                            std::span<const cuda::device_span<T>>(chunk_outputs),
+                            stream
+                        );
+                    },
+                    compressor
+                );
+                return;
+            }
+            for (size_t idx = 0; idx < m_channels.size(); ++idx)
+            {
+                m_channels[idx].get_decompressed(outputs[idx], stream);
+            }
+        }
+
         std::vector<std::vector<T>> get_decompressed() const
         {
+            if (auto batched = this->get_decompressed_gpu_batched())
+            {
+                return std::move(*batched);
+            }
             std::vector<std::vector<T>> result{};
             for (const auto& channel : m_channels)
             {
@@ -1718,40 +1949,84 @@ NAMESPACE_COMPRESSED_IMAGE
         ///@}
 
     private:
+        /// \brief Decompress every channel's gpu chunks in batched nvcomp calls.
+        ///
+        /// Small images have one chunk per channel, so per-channel decompression pays the call overhead (and a
+        /// synchronization) once per channel; batching across channels pays it once per batch.
+        ///
+        /// \return nullopt when the channels do not qualify (a cpu or lazy channel, mixed codecs, no gpu), in which
+        ///         case the per-channel path is used.
+        std::optional<std::vector<std::vector<T>>> get_decompressed_gpu_batched() const
+        {
+            if (m_channels.empty() || !cuda::is_available())
+            {
+                return std::nullopt;
+            }
+            const auto codec = m_channels.front().m_codec;
+            if (!enums::is_gpu_codec(codec))
+            {
+                return std::nullopt;
+            }
+
+            std::vector<std::vector<T>> result(m_channels.size());
+            std::vector<const cuda::compressed_chunk<T>*> chunks;
+            std::vector<std::span<T>> outputs;
+            for (size_t idx = 0; idx < m_channels.size(); ++idx)
+            {
+                std::vector<const cuda::compressed_chunk<T>*> channel_chunks;
+                if (m_channels[idx].m_codec != codec || !m_channels[idx].gpu_chunks(channel_chunks))
+                {
+                    return std::nullopt;
+                }
+                size_t elements = 0;
+                for (const auto* chunk : channel_chunks)
+                {
+                    elements += chunk->size();
+                }
+                result[idx].resize(elements);
+                size_t offset = 0;
+                for (const auto* chunk : channel_chunks)
+                {
+                    chunks.push_back(chunk);
+                    outputs.emplace_back(result[idx].data() + offset, chunk->size());
+                    offset += chunk->size();
+                }
+            }
+
+            auto compressor = cuda::make_compressor<T>(codec);
+            std::visit(
+                [&](auto& _compressor)
+                {
+                    _compressor.decompress_batch(
+                        std::span<const cuda::compressed_chunk<T>* const>(chunks),
+                        std::span<const std::span<T>>(outputs)
+                    );
+                },
+                compressor
+            );
+            return result;
+        }
+
         struct ring_buffer_slot
         {
-            util::default_init_vector<T> interleaved_buffer;
             std::vector<util::default_init_vector<T>> deinterleaved_buffer;
-            std::vector<cuda::scoped_host_pinner> memory_pinners;
             std::future<void> processing_future;
 
-            /// Resize the ring buffer slot to
+            /// Resize the ring buffer slots.
+            ///
+            /// The buffers are deliberately not page-locked: registering them costs more per read (50-130 ms for
+            /// 64 MB) than the pageable host-to-device copies it would speed up.
             static void resize(std::vector<ring_buffer_slot>& buffers,
                                size_t num_channels,
-                               enums::codec codec,
-                               size_t max_chunk_size,
+                               [[maybe_unused]] size_t max_chunk_size,
                                size_t chunk_size_aligned)
             {
                 for (auto& slot : buffers)
                 {
-                    slot.interleaved_buffer.resize(max_chunk_size / sizeof(T));
                     slot.deinterleaved_buffer.resize(num_channels);
                     for (auto& buffer : slot.deinterleaved_buffer)
                     {
                         buffer.resize(chunk_size_aligned / sizeof(T));
-                    }
-
-                    if (enums::is_gpu_codec(codec))
-                    {
-                        slot.memory_pinners.reserve(1 + slot.deinterleaved_buffer.size());
-                        slot.memory_pinners.emplace_back(
-                            slot.interleaved_buffer.data(),
-                            slot.interleaved_buffer.size() * sizeof(T)
-                        );
-                        for (auto& buffer : slot.deinterleaved_buffer)
-                        {
-                            slot.memory_pinners.emplace_back(buffer.data(), buffer.size() * sizeof(T));
-                        }
                     }
                 }
             }
@@ -1769,9 +2044,9 @@ NAMESPACE_COMPRESSED_IMAGE
         /// read_contiguous_channels_impl). We start small to keep the memory/pinning footprint low
         /// and only grow when the producer (file I/O) is observed to stall on the compressors.
         static constexpr size_t s_ring_min_slots = 2;
-        /// GPU growth cap: extra in-flight chunks help keep the device fed across the H2D copy /
-        /// kernel / D2H pipeline.
-        static constexpr size_t s_ring_max_slots_gpu = 6;
+        /// GPU growth cap. Kept at the minimum: every in-flight zstd compress holds ~420 MB of nvcomp scratch
+        /// and every slot a full band of host buffers, so more slots multiply both RAM and VRAM.
+        static constexpr size_t s_ring_max_slots_gpu = 2;
 
         /// Maximum ring slots for a codec. CPU (blosc2) compression is already heavily
         /// multithreaded internally, so a single extra slot is enough to overlap I/O with compute --
@@ -1862,6 +2137,12 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(spec.width, chunk_size);
             }
+            // A chunk never needs to be larger than the (tile-row padded) image itself; without this clamp small images
+            // still allocate (and on gpu, pin) full-size ring buffers for every channel and slot.
+            const size_t image_rows = spec.tile_height != 0
+                ? (static_cast<size_t>(spec.height) + spec.tile_height - 1) / spec.tile_height * spec.tile_height
+                : static_cast<size_t>(spec.height);
+            chunk_size_aligned = std::min(chunk_size_aligned, image_rows * spec.width * sizeof(T));
 
             // Get a std::vector containing a begin-end pair for all contiguous channels in our channelnames.
             // So if we pass 'R', 'B' and 'A' in a rgba image we would get the following
@@ -1893,7 +2174,6 @@ NAMESPACE_COMPRESSED_IMAGE
             ring_buffer_slot::resize(
                 ring_buffer,
                 max_num_channels,
-                compression_codec,
                 max_chunk_size,
                 chunk_size_aligned
             );
@@ -2122,6 +2402,21 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
 
+            // Each band is read in sub-bands of about 8 MB that are deinterleaved straight into the slot's planar
+            // channel buffers, so the only interleaved copy is this one small buffer instead of a band-sized one per
+            // ring slot. All channels are still read in one call, so compressed files are decoded once.
+            const size_t row_elems = static_cast<size_t>(spec.width) * static_cast<size_t>(nchannels);
+            const size_t row_step = read_tiles ? static_cast<size_t>(std::max(1, spec.tile_height)) : size_t{1};
+            size_t rows_per_read = std::max<size_t>(1, (size_t{8} << 20) / (row_elems * sizeof(T)));
+            rows_per_read = std::max(row_step, rows_per_read / row_step * row_step);
+            rows_per_read = std::min(rows_per_read, std::max(row_step, scanlines_per_chunk));
+            // Two sub-band buffers: while one is deinterleaved on another thread, OIIO decodes into the other.
+            std::array<util::default_init_vector<T>, 2> sub_bands{
+                util::default_init_vector<T>(rows_per_read * row_elems),
+                util::default_init_vector<T>(rows_per_read * row_elems)
+            };
+            std::future<void> pending_deinterleave;
+
             size_t ring_index = 0;
             size_t current_chunk_id = 0;
             int y = spec.y;
@@ -2147,59 +2442,93 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 const auto read_gap = std::chrono::steady_clock::now() - wait_start;
 
-                // Slice out exact span dimensions required for the OIIO validation checks and bounds
-                const size_t chunk_size_all = scanlines_per_chunk * spec.width * nchannels;
-                auto interleaved_fitted = std::span<T>(slot.interleaved_buffer.data(), chunk_size_all);
-
-                // 2. STAGE 1 (I/O): Synchronously read next file chunk on main thread
+                // 2. STAGE 1 (I/O): read the band sub-band by sub-band on this thread, deinterleaving each into the
+                //    slot's planar buffers.
                 const auto read_start = std::chrono::steady_clock::now();
-                bool read_successful = false;
-                if constexpr (read_tiles)
+                size_t sub_index = 0;
+                for (size_t row = 0; row < static_cast<size_t>(scanlines_to_read); row += rows_per_read, ++sub_index)
                 {
-                    _COMPRESSED_PROFILE_SCOPE("read tiles");
-                    read_successful = input_ptr->read_tiles(
-                        subimage,
-                        0,
-                        spec.x,
-                        spec.width,
-                        y,
-                        y + scanlines_to_read,
-                        0,
-                        1,
-                        chbegin,
-                        chend,
-                        typedesc,
-                        static_cast<void*>(interleaved_fitted.data())
-                    );
-                }
-                else
-                {
-                    _COMPRESSED_PROFILE_SCOPE("read scanlines");
-                    read_successful = input_ptr->read_scanlines(
-                        subimage,
-                        0,
-                        y,
-                        y + scanlines_to_read,
-                        0,
-                        chbegin,
-                        chend,
-                        typedesc,
-                        static_cast<void*>(interleaved_fitted.data())
-                    );
-                }
+                    const size_t rows = std::min(rows_per_read, static_cast<size_t>(scanlines_to_read) - row);
+                    const int y0 = y + static_cast<int>(row);
+                    const int y1 = y0 + static_cast<int>(rows);
+                    auto sub = std::span<T>(sub_bands[sub_index % 2].data(), rows * row_elems);
 
-                if (!read_successful)
-                {
-                    throw std::runtime_error(
-                        std::format(
-                            "OIIO read failure when reading scanlines {}-{} for channels {}-{}: '{}'",
-                            y,
-                            y + scanlines_to_read,
+                    bool read_successful = false;
+                    if constexpr (read_tiles)
+                    {
+                        _COMPRESSED_PROFILE_SCOPE("read tiles");
+                        read_successful = input_ptr->read_tiles(
+                            subimage,
+                            0,
+                            spec.x,
+                            spec.width,
+                            y0,
+                            y1,
+                            0,
+                            1,
                             chbegin,
                             chend,
-                            input_ptr->geterror()
-                        )
+                            typedesc,
+                            static_cast<void*>(sub.data())
+                        );
+                    }
+                    else
+                    {
+                        _COMPRESSED_PROFILE_SCOPE("read scanlines");
+                        read_successful = input_ptr->read_scanlines(
+                            subimage,
+                            0,
+                            y0,
+                            y1,
+                            0,
+                            chbegin,
+                            chend,
+                            typedesc,
+                            static_cast<void*>(sub.data())
+                        );
+                    }
+
+                    if (!read_successful)
+                    {
+                        throw std::runtime_error(
+                            std::format(
+                                "OIIO read failure when reading scanlines {}-{} for channels {}-{}: '{}'",
+                                y0,
+                                y1,
+                                chbegin,
+                                chend,
+                                input_ptr->geterror()
+                            )
+                        );
+                    }
+
+                    std::vector<std::span<T>> planar_views;
+                    planar_views.reserve(nchannels);
+                    for (int idx = 0; idx < nchannels; ++idx)
+                    {
+                        planar_views.emplace_back(
+                            slot.deinterleaved_buffer[idx].data() + row * static_cast<size_t>(spec.width),
+                            rows * static_cast<size_t>(spec.width)
+                        );
+                    }
+                    // The previous deinterleave must finish before its buffer is read into again (two iterations
+                    // later); waiting here also keeps at most one deinterleave in flight.
+                    if (pending_deinterleave.valid())
+                    {
+                        pending_deinterleave.get();
+                    }
+                    pending_deinterleave = std::async(
+                        std::launch::async,
+                        [sub, views = std::move(planar_views)]() mutable
+                        {
+                            image_algo::deinterleave(std::span<const T>(sub), views);
+                        }
                     );
+                }
+                // The band is complete only once its last sub-band is deinterleaved.
+                if (pending_deinterleave.valid())
+                {
+                    pending_deinterleave.get();
                 }
                 const auto read_duration = std::chrono::steady_clock::now() - read_start;
 
@@ -2213,7 +2542,6 @@ NAMESPACE_COMPRESSED_IMAGE
                     ring_buffer_slot::resize(
                         grown,
                         max_num_channels,
-                        compression_codec,
                         max_chunk_size,
                         chunk_size_aligned
                     );
@@ -2228,55 +2556,81 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 size_t read_elements = static_cast<size_t>(scanlines_to_read) * spec.width;
                 const size_t channel_width = static_cast<size_t>(spec.width);
+                // The caller's device; worker threads start on device 0, so it must be captured here.
+                const int gpu_device = enums::is_gpu_codec(compression_codec) ? cuda::current_device() : 0;
 
                 // 4. STAGE 2 (COMPUTE): Delegate processing & compression of the freshly read chunk to a background task.
                 // Main thread loops back immediately to read chunk k+1 into the alternate buffer slot.
                 slot.processing_future = thread_pool.submit_task(
                     [
-                        &slot, interleaved_fitted, nchannels, read_elements, compression_codec, compression_level,
-                        block_size, chbegin, channel_width,
+                        &slot, nchannels, read_elements, compression_codec, compression_level,
+                        block_size, chbegin, channel_width, gpu_device,
                         &schunks, &postprocess, current_chunk_id
                     ]()
                     {
-                        // Slice deinterleaved spans for this active task
-                        std::vector<std::span<T>> deinterleaved_fitted_views;
-                        deinterleaved_fitted_views.reserve(nchannels);
-                        for (int idx = 0; idx < nchannels; ++idx)
-                        {
-                            deinterleaved_fitted_views.emplace_back(
-                                slot.deinterleaved_buffer[idx].data(),
-                                slot.deinterleaved_buffer[idx].size()
-                            );
-                        }
-
-                        // Compute steps
-                        image_algo::deinterleave(std::span<const T>(interleaved_fitted), deinterleaved_fitted_views);
-
+                        std::vector<std::span<T>> channel_spans;
+                        channel_spans.reserve(nchannels);
                         for (auto channel_idx : std::views::iota(0, nchannels))
                         {
-                            auto context = NAMESPACE_COMPRESSED_IMAGE::channel<T>::create_compression_context(
-                                compression_codec,
-                                std::thread::hardware_concurrency(),
-                                compression_level,
-                                block_size,
-                                0,
-                                channel_width
-                            );
-
                             auto channel_span = std::span<T>(
                                 slot.deinterleaved_buffer[channel_idx].data(),
                                 read_elements
                             );
-
                             if constexpr (std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>)
                             {
-                                auto absolute_channel_idx = chbegin + channel_idx;
-                                postprocess(absolute_channel_idx, channel_span);
+                                postprocess(chbegin + channel_idx, channel_span);
                             }
+                            channel_spans.push_back(channel_span);
+                        }
 
+                        if (enums::is_gpu_codec(compression_codec))
+                        {
+                            // All channels of the band in batched nvcomp calls: one scratch buffer and one sync per
+                            // call instead of per channel, and enough blocks to actually fill the gpu.
+                            const auto context = cuda::make_compression_context<T>(
+                                compression_codec,
+                                gpu_device,
+                                block_size,
+                                channel_width
+                            );
+                            const std::vector<std::span<const T>> inputs(channel_spans.begin(), channel_spans.end());
+                            std::vector<cuda::compressed_chunk<T>> chunks;
+                            auto compressor = cuda::make_compressor<T>(compression_codec);
+                            std::visit(
+                                [&](auto& _compressor)
+                                {
+                                    chunks = _compressor.compress_batch(
+                                        std::span<const std::span<const T>>(inputs),
+                                        context
+                                    );
+                                },
+                                compressor
+                            );
+                            for (auto channel_idx : std::views::iota(0, nchannels))
+                            {
+                                schunks[channel_idx].set_chunk(std::move(chunks[channel_idx]), current_chunk_id);
+                            }
+                            return;
+                        }
+
+                        // One context per task, reused for every channel: a blosc2 context with nthreads > 1 starts
+                        // (and on free joins) its own thread pool, so one context per channel per chunk paid that
+                        // every time. The threads are split across the ring slots that compress concurrently
+                        // instead of every slot claiming the whole machine.
+                        auto context = NAMESPACE_COMPRESSED_IMAGE::channel<T>::create_compression_context(
+                            compression_codec,
+                            std::max<size_t>(1, std::thread::hardware_concurrency() / max_ring_slots(compression_codec)),
+                            compression_level,
+                            block_size,
+                            0,
+                            channel_width
+                        );
+                        auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
+                        for (auto channel_idx : std::views::iota(0, nchannels))
+                        {
                             schunks[channel_idx].set_chunk(
-                                std::move(context),
-                                channel_span,
+                                cpu_context,
+                                channel_spans[channel_idx],
                                 current_chunk_id,
                                 false /* validate_chunk_sizes */
                             );

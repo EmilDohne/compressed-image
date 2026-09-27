@@ -68,6 +68,15 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
 
+            /// The gpu chunk at `index`, or nullptr if it is a cpu chunk.
+            ///
+            /// \throws std::out_of_range if the chunk index is not valid
+            const _gpu_container_type* gpu_chunk_at(size_t index) const
+            {
+                this->validate_chunk_index(index);
+                return std::get_if<_gpu_container_type>(&m_chunks.at(index));
+            }
+
             /// Resize the schunk to a given number of chunks. Default initializes these.
             void resize(size_t num_chunks)
             {
@@ -102,12 +111,12 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                     else
                     {
-                        if (!cpu_ctx.decompression_ctx || !cpu_ctx.compression_ctx)
+                        // Only the decompression context is used here.
+                        if (!cpu_ctx.decompression_ctx)
                         {
                             throw std::invalid_argument(
                                 std::format(
-                                    "Chunk {}: valid cpu decompression and compression contexts must be provided"
-                                    " for cpu chunks",
+                                    "Chunk {}: a valid cpu decompression context must be provided for cpu chunks",
                                     idx
                                 )
                             );
@@ -196,10 +205,11 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param index the index of the chunk within the schunk.
             ///
             /// \throws std::out_of_range if the index is not valid
-            virtual std::vector<T> chunk(const cuda::nvcomp_context context, const size_t index) const
+            virtual std::vector<T> chunk([[maybe_unused]] const cuda::nvcomp_context context, const size_t index) const
             {
-                std::vector<T> buffer(this->size());
-                this->chunk(context, index);
+                // gpu chunks carry their own nvcomp context, so the span overload needs none.
+                std::vector<T> buffer(this->chunk_elements(index));
+                this->chunk(std::span<T>(buffer), index);
                 return buffer;
             };
 

@@ -474,6 +474,36 @@ Retrieve all the channels as a list of numpy.ndarrays. These are guaranteed to b
 underlying channels so it is safe to access these by their logical index.
             )doc")
 
+            .def_static("from_cuda", &compressed_py::dynamic_image::from_cuda,
+                py::arg("arrays"),
+                py::arg("channel_names") = std::vector<std::string>{},
+                py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
+                py::arg("compression_level") = 9,
+                py::arg("block_size") = compressed::s_default_blocksize,
+                py::arg("chunk_size") = compressed::s_default_chunksize,
+                R"doc(
+Construct an image by compressing channels straight from GPU memory: one 2D ``(height, width)`` CuPy array,
+PyTorch cuda tensor or other ``__cuda_array_interface__`` object per channel, all with the same dtype and shape.
+With a gpu codec every channel is compressed on the device in batched calls and never leaves it.
+
+:param arrays: The CUDA arrays, one per channel.
+:param channel_names: Optional names, one per channel.
+:param compression_codec: The codec, a gpu codec by default.
+:return: The compressed image.
+            )doc")
+
+            .def("decompress_into", &compressed_py::dynamic_image::decompress_into,
+                py::arg("outs"),
+                R"doc(
+Decompress every channel straight into GPU memory: one preallocated CuPy array, PyTorch cuda tensor or other
+``__cuda_array_interface__`` object per channel (channel order), each with the image's dtype and
+``width * height`` elements. Gpu-compressed channels are decompressed on the device in batched calls.
+
+If all arrays name the same stream the call is asynchronous on it; otherwise it returns once every array is ready.
+
+:param outs: The CUDA arrays to write into, one per channel.
+            )doc")
+
             .def("get_channel_index", &compressed_py::dynamic_image::get_channel_index,
                 py::arg("channelname"),
                 R"doc(

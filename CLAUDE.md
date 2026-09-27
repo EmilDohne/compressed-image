@@ -128,6 +128,30 @@ denormals).
     cooperative-groups single-launch wavefront backward before the decode cost
     is acceptable.
 
+## Perf / memory findings (A/B campaign, Sept 2026; do not re-litigate without new data)
+
+Measured with paired A/B runs against a frozen baseline binary (`tools/ab_bench.py`, 5-minute budget per
+comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); full log in `benchmark/ab/REPORT.md`
+(gitignored). Tuned on RTX 5080 / 32 threads / Windows 11: structural fixes hold anywhere, the constants may shift.
+
+- **nvcomp scratch is codec- and architecture-specific.** zstd compress: ~420 MB *fixed* (barely grows with block
+  count; 588 MB at 64 KB blocks). deflate/gdeflate: ~0.19 MB per 32 KB block; lz4: 32 KB per block; snappy/cascaded
+  ~0. So: batch a whole band into one call (`compress_batch`) but size batches per codec (`batch_bytes()`: zstd 64 MB,
+  others 16 MB), and allow **one batched call per device at a time** (the gate) - parallel per-channel calls or extra
+  ring slots multiply scratch (X2 doubled VRAM; 6 ring slots reached ~2.5 GB). Decompression batches: 16 MB.
+- **Don't pin per read.** `cudaHostRegister` of the ring buffers cost 50-130 ms per read (more than the zstd kernels);
+  pageable copies are faster overall. **Ring slots > 2 bought no speed** and cost >1 GB RAM/VRAM on large images.
+- **blosc2 threading goes through `blosc2_set_threads_callback`** onto one process-wide, intentionally leaked pool.
+  A context with its own threads (nthreads > 1) spawns/joins them per context (per-call contexts were up to 7x slower)
+  and - if destroyed at DLL unload, e.g. a `thread_local` one in the Python extension - **hangs the process at exit**.
+- **Reads are now OpenEXR-decode bound**: a compressed read costs about the same as a plain OIIO read + deinterleave
+  (the library adds ~0-20 ms); the GPU is idle >80% of a read. Next lever: parallel `ImageInput` readers.
+- **Device I/O** (`device_span`, `from_cuda` / `decompress_into` in Python): decompressing into device memory is ~40%
+  faster than into host vectors; compressing from device memory only ~9% faster (the upload was never the cost).
+- **google-benchmark `real_time` is already per iteration** - never divide by `Iterations(3)` again.
+- Tests: the corpus round-trip gate (`COMPRESSED_BENCH_IMAGES`) must stay bit-exact; always also run the Python
+  suite - it is the only place the library loads as a DLL (the exit hang only showed there).
+
 ## Deployment / build variants
 
 - **Three PyPI projects from one tree**: `compressed-image` (cpu-only, all OSes),

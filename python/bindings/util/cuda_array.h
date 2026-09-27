@@ -1,0 +1,161 @@
+#pragma once
+
+#include <cstdint>
+#include <format>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <Imath/half.h>
+#include <pybind11/pybind11.h>
+
+#include <compressed/cuda/memory.h>
+
+namespace py = pybind11;
+
+namespace compressed_py
+{
+    /// \brief A parsed `__cuda_array_interface__` (CuPy, PyTorch, Numba, ...): device memory handed in from Python.
+    ///
+    /// See https://numba.readthedocs.io/en/stable/cuda/cuda_array_interface.html
+    struct cuda_array
+    {
+        std::uintptr_t ptr = 0;
+        bool readonly = false;
+        std::vector<size_t> shape;
+        std::string typestr;
+        /// The stream the producer uses; work must be ordered after it. nullopt: no synchronization required.
+        std::optional<cudaStream_t> stream;
+
+        [[nodiscard]] size_t size() const
+        {
+            size_t count = 1;
+            for (const auto extent : shape)
+            {
+                count *= extent;
+            }
+            return count;
+        }
+
+        /// (width, height) of a 2D (height, width) array.
+        [[nodiscard]] std::pair<size_t, size_t> width_height(std::string_view what) const
+        {
+            if (shape.size() != 2)
+            {
+                throw py::value_error(std::format("{}: expected a 2D (height, width) array, got {} dimensions", what, shape.size()));
+            }
+            return {shape[1], shape[0]};
+        }
+
+        template <typename T>
+        [[nodiscard]] compressed::cuda::device_span<T> span() const
+        {
+            return compressed::cuda::device_span<T>(reinterpret_cast<T*>(ptr), size());
+        }
+    };
+
+    /// \brief Read and validate the `__cuda_array_interface__` of `obj`.
+    ///
+    /// \param writable Require a writable array (outputs).
+    ///
+    /// \throws TypeError if `obj` does not implement the interface, ValueError for non-contiguous or read-only
+    ///         (when `writable`) arrays.
+    inline cuda_array parse_cuda_array(const py::handle& obj, bool writable, std::string_view what)
+    {
+        if (!py::hasattr(obj, "__cuda_array_interface__"))
+        {
+            throw py::type_error(
+                std::format(
+                    "{}: expected a CUDA array (an object implementing __cuda_array_interface__, e.g. a CuPy array "
+                    "or a PyTorch cuda tensor), got '{}'",
+                    what,
+                    py::str(py::type::of(obj)).cast<std::string>()
+                )
+            );
+        }
+        const py::dict interface = obj.attr("__cuda_array_interface__");
+
+        cuda_array out;
+        const py::tuple data = interface["data"];
+        out.ptr = data[0].cast<std::uintptr_t>();
+        out.readonly = data[1].cast<bool>();
+        out.typestr = interface["typestr"].cast<std::string>();
+        for (const auto extent : interface["shape"].cast<py::tuple>())
+        {
+            out.shape.push_back(extent.cast<size_t>());
+        }
+
+        if (!out.typestr.empty() && out.typestr[0] == '>')
+        {
+            throw py::value_error(std::format("{}: big-endian arrays ('{}') are not supported", what, out.typestr));
+        }
+        if (writable && out.readonly)
+        {
+            throw py::value_error(std::format("{}: the output array is read-only", what));
+        }
+
+        // Only C-contiguous data can be viewed as one planar buffer.
+        if (interface.contains("strides") && !interface["strides"].is_none())
+        {
+            const auto strides = interface["strides"].cast<py::tuple>();
+            const size_t item = std::stoul(out.typestr.substr(2));
+            size_t expected = item;
+            for (size_t dim = out.shape.size(); dim-- > 0;)
+            {
+                if (out.shape[dim] > 1 && strides[dim].cast<size_t>() != expected)
+                {
+                    throw py::value_error(std::format("{}: the array must be C-contiguous", what));
+                }
+                expected *= out.shape[dim];
+            }
+        }
+
+        // Stream semantics from the interface (v3): absent/None -> no synchronization needed, 1 -> the legacy default
+        // stream, 2 -> the per-thread default stream, anything else is a cudaStream_t.
+        if (interface.contains("stream") && !interface["stream"].is_none())
+        {
+            const auto value = interface["stream"].cast<std::uintptr_t>();
+            if (value == 1)
+            {
+                out.stream = cudaStreamLegacy;
+            }
+            else if (value == 2)
+            {
+                out.stream = cudaStreamPerThread;
+            }
+            else if (value != 0)
+            {
+                out.stream = reinterpret_cast<cudaStream_t>(value);
+            }
+        }
+        return out;
+    }
+
+    /// \brief Invoke `f(T{})` for the element type named by an interface typestr (e.g. "<f4").
+    template <typename Func>
+    auto dispatch_by_typestr(const std::string& typestr, Func&& f)
+    {
+        const std::string kind = typestr.size() > 1 ? typestr.substr(1) : typestr;
+        if (kind == "f2") return f(Imath::half{});
+        if (kind == "f4") return f(float{});
+        if (kind == "f8") return f(double{});
+        if (kind == "u1") return f(uint8_t{});
+        if (kind == "i1") return f(int8_t{});
+        if (kind == "u2") return f(uint16_t{});
+        if (kind == "i2") return f(int16_t{});
+        if (kind == "u4") return f(uint32_t{});
+        if (kind == "i4") return f(int32_t{});
+        throw py::type_error(std::format("Unsupported CUDA array dtype '{}'", typestr));
+    }
+
+    /// \brief The interface typestr for T, used to check that an output array matches the channel type.
+    template <typename T>
+    std::string typestr_of()
+    {
+        if constexpr (std::is_same_v<T, Imath::half>) return "f2";
+        else if constexpr (std::is_floating_point_v<T>) return std::format("f{}", sizeof(T));
+        else if constexpr (std::is_signed_v<T>) return std::format("i{}", sizeof(T));
+        else return std::format("u{}", sizeof(T));
+    }
+} // compressed_py

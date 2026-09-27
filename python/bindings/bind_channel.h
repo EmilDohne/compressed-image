@@ -246,6 +246,39 @@ Replace a chunk's contents with a new array. This array must match the size `cha
                         R"doc(
 :return: The full decompressed data as a 2D numpy array.
             )doc")
+                    .def_static("from_cuda", &compressed_py::dynamic_channel::from_cuda,
+                        py::arg("array"),
+                        py::arg("width") = py::none(),
+                        py::arg("height") = py::none(),
+                        py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
+                        py::arg("compression_level") = 9,
+                        py::arg("block_size") = compressed::s_default_blocksize,
+                        py::arg("chunk_size") = compressed::s_default_chunksize,
+                        R"doc(
+Compress a channel straight from GPU memory, e.g. a CuPy array or a PyTorch cuda tensor (any object implementing
+``__cuda_array_interface__``). With a gpu codec the data never leaves the device.
+
+The array must be C-contiguous: 2D ``(height, width)``, or 1D together with ``width`` and ``height``. If the array
+names a stream (as PyTorch and CuPy do), it is read only after the work already enqueued on that stream.
+
+:param array: The CUDA array to compress. Its dtype becomes the channel's dtype.
+:param width: Width in pixels, only needed for 1D arrays.
+:param height: Height in pixels, only needed for 1D arrays.
+:param compression_codec: The codec, a gpu codec by default.
+:return: The compressed channel.
+            )doc")
+                    .def("decompress_into", &compressed_py::dynamic_channel::decompress_into,
+                        py::arg("out"),
+                        R"doc(
+Decompress the channel straight into GPU memory, e.g. a preallocated CuPy array or PyTorch cuda tensor (any object
+implementing ``__cuda_array_interface__``) with the channel's dtype and ``width * height`` elements. Gpu-compressed
+data never touches the host.
+
+If ``out`` names a stream (as PyTorch and CuPy do) the call is asynchronous on that stream: later work on it sees
+the result. Otherwise the call returns once ``out`` is ready.
+
+:param out: The CUDA array to write into.
+            )doc")
                     .def("update_nthreads", &compressed_py::dynamic_channel::update_nthreads,
                         py::arg("nthreads"),
                         R"doc(

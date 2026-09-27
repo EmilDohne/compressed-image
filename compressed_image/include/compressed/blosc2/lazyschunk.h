@@ -411,7 +411,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         uncompressed
                     );
                     auto chunk = detail::lazy_chunk<T, cpu_chunk>{
-                        cpu_chunk(compressed.begin(), compressed.end()),
+                        std::move(compressed),
                         uncompressed.size()
                     };
                     this->m_chunks[index] = std::move(chunk);
@@ -499,7 +499,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         uncompressed
                     );
                     auto chunk = detail::lazy_chunk<T, cpu_chunk>{
-                        cpu_chunk(compressed.begin(), compressed.end()),
+                        std::move(compressed),
                         uncompressed.size()
                     };
                     this->m_chunks.push_back(std::move(chunk));

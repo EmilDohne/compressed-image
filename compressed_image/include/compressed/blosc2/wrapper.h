@@ -12,6 +12,8 @@
 
 #include "blosc2/filters-registry.h"
 
+#include <BS_thread_pool.hpp>
+
 #include <span>
 
 namespace
@@ -21,16 +23,32 @@ NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            static const inline bool g_filters_registered = false;
+            /// Runs blosc2's parallel jobs (one per context thread) on a single process-wide pool.
+            ///
+            /// Without it every blosc2 context with nthreads > 1 starts its own threads and joins them when freed:
+            /// creating contexts per call is then expensive, and a context destroyed during process exit (e.g. a
+            /// thread_local one) hangs, because the OS has already terminated its threads. The pool is intentionally
+            /// never destroyed, so nothing is ever joined at exit.
+            inline void parallel_jobs(void* /* callback_data */, void (*dojob)(void*), int numjobs, size_t jobdata_elsize, void* jobdata)
+            {
+                static auto* pool = new BS::thread_pool(std::max(1u, std::thread::hardware_concurrency()));
+                auto* base = static_cast<std::byte*>(jobdata);
+                pool->submit_loop(0, numjobs, [&](const int job) { dojob(base + static_cast<size_t>(job) * jobdata_elsize); })
+                    .wait();
+            }
 
-            /// Initialize filters in c-blosc2. Since we don't have an explicit entry point this needs to be checked on every call to compress and decompress.
-            /// May be a no-op if detail::g_filters_registered is true.
+            /// Initialize c-blosc2 exactly once: register its filters and route its threading through
+            /// `parallel_jobs`. Since we don't have an explicit entry point this is called from every compress /
+            /// decompress / context creation; the function-local static makes it thread-safe and free after the first
+            /// call, and it runs before any context could start threads of its own.
             inline void init_filters()
             {
-                if (!detail::g_filters_registered)
-                {
-                    register_filters();
-                }
+                static const bool registered = (
+                    register_filters(),
+                    blosc2_set_threads_callback(&parallel_jobs, nullptr),
+                    true
+                );
+                (void)registered;
             }
         }
 
@@ -397,6 +415,19 @@ NAMESPACE_COMPRESSED_IMAGE
             cparams.nthreads = static_cast<int16_t>(nthreads);
             cparams.schunk = schunk.get();
             cparams.compcode = codec_to_blosc2(codec);
+            if constexpr (!std::is_integral_v<T>)
+            {
+                // For the ratio-oriented codecs, mirror the gpu float pipeline (and blosc2's recommended one for
+                // floats): byte-shuffle, then a per-lane byte delta. Measured 1.5-5% smaller with zstd; skipped for
+                // lz4/blosclz where it bought <1% for ~7% slower decompression. Chunks record their filters, so data
+                // written either way still decodes.
+                if (codec == enums::codec::zstd || codec == enums::codec::lz4hc)
+                {
+                    cparams.filters[BLOSC2_MAX_FILTERS - 2] = BLOSC_SHUFFLE;
+                    cparams.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_FILTER_BYTEDELTA;
+                    cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] = static_cast<uint8_t>(sizeof(T));
+                }
+            }
 
             return cparams;
         }
@@ -430,6 +461,19 @@ NAMESPACE_COMPRESSED_IMAGE
             cparams.clevel = compression_level;
             cparams.nthreads = static_cast<int16_t>(nthreads);
             cparams.compcode = codec_to_blosc2(codec);
+            if constexpr (!std::is_integral_v<T>)
+            {
+                // For the ratio-oriented codecs, mirror the gpu float pipeline (and blosc2's recommended one for
+                // floats): byte-shuffle, then a per-lane byte delta. Measured 1.5-5% smaller with zstd; skipped for
+                // lz4/blosclz where it bought <1% for ~7% slower decompression. Chunks record their filters, so data
+                // written either way still decodes.
+                if (codec == enums::codec::zstd || codec == enums::codec::lz4hc)
+                {
+                    cparams.filters[BLOSC2_MAX_FILTERS - 2] = BLOSC_SHUFFLE;
+                    cparams.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_FILTER_BYTEDELTA;
+                    cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] = static_cast<uint8_t>(sizeof(T));
+                }
+            }
 
             return cparams;
         }
@@ -474,7 +518,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     )
                 );
             }
-            nthreads = std::min(nthreads, static_cast<size_t>(1));
+            nthreads = std::max(nthreads, static_cast<size_t>(1));
 
             detail::init_filters();
             auto dparams = BLOSC2_DPARAMS_DEFAULTS;
@@ -498,7 +542,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     )
                 );
             }
-            nthreads = std::min(nthreads, static_cast<size_t>(1));
+            nthreads = std::max(nthreads, static_cast<size_t>(1));
 
             detail::init_filters();
             auto dparams = BLOSC2_DPARAMS_DEFAULTS;

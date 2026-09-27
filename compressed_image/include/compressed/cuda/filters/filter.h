@@ -173,184 +173,68 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
 
-        template <typename T>
-        void apply_forward_pipeline(std::vector<gpu_filter>& filters,
-                                    const void* input,
-                                    void* output,
-                                    size_t length,
-                                    size_t row_stride = 0)
+        namespace detail
         {
-            _COMPRESSED_PROFILE_FUNCTION();
-
-            // ##################################################################################
-            // No filters -> passthrough
-            // ##################################################################################
-            if (filters.empty())
+            /// \brief Run `filters` in the given order, ping-ponging between the two buffers.
+            ///
+            /// No temporary buffer and no copies: each successful filter writes into the buffer that is not holding
+            /// the current data. `a` holds the input and is clobbered.
+            ///
+            /// \return whichever of `a` / `b` holds the final result (`a` if no filter ran).
+            template <typename T, typename It, typename Apply>
+            void* ping_pong(It begin, It end, void* a, void* b, size_t length, size_t row_stride, Apply apply)
             {
-                // We account for this case here by memcpying, but callers should avoid
-                // invoking this function if no filters are present.
-                cuda_api::instance().memcpy_async(
-                    output,
-                    input,
-                    length,
-                    cudaMemcpyDeviceToDevice
-                );
-                return;
-            }
-
-            // ##################################################################################
-            // Single filter
-            // ##################################################################################
-
-            // Apply the forward pipeline on it, on failure, do passthrough
-            // (errors are logged by the apply_fwd_filter function).
-            if (filters.size() == 1)
-            {
-                const auto success = detail::apply_fwd_filter(
-                    filters[0],
-                    static_cast<const uint8_t*>(input),
-                    static_cast<uint8_t*>(output),
-                    length,
-                    sizeof(T),
-                    row_stride
-                );
-
-                // filter
-                if (!success)
+                void* src = a;
+                void* dst = b;
+                for (auto it = begin; it != end; ++it)
                 {
-                    cuda_api::instance().memcpy_async(
-                        output,
-                        input,
-                        length,
-                        cudaMemcpyDeviceToDevice
-                    );
+                    // Filters that fail to load are skipped (logged inside `apply`); the data stays where it is.
+                    if (apply(*it, static_cast<const uint8_t*>(src), static_cast<uint8_t*>(dst), length, sizeof(T),
+                              row_stride))
+                    {
+                        std::swap(src, dst);
+                    }
                 }
-                return;
-            }
-
-
-            // ##################################################################################
-            // Multiple filters
-            // ##################################################################################
-
-            // ping-pong the `output` and `temp_buffer` back and forth to avoid reallocating for every filter.
-            auto temp_buffer = make_device_buffer_async<uint8_t>(length);
-
-            const void* current_src = input;
-            void* current_dst = output; // Try to land exactly on output first
-
-            for (const auto& filter : filters)
-            {
-                const bool success = detail::apply_fwd_filter(
-                    filter,
-                    static_cast<const uint8_t*>(current_src),
-                    static_cast<uint8_t*>(current_dst),
-                    length,
-                    sizeof(T),
-                    row_stride
-                );
-
-                if (success)
-                {
-                    // Advance pipeline only if successful
-                    current_src = current_dst;
-
-                    // Swap destination: if we just wrote to output, route the next pass to temp
-                    current_dst = (current_dst == output) ? static_cast<void*>(temp_buffer.get()) : output;
-                }
-            }
-
-            // Resolve buffers.
-            if (current_src == input)
-            {
-                // ALL filters failed/skipped. Perform passthrough.
-                cuda_api::instance().memcpy_async(output, input, length, cudaMemcpyDeviceToDevice);
-            }
-            else if (current_src != output)
-            {
-                // The final successful filter landed in temp_buffer. Copy it to actual output.
-                cuda_api::instance().memcpy_async(output, current_src, length, cudaMemcpyDeviceToDevice);
+                return src;
             }
         }
 
 
+        /// \brief Apply the forward filter pipeline.
+        ///
+        /// \param input  Device buffer holding the data; it is used as scratch and clobbered.
+        /// \param output Device buffer of the same size.
+        ///
+        /// \return The buffer (`input` or `output`) that holds the filtered data.
         template <typename T>
-        void apply_backward_pipeline(const std::vector<gpu_filter>& filters,
-                                     const void* input,
+        void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
+                                     void* input,
                                      void* output,
                                      size_t length,
                                      size_t row_stride = 0)
         {
             _COMPRESSED_PROFILE_FUNCTION();
+            return detail::ping_pong<T>(filters.begin(), filters.end(), input, output, length, row_stride,
+                                        detail::apply_fwd_filter);
+        }
 
-            // ##################################################################################
-            // No filters -> passthrough
-            // ##################################################################################
-            if (filters.empty())
-            {
-                cuda_api::instance().memcpy_async(output, input, length, cudaMemcpyDeviceToDevice);
-                return;
-            }
 
-            // ##################################################################################
-            // Single filter
-            // ##################################################################################
-            if (filters.size() == 1)
-            {
-                const bool success = detail::apply_bwd_filter(
-                    filters[0],
-                    static_cast<const uint8_t*>(input),
-                    static_cast<uint8_t*>(output),
-                    length,
-                    sizeof(T),
-                    row_stride
-                );
-
-                if (!success)
-                {
-                    cuda_api::instance().memcpy_async(output, input, length, cudaMemcpyDeviceToDevice);
-                }
-                return;
-            }
-
-            // ##################################################################################
-            // Single filter
-            // ##################################################################################
-
-            // ping-pong the `output` and `temp_buffer` back and forth to avoid reallocating for every filter.
-            auto temp_buffer = make_device_buffer_async<uint8_t>(length);
-
-            const void* current_src = input;
-            void* current_dst = output;
-
-            // Iterate in reverse for the backward pipeline.
-            for (auto it = filters.rbegin(); it != filters.rend(); ++it)
-            {
-                const bool success = detail::apply_bwd_filter(
-                    *it,
-                    static_cast<const uint8_t*>(current_src),
-                    static_cast<uint8_t*>(current_dst),
-                    length,
-                    sizeof(T),
-                    row_stride
-                );
-
-                if (success)
-                {
-                    current_src = current_dst;
-                    current_dst = (current_dst == output) ? static_cast<void*>(temp_buffer.get()) : output;
-                }
-            }
-
-            // Resolve buffers.
-            if (current_src == input)
-            {
-                cuda_api::instance().memcpy_async(output, input, length, cudaMemcpyDeviceToDevice);
-            }
-            else if (current_src != output)
-            {
-                cuda_api::instance().memcpy_async(output, current_src, length, cudaMemcpyDeviceToDevice);
-            }
+        /// \brief Apply the backward filter pipeline (filters in reverse order).
+        ///
+        /// \param input  Device buffer holding the filtered data; it is used as scratch and clobbered.
+        /// \param output Device buffer of the same size.
+        ///
+        /// \return The buffer (`input` or `output`) that holds the unfiltered data.
+        template <typename T>
+        void* apply_backward_pipeline(const std::vector<gpu_filter>& filters,
+                                      void* input,
+                                      void* output,
+                                      size_t length,
+                                      size_t row_stride = 0)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            return detail::ping_pong<T>(filters.rbegin(), filters.rend(), input, output, length, row_stride,
+                                        detail::apply_bwd_filter);
         }
     }
 }
