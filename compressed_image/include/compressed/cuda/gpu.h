@@ -19,6 +19,11 @@
 #include "compressed/cuda/filters/fmap.h"
 #include "compressed/cuda/filters/shuffle.h"
 #include "compressed/cuda/filters/xordelta.h"
+#include "compressed/cuda/filters/zigzag.h"
+#include "compressed/cuda/filters/signmag.h"
+#include "compressed/cuda/filters/bitshuffle.h"
+#include "compressed/cuda/filters/med.h"
+#include "compressed/cuda/filters/hilbert.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
 // somehow bypasses cmake is treated as a gpu build of whatever major its headers are,
@@ -355,6 +360,8 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return {
                     {"bytedelta", false}, {"delta", false}, {"fmap", false}, {"shuffle", false}, {"xordelta", false},
+                    {"zigzag", false}, {"signmag", false}, {"bitshuffle", false}, {"med", false},
+                    {"hilbert", false},
                 };
             }
             return {
@@ -363,6 +370,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"fmap", filter::fmap::instance().available()},
                 {"shuffle", filter::shuffle::instance().available()},
                 {"xordelta", filter::xordelta::instance().available()},
+                {"zigzag", filter::zigzag::instance().available()},
+                {"signmag", filter::signmag::instance().available()},
+                {"bitshuffle", filter::bitshuffle::instance().available()},
+                {"med", filter::med::instance().available()},
+                {"hilbert", filter::hilbert::instance().available()},
             };
         }
 
@@ -385,6 +397,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     {"fmap", std::nullopt},
                     {"shuffle", std::nullopt},
                     {"xordelta", std::nullopt},
+                    {"zigzag", std::nullopt},
+                    {"signmag", std::nullopt},
+                    {"bitshuffle", std::nullopt},
+                    {"med", std::nullopt},
+                    {"hilbert", std::nullopt},
                 };
             }
             return {
@@ -395,6 +412,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"fmap", filter::fmap::instance().library_path()},
                 {"shuffle", filter::shuffle::instance().library_path()},
                 {"xordelta", filter::xordelta::instance().library_path()},
+                {"zigzag", filter::zigzag::instance().library_path()},
+                {"signmag", filter::signmag::instance().library_path()},
+                {"bitshuffle", filter::bitshuffle::instance().library_path()},
+                {"med", filter::med::instance().library_path()},
+                {"hilbert", filter::hilbert::instance().library_path()},
             };
         }
 

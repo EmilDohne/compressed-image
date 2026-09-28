@@ -28,12 +28,23 @@ denormals).
 
 ## Current per-type default pipelines (empirically settled)
 
-| Type      | Pipeline                     | Notes                                                                                               |
-|-----------|------------------------------|-----------------------------------------------------------------------------------------------------|
-| uint8     | `delta`                      | zigzag pointless without a shuffle stage; consider benchmarking `{}` (no filter) for mask-like data |
-| uint16    | `delta(+zigzag) + shuffle`   | zigzag inside the delta kernel; confirmed cratio win                                                |
-| uint32    | `xordelta + shuffle`         | switched from `delta + shuffle` based on measured stats (see findings)                              |
-| f16 / f32 | `fmap + shuffle + bytedelta` | **+0.1–0.3 cratio over previous `xordelta + shuffle`**                                              |
+Sept 2026 filter campaign (finding #11); ratio change vs the previous default on the 2048 corpus, real nvcomp:
+
+| Type   | Pipeline                              | zstd_gpu | lz4_gpu | snappy | deflate | gdeflate | previous default             |
+|--------|---------------------------------------|---------:|--------:|-------:|--------:|---------:|------------------------------|
+| uint8  | `delta + zigzag + bitshuffle`         |    +7.6% |    +65% |   +19% |    +32% |     +28% | `delta`                      |
+| uint16 | `delta + signmag + bitshuffle`        |    +4.9% |    +30% |   +18% |   +9.0% |    +8.6% | `delta(+zigzag) + shuffle`   |
+| uint32 | `delta + signmag + bitshuffle`        |    +7.6% |    +21% |   +16% |    +10% |     +10% | `xordelta + shuffle`         |
+| f16    | `fmap + delta + zigzag + bitshuffle`  |    +4.2% |    +22% |   +11% |    +12% |     +11% | `fmap + shuffle + bytedelta` |
+| f32    | `fmap + delta + signmag + bitshuffle` |    +6.3% |    +40% |   +22% |    +16% |     +14% | `fmap + shuffle + bytedelta` |
+
+`delta` is now a pure two's-complement delta (its old built-in 16-bit zigzag is the explicit `zigzag` filter).
+`shuffle`, `bytedelta`, `xordelta` are no longer in any default but remain available via `_filters`.
+
+**zstd_gpu and snappy_gpu then go 2D (finding #12):** `delta` -> `med` and `hilbert` before `bitshuffle`, e.g. f16 =
+`fmap + med + zigzag + hilbert + bitshuffle`. Gain on top of the table above: zstd f16 +6.2%, f32 +5.7%, u16 +6.2%,
+u32 +6.4%, u8 +10.1%; snappy +6.9..8.4%. lz4 / deflate / gdeflate keep the 1D pipeline (they lose with 2D in their
+default nvcomp modes). The choice lives in `compressor<T>::get_default_filters()` (by `codec()`).
 
 ## Key empirical findings (do not re-litigate without new data)
 
@@ -128,6 +139,60 @@ denormals).
     cooperative-groups single-launch wavefront backward before the decode cost
     is acceptable.
 
+11. **bitshuffle after a sign-folded delta is the per-channel win (Sept 2026 filter campaign).** Method: numpy
+    replicas of every filter + per-64 KB-block CPU zstd-3 as proxy (within 0.2-1.2% of nvcomp zstd sizes, rankings
+    held), ~40 pipelines x 6 type views x 3 images, then the winners measured with real nvcomp (table above; lossless
+    gate bit-exact). Lessons:
+    - **`bitshuffle` = bit planes over the whole chunk** (plane k = bit k of every element). After delta + a sign
+      fold, small residuals leave the high planes all-zero. It lost everywhere *without* the sign fold (and after
+      xordelta / bytedelta).
+    - **Sign fold choice matters: `signmag` (|r|<<1 | sign) vs `zigzag` (2|r|-1 for negatives).** Data converted from
+      a narrower type (half read as float, quantised uint16/32) has trailing zero bits in every residual; zigzag
+      turns them into copies of the sign plane (up to 14 identical incompressible planes on half->float), signmag
+      keeps them zero. zigzag + bitshuffle was -26% on float and -10% on uint16; signmag +6.3% / +4.9%. On uint8
+      zigzag wins (+7.6% vs -0.6%: -1 -> 1 costs one bit, signmag's -1 -> 3 two). Native f16: equal (zigzag kept).
+    - **Chunk-wide planes vs per-64 KB-block planes**: chunk-wide wins with signmag; per-block only helped when
+      zigzag's duplicated sign planes needed to sit in one LZ window (i.e. it was masking the zigzag problem).
+    - Byte `shuffle` after the sign-folded delta was +2.9% (native float) to -2% (half->float): bitshuffle dominates.
+    - `shuffle + bytedelta` beat `xordelta + shuffle` on uint32 by +2.1% (every category) - moot now.
+    - **Remaining losers under bitshuffle: piecewise-constant channels** (cryptomatte IDs, alpha, cryptomatte
+      preview: -20..-60% in ratio, but tiny in bytes). A per-chunk choice between the default and a byte-shuffle
+      pipeline, decided by compressing one 64 KB input sample through both (roadmap #5), measured +1.3..2% on top of
+      the new defaults in the proxy (oracle +1.7..2.5%).
+    - **Cross-channel prediction is the largest remaining lever:** R-G, B-G in fmap space before the per-channel
+      pipeline measured +13.4% overall on the RGB(XYZ) triples of the corpus (proxy): beauty/effectsResult +11-15%,
+      reflection +37%, specular +73%, grey VRayAO +200%, Blue_Lagoon (float) +2.5%; it loses on bump normals (-15%)
+      and GI (-9%), so choose per channel (+14.6% then). Needs a decode dependency between channels (roadmap #3).
+
+12. **2D does win once the tail is bitshuffle: MED predictor + Hilbert-curve reorder (Sept 2026, supersedes the
+    "2D is exhausted" conclusion of #9/#10, which were measured with the byte-shuffle tail).** Proxy lab (numpy
+    replicas, per-64KB CPU zstd-3; matched real nvcomp within ~0.3% on the winners) over 3 images x 6 type views:
+    - Tested and **lost**: Lorenzo W+N-NW (-0.8..-8%, doubles noise), W+NE-N, damped/partial gradients, CDF 5/3 and
+      Haar wavelets 1-3 levels (-3..-50%), SZ3-style linear/cubic interpolation pyramids, JPEG-XL-style error-driven
+      predictor selection (errsel), serpentine scan, Morton order (worse than Hilbert), row restarts (see below).
+    - **avg(W,N)** is the best *noisy-beauty* predictor (noise gain 1.5 vs 2 for W) but wrecks piecewise-constant
+      channels (cryptomatte, alpha: -15..-35%). A float blend of sub-predictors weighted by their causal errors
+      (JPEG-XL WP flavour) is similar. **MED** is the only predictor positive on every category.
+    - **Hilbert reorder** (64x64 tiles per band of 64 rows, Hilbert curve inside, remainder raster) of the residuals
+      before bitshuffle: +2..4% alone, most of it LZ / bit-plane locality (reordering plain W-delta residuals gets
+      ~85% of it); cryptomatte +20..57%. Tile 32/64/128 within 0.1%.
+    - **MED + Hilbert** stacks: native half +6.5% (alpha +15, beauty +5.9, crypto preview +48, smooth AOV +8.2),
+      native float +3.7%, every bench view +5.9..10.3%. Per-chunk choice among all candidates would add only
+      +0.6..1.4% more; not done.
+    - **Layout for parallel decode costs nothing:** MED strips of 128 columns whose first column predicts from N
+      (warp wavefront per strip, no block barriers) is +0.2% *better* than unconstrained MED; 32-col strips -0.5%;
+      restarting the vertical prediction every R rows loses badly (R=64 -1.3%, R=16 -12%) - don't.
+    - **nvcomp codec caveat:** lz4 (either `data_type`) and deflate/gdeflate at `algorithm=1` (their default) *lose*
+      3-11% with MED/Hilbert although CPU zlib-1 gains 4%. With deflate `algorithm=2` they gain (+5..10%) - and
+      algorithm 2 alone is +12..24% over algorithm 1 on bitshuffled data (deflate f16 34.2 -> 28.6 MB with 2D). lz4
+      `data_type=char` (nvcomp's default; we set T) is +4..16% on the 1D pipeline. Both are codec-mode decisions
+      (speed), not taken yet.
+    - **Decode cost** of MED: the per-chunk wavefront is latency-bound (~290 dependent steps; one chunk per launch
+      left ~1 warp per SM): decode-to-device went 11 -> 22 ms on Monza half. Fixed by fanning the per-chunk backward
+      filters of a batch over 8 streams per lane (`filter_streams`): now ~1D speed (Monza 13-15 vs 16 ms, Opel
+      equal). Register prefetch of the residuals did nothing (not load-latency bound). Compress speed unchanged.
+    - Channels stay independent; chunks stay independent (row 0 of a chunk predicts from W, tiles never cross it).
+
 ## Perf / memory findings (A/B campaign, Sept 2026; do not re-litigate without new data)
 
 Measured with paired A/B runs against a frozen baseline binary (`tools/ab_bench.py`, 5-minute budget per
@@ -158,6 +223,16 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   and - if destroyed at DLL unload, e.g. a `thread_local` one in the Python extension - **hangs the process at exit**.
 - **Reads are now OpenEXR-decode bound**: a compressed read costs about the same as a plain OIIO read + deinterleave
   (the library adds ~0-20 ms); the GPU is idle >80% of a read. Next lever: parallel `ImageInput` readers.
+  **Corrected Sept 28 on full frames** (that statement came from the 1024 mosaics): wide, few-channel images were
+  +500 ms over OIIO (Blue_Lagoon 8000x4500 RGBA float: 990 ms vs 460) for two reasons, both fixed in `image.h`:
+  (1) a gpu band was one chunk row = 4 x 1 MB, so 141 batched compress calls each paying upload + launch + sync -
+  bands now span several chunk rows up to `s_gpu_band_bytes` (32 MB) per call, chunks stay 1 MB (`band_chunk_rows`);
+  (2) sub-band reads of 8 MB were 4 EXR zip blocks per `read_scanlines`, starving OpenEXR's parallel decode -
+  `s_sub_band_bytes` is 32 MB. Full-frame reads: Blue float gpu codecs 990 -> ~360 ms (now *below* a plain OIIO read),
+  half -47%, cpu lz4 -42%; Monza -8..-30%. Cost +30..80 MB host RAM. 16/16 MB got most of it; 64 MB bands no better.
+  In-memory compress (`construct_image_mem`) was already nvcomp-kernel bound (Blue float zstd 576 MB in 127 ms) -
+  unchanged. The ~1.2 GB "mem_max" on the first gpu benchmark of a process is the one-time CUDA context + nvcomp
+  module load, not a per-read cost (a second identical read adds 0.1 MB).
 - **Device I/O** (`device_span`, `from_cuda` / `decompress_into` in Python): decompressing into device memory is ~40%
   faster than into host vectors; compressing from device memory only ~9% faster (the upload was never the cost).
 - **google-benchmark `real_time` is already per iteration** - never divide by `Iterations(3)` again.
@@ -215,9 +290,8 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
 - **Backward-scan occupancy: FIXED.** `bytedelta` / `delta` / `xordelta` backward
   are now cub single-pass device scans (bytedelta: scan-by-key per lane); they
   were 1-8 block loops and took more time than nvcomp's zstd decompression.
-- Add a round-trip unit test pushing ±0.0, ±Inf, multiple NaN payloads,
-  denormals, FLT_MAX/MIN through the full `fmap + shuffle + bytedelta` chain
-  (memcmp). Failure mode would be silent corruption.
+- Round-trip unit tests: "GPU float pipelines preserve IEEE edge-case bit patterns" (default pipelines, every gpu
+  codec) and "zigzag, signmag and bitshuffle round-trip every bit pattern" (incl. INT_MIN residuals, odd tails).
 
 ## Roadmap (priority order, ratio-per-effort)
 
@@ -226,23 +300,14 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
    (RLE+delta+bitpack) beats zstd on piecewise-constant uint32 (IDs, masks,
    coverage) and is much faster. Needs per-channel codec choice, e.g. by AOV
    name.
-2. **bitshuffle filter** (drop-in, same plugin signature): bit-level
-   transpose; isolates live/dead bits that byteshuffle mixes within boundary
-   bytes; effectively free fpzip-style sign/exponent/mantissa separation for
-   f16. Benchmark vs `shuffle` inside the float pipeline.
+2. ~~bitshuffle filter~~ **DONE** (finding #11): now the last stage of every default pipeline.
 3. **Cross-channel decorrelation** (preprocessing stage before per-channel
-   split): reversible RCT (lossless JPEG 2000) or YCoCg-R for RGB; simple
-   inter-channel deltas for normals. Biggest win for RGB beauty / natural
-   images; doesn't disturb tuned per-channel filters.
-4. **2D prediction** (the big format project): scanline-stride (`row_stride`)
-   is now plumbed through the filter API (see finding #9). Step 1 (reset delta
-   at row starts) was tried and is a **regression** — removed. Step 2
-   (up-delta / vertical) was tried and **lost** (finding #9). Step 3 (MED /
-   LOCO-I, the `med` plugin) was implemented and tried and is **also not a win**
-   here (finding #10: uint16 wash, uint32 loss). All three 2D tiers are now
-   exhausted on this corpus — **1D horizontal is the default**. Ratio headroom
-   is in #1/#2/#3 below, not 2D prediction. `row_stride` plumbing + the `med`
-   filter are kept for opt-in / future structured-AOV use.
+   split): measured +13-15% on RGB triples on top of the new defaults (finding #11) - now the biggest known
+   lever. Simplest form: R-G, B-G in fmap space, chosen per channel; the grey-AOV case (R=G=B) alone is +200%.
+   Needs channels of a group to be decoded together (the reference first).
+4. ~~2D prediction~~ **DONE for zstd/snappy** (finding #12: `med` + `hilbert`). Open follow-ups: nvcomp codec modes
+   (deflate `algorithm=2`, lz4 `data_type=char`) that would let lz4/deflate/gdeflate take the 2D pipeline too, and
+   per-chunk choice between MED and avg(W,N) for noisy beauty (+0.6..1.4%).
 5. **If static pipelines stop sufficing**: per-AOV-name pipeline/codec table
    first; then sampled micro-trial (filter + compress ONE 64 KB block through
    the 2 candidate pipelines, pick the winner for the chunk — <1% overhead,
@@ -254,7 +319,11 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
 - New filters follow the plugin pattern: `<name>_kernels.cu` exporting
   `run_<name>_forward/backward` with the shared signature; hook header
   cloned from `bytedelta.h`; CMake target `compressed_<name>_plugin`
-  (name must match the hook header's `s_plugin_name`).
+  (name must match the hook header's `s_plugin_name`). Register it in `enums.h`, the `apply_filter` switch
+  (`filter.h`), `gpu.h`'s two listings, `cmake/load_cuda_plugins.cmake` and `python/test/test_cuda.py`.
+- `.cu` files follow the same C++ guidelines as the rest (`C:\repos\claude-setup\guidelines\cpp.md`): `// ####`
+  section separators, braces on every branch and loop, no one-line `if`, no C-style arrays (`cuda::std::array`
+  for shared memory), `<cstdint>`.
 - pip/format changes that alter what backward must do require versioning —
   `compressed_chunk` already stores the filter list, so *which* filters ran
   is covered; *how* a filter behaves (e.g. block-boundary resets) is not.

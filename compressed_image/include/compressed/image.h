@@ -2047,6 +2047,13 @@ NAMESPACE_COMPRESSED_IMAGE
         /// GPU growth cap. Kept at the minimum: every in-flight zstd compress holds ~420 MB of nvcomp scratch
         /// and every slot a full band of host buffers, so more slots multiply both RAM and VRAM.
         static constexpr size_t s_ring_max_slots_gpu = 2;
+        /// Bytes per read_scanlines / read_tiles call. OpenEXR decodes the line blocks of one call in parallel, so small
+        /// calls starve its thread pool: 8 MB (4 zip blocks of an 8000-wide RGBA float image) made a read ~50% slower
+        /// than a plain OIIO read of the whole image, 32 MB is faster than it (Blue_Lagoon float, lz4: 695 -> 380 ms).
+        static constexpr size_t s_sub_band_bytes = size_t{32} << 20;
+        /// Input bytes per gpu band, i.e. per batched compress call (see band_chunk_rows). 32 MB is where the per-call
+        /// cost stops showing (Blue_Lagoon float zstd_gpu: one 4 MB chunk row per call 1000 ms, 32 MB bands 362 ms).
+        static constexpr size_t s_gpu_band_bytes = size_t{32} << 20;
 
         /// Maximum ring slots for a codec. CPU (blosc2) compression is already heavily
         /// multithreaded internally, so a single extra slot is enough to overlap I/O with compute --
@@ -2054,6 +2061,26 @@ NAMESPACE_COMPRESSED_IMAGE
         static size_t max_ring_slots(enums::codec codec)
         {
             return enums::is_gpu_codec(codec) ? s_ring_max_slots_gpu : s_ring_min_slots;
+        }
+
+        /// \brief How many chunk rows one band of a read spans.
+        ///
+        /// A band is one read and one compression task. For gpu codecs that task is one batched compress call with an
+        /// upload, the nvcomp launches, a download and a sync; a single chunk row of a few channels (4 MB for an RGBA
+        /// float image) is far too little work to amortise that, so gpu bands span several chunk rows. The chunks keep
+        /// their size (and so their random access granularity). cpu codecs compress per chunk anyway: one row.
+        ///
+        /// \param codec The compression codec.
+        /// \param chunk_row_bytes The bytes of one chunk row over all channels read together.
+        /// \param total_chunk_rows The chunk rows of the image; a band never spans more.
+        static size_t band_chunk_rows(enums::codec codec, size_t chunk_row_bytes, size_t total_chunk_rows)
+        {
+            if (!enums::is_gpu_codec(codec) || chunk_row_bytes == 0)
+            {
+                return 1;
+            }
+            const size_t rows = std::max<size_t>(1, s_gpu_band_bytes / chunk_row_bytes);
+            return std::max<size_t>(1, std::min(rows, total_chunk_rows));
         }
 
     private:
@@ -2171,6 +2198,9 @@ NAMESPACE_COMPRESSED_IMAGE
             // never reallocates the vector -- in-flight compression tasks capture `&slot` by pointer
             // and a reallocation would dangle them.
             const size_t max_chunk_size = chunk_size_aligned * max_num_channels;
+            const size_t total_chunk_rows = (image_rows * spec.width * sizeof(T) + chunk_size_aligned - 1) / chunk_size_aligned;
+            const size_t chunks_per_band = band_chunk_rows(compression_codec, max_chunk_size, total_chunk_rows);
+            const size_t band_size_aligned = chunk_size_aligned * chunks_per_band;
             ring_buffer_t ring_buffer;
             ring_buffer.reserve(max_ring_slots(compression_codec));
             ring_buffer.resize(s_ring_min_slots);
@@ -2178,7 +2208,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 ring_buffer,
                 max_num_channels,
                 max_chunk_size,
-                chunk_size_aligned
+                band_size_aligned
             );
 
             // Read and compress the channel pairs in chunks
@@ -2228,8 +2258,9 @@ NAMESPACE_COMPRESSED_IMAGE
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
-                            chunk_size_aligned,
+                            band_size_aligned,
                             scanlines_per_chunk,
+                            chunks_per_band,
                             schunks,
                             std::forward<PostProcess>(postprocess)
                         );
@@ -2247,8 +2278,9 @@ NAMESPACE_COMPRESSED_IMAGE
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
-                            chunk_size_aligned,
+                            band_size_aligned,
                             scanlines_per_chunk,
+                            chunks_per_band,
                             schunks,
                             std::forward<PostProcess>(postprocess)
                         );
@@ -2269,8 +2301,9 @@ NAMESPACE_COMPRESSED_IMAGE
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
-                            chunk_size_aligned,
+                            band_size_aligned,
                             scanlines_per_chunk,
+                            chunks_per_band,
                             schunks,
                             std::nullopt
                         );
@@ -2288,8 +2321,9 @@ NAMESPACE_COMPRESSED_IMAGE
                             ring_buffer,
                             max_num_channels,
                             max_chunk_size,
-                            chunk_size_aligned,
+                            band_size_aligned,
                             scanlines_per_chunk,
+                            chunks_per_band,
                             schunks,
                             std::nullopt
                         );
@@ -2351,9 +2385,12 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \param max_chunk_size The largest chunk size (in elements) any ring buffer slot must hold.
 
-        /// \param chunk_size_aligned The chunk size after alignment to whole scanlines.
+        /// \param band_size_aligned The bytes per channel of one band (chunks_per_band aligned chunks): what a ring
+        ///        buffer slot holds per channel.
 
         /// \param scanlines_per_chunk The number of scanlines that fit into one chunk (exactly).
+
+        /// \param chunks_per_band How many chunk rows one band (one read and one compression task) spans.
 
         /// \param schunks The schunks for compression, must be exactly nchannels amount
 
@@ -2374,8 +2411,9 @@ NAMESPACE_COMPRESSED_IMAGE
             ring_buffer_t& ring_buffer,
             size_t max_num_channels,
             size_t max_chunk_size,
-            size_t chunk_size_aligned,
+            size_t band_size_aligned,
             size_t scanlines_per_chunk,
+            size_t chunks_per_band,
             std::vector<detail::schunk<T>>& schunks,
             PostProcess&& postprocess
         )
@@ -2405,14 +2443,15 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
 
-            // Each band is read in sub-bands of about 8 MB that are deinterleaved straight into the slot's planar
-            // channel buffers, so the only interleaved copy is this one small buffer instead of a band-sized one per
-            // ring slot. All channels are still read in one call, so compressed files are decoded once.
+            // Each band is read in sub-bands of s_sub_band_bytes that are deinterleaved straight into the slot's planar
+            // channel buffers, so the only interleaved copy is this small buffer instead of a band-sized one per ring
+            // slot. All channels are still read in one call, so compressed files are decoded once.
             const size_t row_elems = static_cast<size_t>(spec.width) * static_cast<size_t>(nchannels);
             const size_t row_step = read_tiles ? static_cast<size_t>(std::max(1, spec.tile_height)) : size_t{1};
-            size_t rows_per_read = std::max<size_t>(1, (size_t{8} << 20) / (row_elems * sizeof(T)));
+            size_t rows_per_read = std::max<size_t>(1, s_sub_band_bytes / (row_elems * sizeof(T)));
             rows_per_read = std::max(row_step, rows_per_read / row_step * row_step);
-            rows_per_read = std::min(rows_per_read, std::max(row_step, scanlines_per_chunk));
+            const size_t scanlines_per_band = scanlines_per_chunk * chunks_per_band;
+            rows_per_read = std::min(rows_per_read, std::max(row_step, scanlines_per_band));
             // Two sub-band buffers: while one is deinterleaved on another thread, OIIO decodes into the other.
             std::array<util::default_init_vector<T>, 2> sub_bands{
                 util::default_init_vector<T>(rows_per_read * row_elems),
@@ -2428,7 +2467,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 _COMPRESSED_PROFILE_SCOPE("Read Scanlines/Tiles and compress");
                 int scanlines_to_read = static_cast<int>(std::min<size_t>(
-                    scanlines_per_chunk,
+                    scanlines_per_band,
                     static_cast<size_t>(spec.height + spec.y - y)
                 ));
 
@@ -2546,7 +2585,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         grown,
                         max_num_channels,
                         max_chunk_size,
-                        chunk_size_aligned
+                        band_size_aligned
                     );
                     ring_buffer.emplace_back(std::move(grown[0]));
 
@@ -2559,6 +2598,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 size_t read_elements = static_cast<size_t>(scanlines_to_read) * spec.width;
                 const size_t channel_width = static_cast<size_t>(spec.width);
+                const size_t chunk_elements = scanlines_per_chunk * channel_width;
+                const size_t band_chunks = (read_elements + chunk_elements - 1) / chunk_elements;
                 // The caller's device; worker threads start on device 0, so it must be captured here.
                 const int gpu_device = enums::is_gpu_codec(compression_codec) ? cuda::current_device() : 0;
 
@@ -2567,7 +2608,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 slot.processing_future = thread_pool.submit_task(
                     [
                         &slot, nchannels, read_elements, compression_codec, compression_level,
-                        block_size, chbegin, channel_width, gpu_device,
+                        block_size, chbegin, channel_width, gpu_device, chunk_elements, band_chunks,
                         &schunks, &postprocess, current_chunk_id
                     ]()
                     {
@@ -2596,7 +2637,18 @@ NAMESPACE_COMPRESSED_IMAGE
                                 block_size,
                                 channel_width
                             );
-                            const std::vector<std::span<const T>> inputs(channel_spans.begin(), channel_spans.end());
+                            // Every chunk of every channel in the band, channel-major.
+                            std::vector<std::span<const T>> inputs;
+                            inputs.reserve(channel_spans.size() * band_chunks);
+                            for (const auto& channel_span : channel_spans)
+                            {
+                                for (size_t offset = 0; offset < read_elements; offset += chunk_elements)
+                                {
+                                    inputs.push_back(
+                                        channel_span.subspan(offset, std::min(chunk_elements, read_elements - offset))
+                                    );
+                                }
+                            }
                             std::vector<cuda::compressed_chunk<T>> chunks;
                             auto compressor = cuda::make_compressor<T>(compression_codec);
                             std::visit(
@@ -2611,7 +2663,13 @@ NAMESPACE_COMPRESSED_IMAGE
                             );
                             for (auto channel_idx : std::views::iota(0, nchannels))
                             {
-                                schunks[channel_idx].set_chunk(std::move(chunks[channel_idx]), current_chunk_id);
+                                for (size_t band_chunk = 0; band_chunk < band_chunks; ++band_chunk)
+                                {
+                                    schunks[channel_idx].set_chunk(
+                                        std::move(chunks[static_cast<size_t>(channel_idx) * band_chunks + band_chunk]),
+                                        current_chunk_id + band_chunk
+                                    );
+                                }
                             }
                             return;
                         }
@@ -2631,17 +2689,22 @@ NAMESPACE_COMPRESSED_IMAGE
                         auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
                         for (auto channel_idx : std::views::iota(0, nchannels))
                         {
-                            schunks[channel_idx].set_chunk(
-                                cpu_context,
-                                channel_spans[channel_idx],
-                                current_chunk_id,
-                                false /* validate_chunk_sizes */
-                            );
+                            for (size_t band_chunk = 0; band_chunk < band_chunks; ++band_chunk)
+                            {
+                                const size_t offset = band_chunk * chunk_elements;
+                                schunks[channel_idx].set_chunk(
+                                    cpu_context,
+                                    channel_spans[channel_idx].subspan(
+                                        offset, std::min(chunk_elements, read_elements - offset)),
+                                    current_chunk_id + band_chunk,
+                                    false /* validate_chunk_sizes */
+                                );
+                            }
                         }
                     }
                 );
 
-                current_chunk_id++;
+                current_chunk_id += band_chunks;
                 ring_index = (ring_index + 1) % ring_buffer.size();
                 y += scanlines_to_read;
             }

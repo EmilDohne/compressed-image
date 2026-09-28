@@ -200,6 +200,23 @@ void bench_decompress_device(benchmark::State& state, const std::filesystem::pat
     );
 }
 
+/// Decompress every channel into new host vectors: the plain `get_decompressed()` call and nothing else, so its
+/// time is the decompression throughput to host (output allocation included, as a caller pays it).
+/// iter_get_decompressed additionally writes every pixel inside the timed region.
+template <typename T, compressed::enums::codec Codec>
+void bench_decompress_host(benchmark::State& state, const std::filesystem::path& image_path)
+{
+    auto image = compressed::image<T>::read(image_path, 0, Codec, s_clevel, s_block_size, s_chunk_size);
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            auto data = image.get_decompressed();
+            benchmark::DoNotOptimize(data);
+        }
+    );
+}
+
 /// Compress planar channels that already live in device memory (uploaded outside the timed region); compare
 /// against construct_image_mem (host memory).
 template <typename T, compressed::enums::codec Codec>
@@ -418,6 +435,13 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
     benchmark::RegisterBenchmark(
             std::format("construct_image_mem<{}_{}>/{}", tname, cname, filename),
             &bench_construct_image_mem<T, codec>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+
+    benchmark::RegisterBenchmark(
+            std::format("decompress_host<{}_{}>/{}", tname, cname, filename),
+            &bench_decompress_host<T, codec>,
             image
         )
         ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);

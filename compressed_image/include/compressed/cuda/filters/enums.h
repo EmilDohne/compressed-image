@@ -18,6 +18,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 xordelta,
                 shuffle,
                 fmap,
+                zigzag,
+                signmag,
+                bitshuffle,
+                med,
+                hilbert,
             };
 
             constexpr std::string_view to_string(const filter _filter)
@@ -29,6 +34,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 case filter::xordelta: return "xordelta";
                 case filter::shuffle: return "shuffle";
                 case filter::fmap: return "fmap";
+                case filter::zigzag: return "zigzag";
+                case filter::signmag: return "signmag";
+                case filter::bitshuffle: return "bitshuffle";
+                case filter::med: return "med";
+                case filter::hilbert: return "hilbert";
                 default: return "unknown";
                 }
             }

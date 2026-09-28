@@ -178,6 +178,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Make `waiter` wait for all work enqueued on `producer` so far, without blocking the host.
             void stream_wait_stream(cudaStream_t waiter, cudaStream_t producer);
+            /// \brief Create a stream that does not synchronize with the legacy default stream.
+            cudaStream_t stream_create();
 
             // --- Events (for host <-> device staging pipelines) ---
             /// \brief Create an event without timing (cheaper to record and wait on).
@@ -242,6 +244,7 @@ NAMESPACE_COMPRESSED_IMAGE
             using cuda_event_record_t = cudaError_t(CUDARTAPI*)(cudaEvent_t, cudaStream_t);
             using cuda_event_destroy_t = cudaError_t(CUDARTAPI*)(cudaEvent_t);
             using cuda_stream_wait_event_t = cudaError_t(CUDARTAPI*)(cudaStream_t, cudaEvent_t, unsigned int);
+            using cuda_stream_create_t = cudaError_t(CUDARTAPI*)(cudaStream_t*, unsigned int);
             using cuda_pointer_attributes_t = cudaError_t(CUDARTAPI*)(cudaPointerAttributes*, const void*);
 
             using cuda_get_mempool_t = decltype(&cudaDeviceGetDefaultMemPool);
@@ -281,6 +284,7 @@ NAMESPACE_COMPRESSED_IMAGE
             using cuda_event_synchronize_t = cudaError_t(CUDARTAPI*)(cudaEvent_t);
             cuda_event_synchronize_t event_synchronize_fn_ = nullptr;
             cuda_stream_wait_event_t stream_wait_event_fn_ = nullptr;
+            cuda_stream_create_t stream_create_fn_ = nullptr;
             cuda_pointer_attributes_t pointer_attributes_fn_ = nullptr;
 
             cuda_get_mempool_t get_mempool_fn_ = nullptr;
@@ -533,6 +537,13 @@ NAMESPACE_COMPRESSED_IMAGE
             cuda_call(stream_wait_event_fn_, "cudaStreamWaitEvent", stream, event, 0u);
         }
 
+        inline cudaStream_t cuda_api::stream_create()
+        {
+            cudaStream_t stream = nullptr;
+            cuda_call(stream_create_fn_, "cudaStreamCreateWithFlags", &stream, cudaStreamNonBlocking);
+            return stream;
+        }
+
         inline void cuda_api::event_destroy(cudaEvent_t event)
         {
             cuda_call(event_destroy_fn_, "cudaEventDestroy", event);
@@ -663,6 +674,7 @@ NAMESPACE_COMPRESSED_IMAGE
             LOAD(cudaEventDestroy, event_destroy_fn_);
             LOAD(cudaEventSynchronize, event_synchronize_fn_);
             LOAD(cudaStreamWaitEvent, stream_wait_event_fn_);
+            LOAD(cudaStreamCreateWithFlags, stream_create_fn_);
             LOAD(cudaPointerGetAttributes, pointer_attributes_fn_);
 
             LOAD(cudaDeviceGetDefaultMemPool, get_mempool_fn_);

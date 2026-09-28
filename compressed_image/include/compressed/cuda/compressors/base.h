@@ -212,34 +212,34 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 virtual std::vector<gpu_filter> get_default_filters() const
                 {
-                    if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t>)
+                    // predictor -> fold the sign (zigzag / signmag) -> [2D reorder] -> bit planes. signmag keeps the
+                    // trailing zero bits of residuals zero (data converted from a narrower type); zigzag is better where
+                    // there are none. The 2D stages (med predictor, hilbert reorder) only pay off with codecs whose match
+                    // finder and entropy stage exploit them: zstd and snappy gain 6-10%, nvcomp's lz4 / deflate /
+                    // gdeflate (in their default high-throughput modes) lose, so those keep the 1D pipeline.
+                    using enum cuda::enums::filter;
+                    const bool two_d = this->codec() == NAMESPACE_COMPRESSED_IMAGE::enums::codec::zstd_gpu
+                                       || this->codec() == NAMESPACE_COMPRESSED_IMAGE::enums::codec::snappy_gpu;
+                    std::vector<gpu_filter> filters;
+                    if constexpr (!std::is_integral_v<T>)
                     {
-                        return {
-                            gpu_filter{cuda::enums::filter::delta},
-                        };
+                        filters.push_back(gpu_filter{fmap});
                     }
-                    else if constexpr (std::is_same_v<T, uint32_t> || std::is_same_v<T, int32_t>)
+                    filters.push_back(gpu_filter{two_d ? med : delta});
+                    if constexpr (sizeof(T) == 1 || (!std::is_integral_v<T> && sizeof(T) == 2))
                     {
-                        return {
-                            gpu_filter{cuda::enums::filter::xordelta},
-                            gpu_filter{cuda::enums::filter::shuffle},
-                        };
-                    }
-                    else if constexpr (std::is_integral_v<T>)
-                    {
-                        return {
-                            gpu_filter{cuda::enums::filter::delta},
-                            gpu_filter{cuda::enums::filter::shuffle},
-                        };
+                        filters.push_back(gpu_filter{zigzag});
                     }
                     else
                     {
-                        return {
-                            gpu_filter{cuda::enums::filter::fmap},
-                            gpu_filter{cuda::enums::filter::shuffle},
-                            gpu_filter{cuda::enums::filter::bytedelta},
-                        };
+                        filters.push_back(gpu_filter{signmag});
                     }
+                    if (two_d)
+                    {
+                        filters.push_back(gpu_filter{hilbert});
+                    }
+                    filters.push_back(gpu_filter{bitshuffle});
+                    return filters;
                 }
 
                 virtual ~compressor() = default;
@@ -1012,6 +1012,29 @@ NAMESPACE_COMPRESSED_IMAGE
                     return mutexes[static_cast<size_t>(device) % 16][lane % 4];
                 }
 
+                static constexpr size_t s_filter_streams = 8;
+
+                /// \brief Streams the per-chunk backward filters of one lane fan out on.
+                ///
+                /// Filters run one launch per chunk; the latency-bound ones (med's wavefront, the backward scans)
+                /// leave most of the gpu idle that way, several chunks in flight fill it. Created on first use and kept
+                /// for the process, like the pinned staging slots.
+                static const std::array<cudaStream_t, s_filter_streams>& filter_streams(const int device, const size_t lane)
+                {
+                    static std::array<std::array<std::array<cudaStream_t, s_filter_streams>, 4>, 16> streams{};
+                    static std::mutex mutex;
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto& lane_streams = streams[static_cast<size_t>(device) % 16][lane % 4];
+                    if (!lane_streams.front())
+                    {
+                        for (auto& stream : lane_streams)
+                        {
+                            stream = cuda_api::instance().stream_create();
+                        }
+                    }
+                    return lane_streams;
+                }
+
                 /// \brief Split `pending` into batches of at most `max_batch_bytes` (by `bytes_of`).
                 template <typename BytesOf>
                 static std::vector<std::span<const size_t>> split_batches(
@@ -1496,6 +1519,14 @@ NAMESPACE_COMPRESSED_IMAGE
                         device_unfiltered = make_device_buffer_async<std::byte>(total_bytes);
                     }
                     std::vector<const std::byte*> results(indices.size());
+                    const auto& streams = filter_streams(context.gpu_device, lane);
+                    if (any_filters)
+                    {
+                        for (const auto stream : streams)
+                        {
+                            cuda_api::instance().stream_wait_stream(stream, cudaStreamPerThread);
+                        }
+                    }
                     for (size_t g = 0; g < indices.size(); ++g)
                     {
                         const auto& chunk = *chunks[indices[g]];
@@ -1508,10 +1539,18 @@ NAMESPACE_COMPRESSED_IMAGE
                                 device_output.get() + offsets[g],
                                 device_unfiltered.get() + offsets[g],
                                 output.size_bytes(),
-                                chunk.context.row_stride
+                                chunk.context.row_stride,
+                                streams[g % streams.size()]
                             );
                         }
                         results[g] = static_cast<const std::byte*>(result);
+                    }
+                    if (any_filters)
+                    {
+                        for (const auto stream : streams)
+                        {
+                            cuda_api::instance().stream_wait_stream(cudaStreamPerThread, stream);
+                        }
                     }
 
                     // Pageable host outputs go down through the pinned staging slots, one DMA per window when every

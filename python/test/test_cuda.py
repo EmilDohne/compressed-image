@@ -56,7 +56,7 @@ class TestCudaAvailability(unittest.TestCase):
     def test_filters_available(self):
         filters = compressed_image.cuda.filters_available()
         self.assertEqual(
-            set(filters), {"bytedelta", "delta", "fmap", "shuffle", "xordelta"}
+            set(filters), {"bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert"}
         )
         self.assertTrue(all(isinstance(value, bool) for value in filters.values()))
 
@@ -64,7 +64,7 @@ class TestCudaAvailability(unittest.TestCase):
         paths = compressed_image.cuda.library_paths()
         self.assertEqual(
             set(paths),
-            {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta"},
+            {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert"},
         )
         for name, path in paths.items():
             self.assertTrue(path is None or isinstance(path, str), name)
@@ -111,7 +111,7 @@ class TestBuildVariant(unittest.TestCase):
         package_dir = os.path.dirname(os.path.abspath(compressed_image.__file__))
         paths = compressed_image.cuda.library_paths()
         # cudart is only exercised here on the platforms it ships for.
-        expected = {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta"}
+        expected = {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert"}
         for name in expected:
             path = paths[name]
             self.assertIsNotNone(path, f"{name} did not load: {compressed_image.cuda.report()}")

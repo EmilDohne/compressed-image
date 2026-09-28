@@ -153,3 +153,71 @@ TEST_CASE("GPU float pipelines preserve IEEE edge-case bit patterns")
     gpu_edge_cases<float, uint32_t>();
     gpu_edge_cases<Imath::half, uint16_t>();
 }
+
+
+namespace
+{
+    template <typename T>
+    void gpu_filter_roundtrip()
+    {
+        using enum compressed::cuda::enums::filter;
+        using U = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;
+        // Random bits (every sign / NaN / INT_MIN residual) interleaved with runs and smooth ramps; the odd
+        // length leaves a tail that bitshuffle must pass through.
+        std::vector<T> input(2 * compressed::s_default_blocksize / sizeof(T) + 45);
+        uint64_t state = 0x9E3779B97F4A7C15ull;
+        for (size_t i = 0; i < input.size(); ++i)
+        {
+            state = state * 6364136223846793005ull + 1442695040888963407ull;
+            U bits{0};
+            switch (i % 4)
+            {
+            case 0: bits = static_cast<U>(state >> 33); break;
+            case 1: bits = static_cast<U>(i); break;
+            case 2: bits = static_cast<U>(U{1} << (sizeof(U) * 8 - 1)); break; // INT_MIN residuals for signmag
+            default: break;
+            }
+            std::memcpy(&input[i], &bits, sizeof(T));
+        }
+
+        const std::vector<std::vector<compressed::cuda::gpu_filter>> pipelines = {
+            {{zigzag}}, {{signmag}}, {{bitshuffle}}, {{delta}, {zigzag}, {bitshuffle}},
+            {{delta}, {signmag}, {bitshuffle}}, {{delta}, {signmag}, {shuffle}},
+            {{med}}, {{hilbert}}, {{med}, {signmag}, {hilbert}, {bitshuffle}},
+        };
+        const auto codec = compressed::enums::codec::zstd_gpu;
+        // A scanline width that is no multiple of the med strip or the hilbert tile, and a partial last row.
+        constexpr size_t row_stride = 200;
+        auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_blocksize, row_stride);
+        auto compressor_var = compressed::cuda::make_compressor<T>(codec);
+        for (const auto& filters : pipelines)
+        {
+            INFO("pipeline starting ", compressed::cuda::enums::to_string(filters.front().type), " of ",
+                 filters.size(), " typesize ", sizeof(T));
+            std::visit(
+                [&](auto& compressor)
+                {
+                    auto chunk = compressor.compress(std::span<const T>(input), ctx, filters);
+                    std::vector<T> output(input.size());
+                    compressor.decompress(chunk, std::span<T>(output));
+                    CHECK(bit_equal(output, input));
+                },
+                compressor_var
+            );
+        }
+    }
+}
+
+
+TEST_CASE("zigzag, signmag, bitshuffle, med and hilbert round-trip every bit pattern")
+{
+    if (!compressed::cuda::is_available())
+    {
+        MESSAGE("CUDA unavailable, skipping");
+        return;
+    }
+    gpu_filter_roundtrip<uint8_t>();
+    gpu_filter_roundtrip<uint16_t>();
+    gpu_filter_roundtrip<uint32_t>();
+    gpu_filter_roundtrip<float>();
+}
