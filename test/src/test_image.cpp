@@ -7,7 +7,6 @@
 
 #include <OpenImageIO/half.h>
 
-#define _COMPRESSED_PROFILE 1
 #include <compressed/image.h>
 #include <compressed/ranges.h>
 

@@ -9,7 +9,6 @@
 #include <format>
 #include <mutex>
 
-#define _COMPRESSED_PROFILE 1
 #include "compressed/detail/scoped_timer.h"
 
 struct test_log_reporter : public doctest::ConsoleReporter

@@ -8,7 +8,6 @@ target_link_libraries(compressed_image INTERFACE
         blosc2_static
         compressed::blosc2_include
         nlohmann_json
-        OpenImageIO::OpenImageIO
         compressed::cudart_headers
         compressed::nvcomp_headers
         spdlog::spdlog_header_only
@@ -33,7 +32,9 @@ if (MSVC)
     target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX)
 endif ()
 
+# OpenImageIO is optional: without it the headers compile without read()/write().
 if (COMPRESSED_IMAGE_HAVE_OIIO)
+    target_link_libraries(compressed_image INTERFACE OpenImageIO::OpenImageIO)
     target_compile_definitions(compressed_image INTERFACE COMPRESSED_IMAGE_OIIO_AVAILABLE)
 endif ()
 

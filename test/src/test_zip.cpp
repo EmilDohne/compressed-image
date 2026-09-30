@@ -2,7 +2,6 @@
 
 #include <vector>
 #include <algorithm>
-#define _COMPRESSED_PROFILE 1
 #include <compressed/ranges.h>
 
 #include "util.h"

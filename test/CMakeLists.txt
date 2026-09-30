@@ -8,6 +8,9 @@ if (MSVC)
    target_compile_options(compressed_image_test PRIVATE /MP /utf-8 /bigobj)
 endif ()
 target_link_libraries(compressed_image_test PRIVATE compressed_image)
+# Profiling (a chrome://tracing results.json next to the tests) on in every test translation unit alike: a per-file
+# define would give the library's inline functions different definitions in different files.
+target_compile_definitions(compressed_image_test PRIVATE _COMPRESSED_PROFILE=1)
 target_link_libraries(compressed_image_test PRIVATE doctest)
 
 include(CTest)

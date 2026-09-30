@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <string>
 
-#define _COMPRESSED_PROFILE 1
 #include <compressed/containers/chunk_span.h>
 
 #include "util.h"

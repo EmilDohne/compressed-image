@@ -17,8 +17,9 @@ project(CompressedImageBuild)
 # Options
 #########################################################################################
 
-# If we are compiling from this source tree, automatically turn on all the options. This behavior can be disabled
-# by passing -D_COMPRESSED_MAIN_PROJECT=OFF while compiling.
+# If we are compiling from this source tree, every option below defaults to ON. Each one can still be overridden on
+# the command line (e.g. -DCOMPRESSED_IMAGE_BUILD_DOCS=OFF), and -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF turns the
+# main-project defaults off altogether.
 set(_COMPRESSED_MAIN_PROJECT OFF)
 option(
         COMPRESSED_DETERMINE_MAIN_PROJECT
@@ -32,25 +33,14 @@ else ()
     set(_COMPRESSED_MAIN_PROJECT OFF)
 endif ()
 
-if (_COMPRESSED_MAIN_PROJECT)
-    set(COMPRESSED_IMAGE_USE_VCPKG ON)
-    set(COMPRESSED_IMAGE_BUILD_TESTS ON)
-    set(COMPRESSED_IMAGE_BUILD_EXAMPLES ON)
-    set(COMPRESSED_IMAGE_BUILD_PYTHON ON)
-    set(COMPRESSED_IMAGE_BUILD_DOCS ON)
-    set(COMPRESSED_IMAGE_BUILD_BENCHMARKS ON)
-    set(COMPRESSED_IMAGE_EXTENDED_WARNINGS ON)
-    set(COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS ON)
-endif ()
-
-option(COMPRESSED_IMAGE_USE_VCPKG "Whether to use the submodule version of vcpkg to resolve the dependencies instead of system libraries." OFF)
-option(COMPRESSED_IMAGE_EXTENDED_WARNINGS "Whether to compile with extended warnings (-Wextra, -Werror etc.)" OFF)
+option(COMPRESSED_IMAGE_USE_VCPKG "Whether to use the submodule version of vcpkg to resolve the dependencies instead of system libraries." ${_COMPRESSED_MAIN_PROJECT})
+option(COMPRESSED_IMAGE_EXTENDED_WARNINGS "Whether to compile with extended warnings (-Wextra, -Werror etc.)" ${_COMPRESSED_MAIN_PROJECT})
 option(COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS "Whether to compile the CUDA filter kernels ran prior to compression/decompression." ON)
-option(COMPRESSED_IMAGE_BUILD_TESTS OFF)
-option(COMPRESSED_IMAGE_BUILD_EXAMPLES OFF)
-option(COMPRESSED_IMAGE_BUILD_DOCS OFF)
-option(COMPRESSED_IMAGE_BUILD_BENCHMARKS OFF)
-option(COMPRESSED_IMAGE_BUILD_PYTHON OFF)
+option(COMPRESSED_IMAGE_BUILD_TESTS "Whether to build the C++ tests." ${_COMPRESSED_MAIN_PROJECT})
+option(COMPRESSED_IMAGE_BUILD_EXAMPLES "Whether to build the examples." ${_COMPRESSED_MAIN_PROJECT})
+option(COMPRESSED_IMAGE_BUILD_DOCS "Whether to build the documentation (needs Doxygen and Sphinx)." ${_COMPRESSED_MAIN_PROJECT})
+option(COMPRESSED_IMAGE_BUILD_BENCHMARKS "Whether to build the benchmarks." ${_COMPRESSED_MAIN_PROJECT})
+option(COMPRESSED_IMAGE_BUILD_PYTHON "Whether to build the python bindings." ${_COMPRESSED_MAIN_PROJECT})
 
 option(_COMPRESSED_IMAGE_SANITIZE_FLAGS "Internal CI flag for enabling sanitizer builds" OFF)
 
