@@ -96,6 +96,29 @@ NAMESPACE_COMPRESSED_IMAGE
                     size_t row_stride = 0,
                     cudaStream_t stream = cudaStreamPerThread) const;
 
+                /// \brief Run the filter over every segment of a batch buffer in one launch.
+                ///
+                /// Segment s is segments.lengths[s] bytes at byte segments.offsets[s] of both buffers and is filtered
+                /// exactly like a buffer of its own (see detail::segmented_filter_function_t).
+                ///
+                /// \return false if the plugin predates the segmented entry points; filter segment by segment then.
+                bool forward_segments(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    size_t typesize,
+                    size_t row_stride,
+                    cudaStream_t stream) const;
+
+                /// \brief The backward filter over every segment of a batch buffer, see forward_segments.
+                bool backward_segments(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    size_t typesize,
+                    size_t row_stride,
+                    cudaStream_t stream) const;
+
                 /// Singleton, so no copy, move, etc.
                 xordelta(const xordelta&) = delete;
                 xordelta& operator=(const xordelta&) = delete;
@@ -112,6 +135,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 detail::filter_function_t forward_fn_ = nullptr;
                 detail::filter_function_t backward_fn_ = nullptr;
+                detail::segmented_filter_function_t forward_segments_fn_ = nullptr;
+                detail::segmented_filter_function_t backward_segments_fn_ = nullptr;
             };
 
             // ##########################################################################
@@ -140,6 +165,44 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 plugin_call(backward_fn_, "run_xor_delta_backward", d_input, d_output, length, typesize, row_stride, stream);
+            }
+
+            inline bool xordelta::forward_segments(
+                const uint8_t* d_input,
+                uint8_t* d_output,
+                const detail::device_segments& segments,
+                size_t typesize,
+                size_t row_stride,
+                cudaStream_t stream) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                if (!forward_segments_fn_)
+                {
+                    return false;
+                }
+                plugin_call(forward_segments_fn_, "run_xor_delta_forward_segments", d_input, d_output, segments.offsets,
+                            segments.lengths, segments.count, segments.max_length, segments.span, typesize, row_stride,
+                            stream);
+                return true;
+            }
+
+            inline bool xordelta::backward_segments(
+                const uint8_t* d_input,
+                uint8_t* d_output,
+                const detail::device_segments& segments,
+                size_t typesize,
+                size_t row_stride,
+                cudaStream_t stream) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                if (!backward_segments_fn_)
+                {
+                    return false;
+                }
+                plugin_call(backward_segments_fn_, "run_xor_delta_backward_segments", d_input, d_output, segments.offsets,
+                            segments.lengths, segments.count, segments.max_length, segments.span, typesize, row_stride,
+                            stream);
+                return true;
             }
 
             template <typename Func, typename... Args>
@@ -175,13 +238,18 @@ NAMESPACE_COMPRESSED_IMAGE
                 this->forward_fn_ = proc::get_symbol<decltype(this->forward_fn_)>(
                     handle_,
                     "run_xor_delta_forward",
-                    std::string(detail::delta::s_plugin_name)
+                    std::string(detail::xordelta::s_plugin_name)
                 );
                 this->backward_fn_ = proc::get_symbol<decltype(this->backward_fn_)>(
                     handle_,
                     "run_xor_delta_backward",
-                    std::string(detail::delta::s_plugin_name)
+                    std::string(detail::xordelta::s_plugin_name)
                 );
+                // Optional: a plugin that predates them is filtered chunk by chunk.
+                this->forward_segments_fn_ = detail::optional_symbol<detail::segmented_filter_function_t>(
+                    handle_, "run_xor_delta_forward_segments", detail::xordelta::s_plugin_name);
+                this->backward_segments_fn_ = detail::optional_symbol<detail::segmented_filter_function_t>(
+                    handle_, "run_xor_delta_backward_segments", detail::xordelta::s_plugin_name);
             }
         }
     } // namespace cuda

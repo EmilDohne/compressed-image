@@ -137,6 +137,50 @@ class TestCudaArrays(unittest.TestCase):
         for out, expected in zip(outs, channels):
             np.testing.assert_array_equal(_bits(out.to_numpy()), _bits(expected))
 
+    def test_numpy_decompress_into(self):
+        for dtype in DTYPES:
+            for codec in CODECS:
+                with self.subTest(dtype=np.dtype(dtype).name, codec=str(codec)):
+                    channels = [_pattern(SHAPE, dtype, 1), np.full(SHAPE, 7, dtype), _pattern(SHAPE, dtype, 2)]
+                    image = compressed_image.Image(
+                        dtype, channels, SHAPE[1], SHAPE[0], compression_codec=codec, chunk_size=65536
+                    )
+                    outs = [np.empty(SHAPE, dtype) for _ in channels]
+                    image.decompress_into(outs)
+                    for out, expected in zip(outs, channels):
+                        np.testing.assert_array_equal(_bits(out), _bits(expected))
+                    image.decompress_into(outs)  # reused buffers
+                    for out, expected in zip(outs, channels):
+                        np.testing.assert_array_equal(_bits(out), _bits(expected))
+                    for got, expected in zip(image.get_decompressed(), channels):
+                        np.testing.assert_array_equal(_bits(got), _bits(expected))
+
+                    out = np.empty(SHAPE, dtype)
+                    image.channel(2).decompress_into(out)
+                    np.testing.assert_array_equal(_bits(out), _bits(channels[2]))
+                    np.testing.assert_array_equal(_bits(image.channel(2).get_decompressed()), _bits(channels[2]))
+
+    def test_invalid_numpy_arguments(self):
+        channels = [_pattern(SHAPE, np.float32, 5), _pattern(SHAPE, np.float32, 6)]
+        image = compressed_image.Image(
+            np.float32, channels, SHAPE[1], SHAPE[0], compression_codec=compressed_image.Codec.zstd_gpu
+        )
+        channel = image.channel(0)
+        with self.assertRaises(TypeError):
+            channel.decompress_into(np.empty(SHAPE, np.float64))
+        with self.assertRaises(ValueError):
+            channel.decompress_into(np.empty((10, 10), np.float32))
+        with self.assertRaises(ValueError):
+            channel.decompress_into(np.empty((SHAPE[1], SHAPE[0]), np.float32).T)  # not C-contiguous
+        readonly = np.empty(SHAPE, np.float32)
+        readonly.flags.writeable = False
+        with self.assertRaises(ValueError):
+            channel.decompress_into(readonly)
+        with self.assertRaises(ValueError):
+            image.decompress_into([np.empty(SHAPE, np.float32)])  # one array for two channels
+        with self.assertRaises(TypeError):
+            image.decompress_into([np.empty(SHAPE, np.float32), DeviceArray(SHAPE, np.float32)])  # mixed
+
     def test_invalid_arguments(self):
         source = _pattern(SHAPE, np.float32, 4)
         with self.assertRaises(TypeError):

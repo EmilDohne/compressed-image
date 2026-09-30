@@ -1,15 +1,16 @@
 #pragma once
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
-#include <format>
+#include <cstdint>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -26,135 +27,21 @@
 namespace
 NAMESPACE_COMPRESSED_IMAGE
 {
-    template <typename T>
-    struct fitted_buffer
+    namespace detail
     {
-        fitted_buffer() = default;
+        /// Bytes of consecutive gpu chunks the channel iterator decompresses, and compresses back, per call. A single
+        /// chunk (1 MB = 16-32 nvcomp blocks) is far too few blocks for a gpu: one at a time the zstd kernels ran at
+        /// ~0.4 GB/s, latency bound.
+        inline constexpr size_t s_iterator_window_bytes = size_t{32} << 20;
+    }
 
-        explicit fitted_buffer(size_t initial_size, bool requires_pinning)
-        {
-            m_buffer.resize(initial_size);
-            m_size = initial_size;
-            m_requires_pinning = requires_pinning;
-            apply_pinning();
-        }
-
-        std::span<T> get()
-        {
-            return std::span<T>(m_buffer.begin(), m_buffer.begin() + m_size);
-        }
-
-        std::span<const T> get() const
-        {
-            return std::span<const T>(m_buffer.begin(), m_buffer.begin() + m_size);
-        }
-
-        void reset()
-        {
-            m_size = m_buffer.size();
-            m_is_fitted = false;
-        }
-
-        void ensure_capacity(size_t capacity)
-        {
-            if (capacity > m_buffer.size())
-            {
-                const bool will_reallocate = capacity > m_buffer.capacity();
-                if (will_reallocate)
-                {
-                    remove_pinning();
-                }
-
-                m_buffer.resize(capacity);
-
-                // Re-pin the newly allocated memory block.
-                if (will_reallocate)
-                {
-                    apply_pinning();
-                }
-            }
-
-            if (!m_is_fitted)
-            {
-                m_size = m_buffer.size();
-            }
-        }
-
-        void refit(size_t new_size)
-        {
-            if (new_size > m_buffer.size())
-            {
-                throw std::invalid_argument(
-                    std::format("New size exceeds buffer capacity. Maximum size is {:L}", m_buffer.size())
-                );
-            }
-            m_size = new_size;
-            m_is_fitted = true;
-        }
-
-        size_t capacity() const noexcept
-        {
-            return m_buffer.size();
-        }
-
-        void pin()
-        {
-            if (!m_is_pinned)
-            {
-                m_is_pinned = true;
-                apply_pinning();
-            }
-        }
-
-        void unpin()
-        {
-            if (m_is_pinned)
-            {
-                m_is_pinned = false;
-                remove_pinning();
-            }
-        }
-
-        [[nodiscard]] bool is_pinned() const noexcept
-        {
-            return m_is_pinned;
-        }
-
-    private:
-        util::default_init_vector<T> m_buffer;
-
-        std::optional<NAMESPACE_COMPRESSED_IMAGE::cuda::scoped_host_pinner> m_pinner;
-        bool m_requires_pinning = false;
-        bool m_is_pinned = false;
-
-        bool m_is_fitted = false;
-        size_t m_size = 0;
-
-        void apply_pinning()
-        {
-            if (!m_requires_pinning)
-            {
-                return;
-            }
-
-            if (m_is_pinned && m_buffer.capacity() > 0)
-            {
-                // Pin based on capacity(), not size(), to ensure the entire underlying
-                // allocation block is registered. If the vector resizes without reallocating,
-                // the new elements will already be properly pinned.
-                m_pinner.emplace(
-                    static_cast<void*>(m_buffer.data()),
-                    m_buffer.capacity() * sizeof(T)
-                );
-            }
-        }
-
-        void remove_pinning()
-        {
-            m_pinner.reset();
-        }
-    };
-
+    /// Forward iterator over the decompressed chunks of a channel.
+    ///
+    /// Chunks are decompressed a window at a time: `detail::s_iterator_window_bytes` of gpu chunks in one batched
+    /// call, or one cpu chunk. While the caller works on one window the next one is already decompressed in the
+    /// background, and the modified chunks of the previous one are compressed back in the background: up to three
+    /// windows are held at once. The mutable iterator stores its modifications once the iteration moves past the last chunk or the
+    /// iterator (with all its copies) is destroyed, earlier ones may still be in flight until then.
     template <typename T>
     struct channel_iterator
     {
@@ -199,49 +86,27 @@ NAMESPACE_COMPRESSED_IMAGE
         {
         }
 
-        ~channel_iterator()
-        {
-            if constexpr (!std::is_const_v<T>)
-            {
-                try
-                {
-                    flush();
-                }
-                catch (...)
-                {
-                    // Iterators must not throw from destructors.
-                }
-            }
-        }
-
         value_type operator*()
         {
             ensure_dereferenceable();
-            load_current_chunk();
-
-            if constexpr (!std::is_const_v<T>)
-            {
-                m_state->dirty = true;
-            }
-
-            return m_state->current_chunk;
+            return m_state->load(m_state->chunk_index);
         }
 
         channel_iterator& operator++()
         {
             ensure_state();
 
-            if constexpr (!std::is_const_v<T>)
-            {
-                flush();
-            }
-
             if (m_state->chunk_index < m_state->num_chunks)
             {
                 ++m_state->chunk_index;
             }
 
-            m_state->loaded = false;
+            // Past the last chunk: store everything now, so the channel holds the result as soon as the loop ends
+            // rather than when the iterator is destroyed.
+            if (m_state->chunk_index == m_state->num_chunks)
+            {
+                m_state->finish();
+            }
             return *this;
         }
 
@@ -268,6 +133,17 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
     private:
+        using buffer_type = util::default_init_vector<storage_type>;
+
+        /// Decompressed chunks [begin, end) of the channel.
+        struct window
+        {
+            size_t begin = 0;
+            size_t end = 0;
+            std::vector<buffer_type> buffers;
+            std::vector<uint8_t> dirty;
+        };
+
         struct state
         {
             state(
@@ -293,12 +169,28 @@ NAMESPACE_COMPRESSED_IMAGE
                   compression_level(compression_level_),
                   num_threads(num_threads_),
                   block_size(block_size_),
-                  chunk_size(chunk_size_)
+                  chunk_size(chunk_size_),
+                  // Cpu chunks are one blosc2 call on all threads each: a window of several only costs memory.
+                  window_chunks(
+                      enums::is_gpu_codec(codec_)
+                          ? std::max<size_t>(1, detail::s_iterator_window_bytes / std::max<size_t>(1, chunk_size_))
+                          : 1
+                  )
             {
-                if (enums::is_gpu_codec(codec))
+            }
+
+            state(const state&) = delete;
+            state& operator=(const state&) = delete;
+
+            ~state()
+            {
+                try
                 {
-                    this->decompressed_buffer = fitted_buffer<storage_type>{size_t{}, true};
-                    this->compressed_buffer = fitted_buffer<std::byte>{size_t{}, true};
+                    finish();
+                }
+                catch (...)
+                {
+                    // Iterators must not throw from destructors.
                 }
             }
 
@@ -313,14 +205,309 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t num_threads = 1;
             size_t block_size = 0;
             size_t chunk_size = 0;
-
-            fitted_buffer<storage_type> decompressed_buffer{};
-            fitted_buffer<std::byte> compressed_buffer{};
-            value_type current_chunk{};
+            size_t window_chunks = 1;
 
             std::optional<compression_context_var> context{};
-            bool loaded = false;
-            bool dirty = false;
+
+            window current{};
+            window spare{};                   ///< Buffers of a finished window, reused by the next read.
+            std::future<window> prefetch{};   ///< The window after `current`, being decompressed.
+            std::future<window> writeback{};  ///< The window before `current`, being compressed back.
+
+            /// The chunk at `index`, decompressed; the mutable iterator marks it modified.
+            value_type load(const size_t index)
+            {
+                if (index < current.begin || index >= current.end)
+                {
+                    advance(index);
+                }
+
+                const size_t slot = index - current.begin;
+                if constexpr (!std::is_const_v<T>)
+                {
+                    current.dirty[slot] = true;
+                }
+                auto& buffer = current.buffers[slot];
+                return value_type(
+                    std::span<T>(buffer.data(), buffer.size()),
+                    width,
+                    height,
+                    index,
+                    chunk_size / sizeof(storage_type)
+                );
+            }
+
+            /// Wait for the background work, then store the modified chunks of the current window.
+            void finish()
+            {
+                if (prefetch.valid())
+                {
+                    prefetch.get();
+                }
+                if (writeback.valid())
+                {
+                    writeback.get();
+                }
+                current = store(std::move(current));
+            }
+
+        private:
+            /// Make the window holding `index` current: the previous one goes to the background writeback, the
+            /// prefetched one (or a synchronous read if the caller skipped past it) becomes current, and the read of
+            /// the window after it starts.
+            void advance(const size_t index)
+            {
+                ensure_context();
+
+                // At most one writeback in flight: bounds the iterator to three windows.
+                if (writeback.valid())
+                {
+                    recycle(writeback.get());
+                }
+                if (std::ranges::find(current.dirty, uint8_t{1}) != current.dirty.end())
+                {
+                    writeback = std::async(
+                        std::launch::async,
+                        [this, w = std::move(current)]() mutable
+                        {
+                            return store(std::move(w));
+                        }
+                    );
+                }
+                else
+                {
+                    recycle(std::move(current));
+                }
+                current = {};
+
+                if (prefetch.valid())
+                {
+                    window next = prefetch.get();
+                    if (index >= next.begin && index < next.end)
+                    {
+                        current = std::move(next);
+                    }
+                    else
+                    {
+                        recycle(std::move(next));
+                    }
+                }
+                if (current.buffers.empty())
+                {
+                    current = read(index, std::exchange(spare.buffers, {}));
+                }
+
+                if (current.end < num_chunks)
+                {
+                    prefetch = std::async(
+                        std::launch::async,
+                        [this, begin = current.end, buffers = std::exchange(spare.buffers, {})]() mutable
+                        {
+                            return read(begin, std::move(buffers));
+                        }
+                    );
+                }
+            }
+
+            /// Keep the buffers of a window no longer in use for the next read.
+            void recycle(window w)
+            {
+                if (spare.buffers.empty())
+                {
+                    spare = std::move(w);
+                }
+            }
+
+            /// Decompress the window starting at chunk `begin` into `buffers` (reused where large enough), every gpu
+            /// chunk of it in one batched call.
+            window read(const size_t begin, std::vector<buffer_type> buffers) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                window w;
+                w.begin = begin;
+                w.end = std::min(begin + window_chunks, num_chunks);
+                w.dirty.assign(w.end - w.begin, 0);
+                buffers.resize(w.end - w.begin);
+
+                std::vector<const cuda::compressed_chunk<storage_type>*> gpu_chunks;
+                std::vector<std::span<storage_type>> gpu_outputs;
+                std::visit(
+                    [&](const auto& _schunk)
+                    {
+                        for (size_t idx = w.begin; idx < w.end; ++idx)
+                        {
+                            auto& buffer = buffers[idx - w.begin];
+                            buffer.resize(_schunk.chunk_elements(idx));
+                            if (const auto* chunk = compressed_gpu_chunk(_schunk, idx))
+                            {
+                                gpu_chunks.push_back(chunk);
+                                gpu_outputs.emplace_back(buffer);
+                            }
+                            else if (_schunk.is_gpu_chunk(idx))
+                            {
+                                // A lazy (single value) gpu chunk: filled on the host.
+                                _schunk.chunk(std::span<storage_type>(buffer), idx);
+                            }
+                            else
+                            {
+                                // Cpu codecs; the lazy chunks of a gpu channel are cpu chunks too and never touch the
+                                // (then missing) blosc2 context.
+                                _schunk.chunk(decompression_context(), std::span<storage_type>(buffer), idx);
+                            }
+                        }
+                    },
+                    *schunk
+                );
+
+                if (!gpu_chunks.empty())
+                {
+                    cuda::device_guard guard(gpu_chunks.front()->context.gpu_device);
+                    auto compressor = cuda::make_compressor<storage_type>(codec);
+                    std::visit(
+                        [&](auto& _compressor)
+                        {
+                            _compressor.decompress_batch(
+                                std::span<const cuda::compressed_chunk<storage_type>* const>(gpu_chunks),
+                                std::span<const std::span<storage_type>>(gpu_outputs)
+                            );
+                        },
+                        compressor
+                    );
+                }
+                w.buffers = std::move(buffers);
+                return w;
+            }
+
+            /// Compress the modified chunks of `w` back into the schunk, gpu chunks in one batched call. Returns `w`
+            /// (now clean) so its buffers can be reused.
+            window store(window w)
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                std::vector<size_t> slots;
+                for (size_t slot = 0; slot < w.dirty.size(); ++slot)
+                {
+                    if (w.dirty[slot])
+                    {
+                        slots.push_back(slot);
+                    }
+                }
+                if (slots.empty())
+                {
+                    return w;
+                }
+
+                if (const auto* gpu = std::get_if<gpu_compression_context>(&*context))
+                {
+                    std::vector<std::span<const storage_type>> inputs;
+                    for (const size_t slot : slots)
+                    {
+                        inputs.emplace_back(w.buffers[slot]);
+                    }
+                    cuda::device_guard guard(gpu->ctx.gpu_device);
+                    std::vector<cuda::compressed_chunk<storage_type>> chunks;
+                    auto compressor = cuda::make_compressor<storage_type>(codec);
+                    std::visit(
+                        [&](auto& _compressor)
+                        {
+                            chunks = _compressor.compress_batch(
+                                std::span<const std::span<const storage_type>>(inputs),
+                                gpu->ctx
+                            );
+                        },
+                        compressor
+                    );
+                    std::visit(
+                        [&](auto& _schunk)
+                        {
+                            for (size_t i = 0; i < slots.size(); ++i)
+                            {
+                                _schunk.set_chunk(std::move(chunks[i]), w.begin + slots[i]);
+                            }
+                        },
+                        *schunk
+                    );
+                }
+                else
+                {
+                    auto& compression_ctx = std::get<cpu_compression_context>(*context).compression_ctx;
+                    std::visit(
+                        [&](auto& _schunk)
+                        {
+                            for (const size_t slot : slots)
+                            {
+                                _schunk.set_chunk(
+                                    compression_ctx,
+                                    std::span<storage_type>(w.buffers[slot]),
+                                    w.begin + slot,
+                                    false
+                                );
+                            }
+                        },
+                        *schunk
+                    );
+                }
+                std::ranges::fill(w.dirty, uint8_t{0});
+                return w;
+            }
+
+            /// The compressed gpu chunk at `index`, nullptr for cpu chunks.
+            static const cuda::compressed_chunk<storage_type>* compressed_gpu_chunk(
+                const detail::schunk<storage_type>& _schunk,
+                const size_t index
+            )
+            {
+                return _schunk.gpu_chunk_at(index);
+            }
+
+            /// The compressed gpu chunk at `index`, nullptr for cpu chunks and lazy (single value) ones.
+            static const cuda::compressed_chunk<storage_type>* compressed_gpu_chunk(
+                const detail::lazy_schunk<storage_type>& _schunk,
+                const size_t index
+            )
+            {
+                const auto* chunk = _schunk.gpu_chunk_at(index);
+                return chunk ? std::get_if<detail::gpu_chunk<storage_type>>(&chunk->value) : nullptr;
+            }
+
+            /// The blosc2 decompression context, nullptr with a gpu codec.
+            blosc2::context_raw_ptr decompression_context() const
+            {
+                const auto* cpu = std::get_if<cpu_compression_context>(&*context);
+                return cpu ? cpu->decompression_ctx.get() : nullptr;
+            }
+
+            /// Create the (de)compression context on the iterating thread, before any background work uses it.
+            void ensure_context()
+            {
+                if (context.has_value())
+                {
+                    return;
+                }
+
+                if (enums::is_gpu_codec(codec))
+                {
+                    context = gpu_compression_context{
+                        .ctx = cuda::make_compression_context<storage_type>(
+                            codec,
+                            cuda::current_device(),
+                            block_size,
+                            width
+                        )
+                    };
+                    return;
+                }
+
+                context = cpu_compression_context{
+                    .compression_ctx = blosc2::create_compression_context<storage_type>(
+                        num_threads,
+                        codec,
+                        compression_level,
+                        block_size
+                    ),
+                    .decompression_ctx = blosc2::create_decompression_context(num_threads),
+                    .nthreads = num_threads
+                };
+            }
         };
 
         std::shared_ptr<state> m_state{};
@@ -341,177 +528,6 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::out_of_range("Cannot dereference end channel iterator.");
             }
-        }
-
-        void ensure_context()
-        {
-            ensure_state();
-
-            if (m_state->context.has_value())
-            {
-                return;
-            }
-
-            const int gpu_device = enums::is_gpu_codec(m_state->codec) ? cuda::current_device() : 0;
-            m_state->context = create_context(
-                m_state->codec,
-                m_state->num_threads,
-                m_state->compression_level,
-                m_state->block_size,
-                gpu_device,
-                m_state->width
-            );
-        }
-
-        void load_current_chunk()
-        {
-            if (m_state->loaded)
-            {
-                return;
-            }
-
-            ensure_context();
-
-            const size_t chunk_elems = std::visit(
-                [&](const auto& schunk)
-                {
-                    return schunk.chunk_elements(m_state->chunk_index);
-                },
-                *m_state->schunk
-            );
-            const size_t schunk_total = std::visit(
-                [&](const auto& schunk)
-                {
-                    return schunk.size();
-                },
-                *m_state->schunk
-            );
-
-            size_t max_chunk_elems = m_state->chunk_size / sizeof(storage_type);
-            // Optimize for small chunks by allocating at most what is held in total.
-            max_chunk_elems = std::min(max_chunk_elems, schunk_total);
-
-            m_state->decompressed_buffer.ensure_capacity(max_chunk_elems);
-            m_state->decompressed_buffer.refit(chunk_elems);
-
-            auto writable_buffer = m_state->decompressed_buffer.get();
-
-            std::visit(
-                [&](const auto& schunk)
-                {
-                    if (enums::is_gpu_codec(m_state->codec))
-                    {
-                        schunk.chunk(writable_buffer, m_state->chunk_index);
-                    }
-                    else
-                    {
-                        auto& cpu_context = std::get<cpu_compression_context>(*m_state->context);
-                        schunk.chunk(cpu_context.decompression_ctx.get(), writable_buffer, m_state->chunk_index);
-                    }
-                },
-                *m_state->schunk
-            );
-
-            if constexpr (std::is_const_v<T>)
-            {
-                m_state->current_chunk = value_type(
-                    std::span<const storage_type>(writable_buffer.data(), writable_buffer.size()),
-                    m_state->width,
-                    m_state->height,
-                    m_state->chunk_index,
-                    m_state->chunk_size / sizeof(storage_type)
-                );
-            }
-            else
-            {
-                m_state->current_chunk = value_type(
-                    writable_buffer,
-                    m_state->width,
-                    m_state->height,
-                    m_state->chunk_index,
-                    m_state->chunk_size / sizeof(storage_type)
-                );
-            }
-
-            m_state->loaded = true;
-            m_state->dirty = false;
-        }
-
-        void flush()
-        {
-            if constexpr (std::is_const_v<T>)
-            {
-                return;
-            }
-            else
-            {
-                if (!m_state || !m_state->loaded || !m_state->dirty || m_state->chunk_index >= m_state->num_chunks)
-                {
-                    return;
-                }
-
-                ensure_context();
-
-                auto buffer = m_state->decompressed_buffer.get();
-
-                std::visit(
-                    [&](auto& schunk)
-                    {
-                        if (buffer.size() != schunk.chunk_elements(m_state->chunk_index))
-                        {
-                            throw std::invalid_argument(
-                                std::format(
-                                    "Invalid iterator chunk buffer size. Expected {} elements, got {}.",
-                                    schunk.chunk_elements(m_state->chunk_index),
-                                    buffer.size()
-                                )
-                            );
-                        }
-
-                        if (enums::is_gpu_codec(m_state->codec))
-                        {
-                            auto& gpu_context = std::get<gpu_compression_context>(*m_state->context);
-                            schunk.set_chunk(gpu_context.ctx, buffer, m_state->chunk_index);
-                        }
-                        else
-                        {
-                            auto& cpu_context = std::get<cpu_compression_context>(*m_state->context);
-                            schunk.set_chunk(cpu_context.compression_ctx, buffer, m_state->chunk_index);
-                        }
-                    },
-                    *m_state->schunk
-                );
-
-                m_state->dirty = false;
-            }
-        }
-
-        static compression_context_var create_context(
-            const enums::codec codec,
-            const size_t num_threads,
-            const size_t compression_level,
-            const size_t block_size,
-            const int gpu_device,
-            const size_t row_stride = 0
-        )
-        {
-            if (enums::is_gpu_codec(codec))
-            {
-                return gpu_compression_context{
-                    .ctx = cuda::make_compression_context<storage_type>(codec, gpu_device, block_size, row_stride)
-                };
-            }
-
-            return cpu_compression_context{
-                .compression_ctx = blosc2::create_compression_context<storage_type>(
-                    num_threads,
-                    codec,
-                    static_cast<uint8_t>(compression_level),
-                    block_size
-                ),
-                .decompression_ctx = blosc2::create_decompression_context(num_threads),
-                .nthreads = num_threads
-            };
         }
     };
 } // NAMESPACE_COMPRESSED_IMAGE

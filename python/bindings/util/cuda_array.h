@@ -3,11 +3,13 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <Imath/half.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
 #include <compressed/cuda/memory.h>
@@ -157,5 +159,48 @@ namespace compressed_py
         else if constexpr (std::is_floating_point_v<T>) return std::format("f{}", sizeof(T));
         else if constexpr (std::is_signed_v<T>) return std::format("i{}", sizeof(T));
         else return std::format("u{}", sizeof(T));
+    }
+
+    /// \brief Whether `obj` is a host (numpy) array rather than a CUDA array, i.e. takes the host path of
+    /// decompress_into.
+    inline bool is_host_array(const py::handle& obj)
+    {
+        return !py::hasattr(obj, "__cuda_array_interface__") && py::isinstance<py::array>(obj);
+    }
+
+    /// \brief View a numpy array as a host output buffer of `count` elements of T.
+    ///
+    /// No conversion or copy: the array must already have the exact dtype, be C-contiguous and writeable.
+    ///
+    /// \throws TypeError on a dtype mismatch, ValueError for a wrong size, big-endian, non-contiguous or read-only
+    ///         array.
+    template <typename T>
+    std::span<T> host_array_span(const py::handle& obj, size_t count, std::string_view what)
+    {
+        auto array = py::reinterpret_borrow<py::array>(obj);
+        const auto typestr = py::str(array.dtype().attr("str")).cast<std::string>();
+        if (!typestr.empty() && typestr[0] == '>')
+        {
+            throw py::value_error(std::format("{}: big-endian arrays ('{}') are not supported", what, typestr));
+        }
+        if (typestr.substr(1) != typestr_of<T>())
+        {
+            throw py::type_error(
+                std::format("{}: the output dtype '{}' does not match the stored '{}'", what, typestr, typestr_of<T>())
+            );
+        }
+        if (!(array.flags() & py::array::c_style))
+        {
+            throw py::value_error(std::format("{}: the array must be C-contiguous", what));
+        }
+        if (!array.writeable())
+        {
+            throw py::value_error(std::format("{}: the output array is read-only", what));
+        }
+        if (static_cast<size_t>(array.size()) != count)
+        {
+            throw py::value_error(std::format("{}: expected {} elements, got {}", what, count, array.size()));
+        }
+        return std::span<T>(static_cast<T*>(array.mutable_data()), count);
     }
 } // compressed_py

@@ -394,9 +394,20 @@ namespace compressed_py
 				});
 		}
 
-		/// Decompress the channel into a CUDA array of the same dtype and width * height elements.
+		/// Decompress the channel into a numpy or CUDA array of the same dtype and width * height elements.
 		void decompress_into(const py::object& out) const
 		{
+			if (is_host_array(out))
+			{
+				std::visit([&](auto&& ch_ptr)
+					{
+						using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
+						const auto span = host_array_span<T>(out, ch_ptr->width() * ch_ptr->height(), "Channel.decompress_into");
+						py::gil_scoped_release release;
+						ch_ptr->get_decompressed(span);
+					}, base_variant_class::m_ClassVariant);
+				return;
+			}
 			const auto cuda = parse_cuda_array(out, true, "Channel.decompress_into");
 			std::visit([&](auto&& ch_ptr)
 				{
@@ -424,10 +435,15 @@ namespace compressed_py
 		{
 			return std::visit([](auto&& ch_ptr) -> py::array
 				{
-					auto decompressed = ch_ptr->get_decompressed();
-
-					// This will handle converting it into a 2d numpy array.
-					return py_img_util::to_py_array(std::move(decompressed), ch_ptr->width(), ch_ptr->height());
+					using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
+					// numpy leaves new arrays uninitialized, so the decoder is the first to touch the memory.
+					py::array_t<T> result({ ch_ptr->height(), ch_ptr->width() });
+					const auto span = std::span<T>(result.mutable_data(), ch_ptr->width() * ch_ptr->height());
+					{
+						py::gil_scoped_release release;
+						ch_ptr->get_decompressed(span);
+					}
+					return result;
 				}, base_variant_class::m_ClassVariant);
 		}
 

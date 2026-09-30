@@ -14,7 +14,9 @@ Entry point for the various compressors of nvcomp
 #include <vector>
 #include <cstring>
 #include <numeric>
+#include <algorithm>
 #include <execution>
+#include <future>
 
 #include <nvcomp.h>
 #include <nvcomp/lz4.h>
@@ -284,22 +286,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     if (!data.empty())
                     {
                         _COMPRESSED_PROFILE_SCOPE("chunk_constant");
-                        const T& first_val = data[0];
-
-                        // Use a bitwise comparison to safely handle floats (NaNs, +/-0.0)
-                        // and ensure strictly lossless behavior.
-                        bool is_constant = std::all_of(
-                            std::execution::par_unseq,
-                            data.begin(),
-                            data.end(),
-                            [&](const T& v)
-                            {
-                                return std::memcmp(&v, &first_val, sizeof(T)) == 0;
-                            }
-                        );
-                        if (is_constant)
+                        if (is_constant(data))
                         {
-                            chunk_constant = first_val;
+                            chunk_constant = data[0];
                         }
                     }
 
@@ -727,22 +716,24 @@ NAMESPACE_COMPRESSED_IMAGE
                 ///
                 /// \param chunks  The chunks to decompress.
                 /// \param outputs One preallocated host span per chunk, each exactly the chunk's size.
+                /// \param outputs_zeroed Every output already holds zero bytes (a freshly value-initialized vector):
+                ///                       constant chunks whose value is all zero bits are then not written again.
                 void decompress_batch(
                     std::span<const compressed_chunk<T>* const> chunks,
-                    std::span<const std::span<T>> outputs) const
+                    std::span<const std::span<T>> outputs,
+                    const bool outputs_zeroed = false) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
                     std::vector<size_t> pending;
+                    std::vector<size_t> constant;
                     for (size_t i = 0; i < chunks.size(); ++i)
                     {
                         if (chunks[i]->constant_value)
                         {
-                            std::fill(
-                                std::execution::par_unseq,
-                                outputs[i].begin(),
-                                outputs[i].end(),
-                                chunks[i]->constant_value.value()
-                            );
+                            if (!(outputs_zeroed && zero_bits(*chunks[i]->constant_value)))
+                            {
+                                constant.push_back(i);
+                            }
                         }
                         else if (!outputs[i].empty())
                         {
@@ -750,7 +741,32 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
 
-                    this->decompress_groups(chunks, outputs, pending, cudaMemcpyDeviceToHost, true);
+                    // Constant chunks are filled on the host while the gpu decompresses the others.
+                    auto fills = std::async(
+                        std::launch::async,
+                        [&]()
+                        {
+                            std::for_each(
+                                std::execution::par,
+                                constant.begin(),
+                                constant.end(),
+                                [&](const size_t i)
+                                {
+                                    std::fill(outputs[i].begin(), outputs[i].end(), chunks[i]->constant_value.value());
+                                }
+                            );
+                        }
+                    );
+                    try
+                    {
+                        this->decompress_groups(chunks, outputs, pending, cudaMemcpyDeviceToHost, true);
+                    }
+                    catch (...)
+                    {
+                        fills.wait();  // the fills reference `outputs`; never leave them running
+                        throw;
+                    }
+                    fills.get();
                 }
 
                 /// \brief Decompress chunks straight into device memory, with no round trip through the host.
@@ -1012,29 +1028,6 @@ NAMESPACE_COMPRESSED_IMAGE
                     return mutexes[static_cast<size_t>(device) % 16][lane % 4];
                 }
 
-                static constexpr size_t s_filter_streams = 8;
-
-                /// \brief Streams the per-chunk backward filters of one lane fan out on.
-                ///
-                /// Filters run one launch per chunk; the latency-bound ones (med's wavefront, the backward scans)
-                /// leave most of the gpu idle that way, several chunks in flight fill it. Created on first use and kept
-                /// for the process, like the pinned staging slots.
-                static const std::array<cudaStream_t, s_filter_streams>& filter_streams(const int device, const size_t lane)
-                {
-                    static std::array<std::array<std::array<cudaStream_t, s_filter_streams>, 4>, 16> streams{};
-                    static std::mutex mutex;
-                    std::lock_guard<std::mutex> lock(mutex);
-                    auto& lane_streams = streams[static_cast<size_t>(device) % 16][lane % 4];
-                    if (!lane_streams.front())
-                    {
-                        for (auto& stream : lane_streams)
-                        {
-                            stream = cuda_api::instance().stream_create();
-                        }
-                    }
-                    return lane_streams;
-                }
-
                 /// \brief Split `pending` into batches of at most `max_batch_bytes` (by `bytes_of`).
                 template <typename BytesOf>
                 static std::vector<std::span<const size_t>> split_batches(
@@ -1175,6 +1168,24 @@ NAMESPACE_COMPRESSED_IMAGE
                     });
                 }
 
+                /// \brief Whether every element of `data` equals the first, bitwise (NaN payloads, +0.0 vs -0.0).
+                ///
+                /// All elements equal the first exactly when each equals its successor, so the buffer is compared
+                /// against itself shifted by one element: one vectorized memcmp (stopping at the first difference)
+                /// instead of one call per element, which ran at ~2.3 GB/s per core and was a third of the compress
+                /// cpu time on sparse frames.
+                static bool is_constant(std::span<const T> data)
+                {
+                    return data.size() < 2 || std::memcmp(data.data(), data.data() + 1, (data.size() - 1) * sizeof(T)) == 0;
+                }
+
+                /// \brief Whether every byte of `value` is zero (bitwise: -0.0 is not).
+                static bool zero_bits(const T& value)
+                {
+                    const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+                    return std::all_of(bytes, bytes + sizeof(T), [](const unsigned char b) { return b == 0; });
+                }
+
                 /// \brief Fill `count` device elements with `value`.
                 ///
                 /// A memset when every byte of the value is the same (e.g. zero), otherwise one upload followed by
@@ -1227,11 +1238,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::iota(order.begin(), order.end(), size_t{0});
                         std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t g)
                         {
-                            const auto data = inputs[indices[g]];
-                            constant[g] = std::all_of(data.begin(), data.end(), [&](const T& v)
-                            {
-                                return std::memcmp(&v, &data[0], sizeof(T)) == 0;
-                            });
+                            constant[g] = is_constant(inputs[indices[g]]);
                         });
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -1277,10 +1284,12 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         device_filtered = make_device_buffer_async<std::byte>(total_bytes);
                     }
-                    // The pipeline ping-pongs between the two buffers, so each input's result lands in either one.
-                    // Filters that fail to load are skipped identically for every input, so all results share a
-                    // buffer; should one ever differ it is copied over so the block list stays uniform.
-                    if (upload_kind == cudaMemcpyHostToDevice)
+                    // Pageable inputs go up through the pinned staging slots; inputs that are already page-locked are
+                    // copied by DMA straight from where they are.
+                    const bool staged = upload_kind == cudaMemcpyHostToDevice && !std::all_of(
+                        indices.begin(), indices.end(),
+                        [&](const size_t i) { return cuda_api::instance().is_pinned_host_pointer(inputs[i].data()); });
+                    if (staged)
                     {
                         std::vector<pinned_staging::piece> pieces(indices.size());
                         for (size_t g = 0; g < indices.size(); ++g)
@@ -1304,34 +1313,23 @@ NAMESPACE_COMPRESSED_IMAGE
                             );
                         }
                     }
+                    // Every input is a segment of the batch buffer: one launch per filter covers them all, and the
+                    // pipeline ping-pongs the whole batch, so every result lands in the same buffer.
                     std::byte* source = device_uncompressed.get();
-                    for (size_t g = 0; g < indices.size(); ++g)
+                    if (!filters.empty())
                     {
-                        const auto data = inputs[indices[g]];
-                        if (!filters.empty())
+                        std::vector<size_t> lengths(indices.size());
+                        for (size_t g = 0; g < indices.size(); ++g)
                         {
-                            auto* result = static_cast<std::byte*>(cuda::apply_forward_pipeline<T>(
-                                filters,
-                                device_uncompressed.get() + offsets[g],
-                                device_filtered.get() + offsets[g],
-                                data.size_bytes(),
-                                context.row_stride
-                            ));
-                            std::byte* result_base = result - offsets[g];
-                            if (g == 0)
-                            {
-                                source = result_base;
-                            }
-                            else if (result_base != source)
-                            {
-                                cuda_api::instance().memcpy_async(
-                                    source + offsets[g],
-                                    result,
-                                    data.size_bytes(),
-                                    cudaMemcpyDeviceToDevice
-                                );
-                            }
+                            lengths[g] = inputs[indices[g]].size_bytes();
                         }
+                        source = static_cast<std::byte*>(cuda::apply_forward_pipeline<T>(
+                            filters,
+                            device_uncompressed.get(),
+                            device_filtered.get(),
+                            segment_table(offsets, std::move(lengths)),
+                            context.row_stride
+                        ));
                     }
                     // Release whichever buffer the filters did not end in before the nvcomp call; stream-ordered, so
                     // this is safe with the filter kernels still in flight and frees a whole batch of device memory.
@@ -1512,56 +1510,66 @@ NAMESPACE_COMPRESSED_IMAGE
                         context.decomp_options
                     );
 
-                    // Every chunk records its own filters; each result lands in either buffer (ping-pong).
+                    // Every chunk records its own filters. A run of consecutive chunks sharing a pipeline and scanline
+                    // width (normally the whole batch) is the segments of one backward pipeline call, i.e. one launch
+                    // per filter. Runs, not groups: a segmented scan covers everything between its first and last
+                    // segment. Each run's result lands in either buffer (ping-pong).
                     cuda_device_buffer_async<std::byte> device_unfiltered;
                     if (any_filters)
                     {
                         device_unfiltered = make_device_buffer_async<std::byte>(total_bytes);
                     }
                     std::vector<const std::byte*> results(indices.size());
-                    const auto& streams = filter_streams(context.gpu_device, lane);
-                    if (any_filters)
+                    const auto same_pipeline = [](const compressed_chunk<T>& a, const compressed_chunk<T>& b)
                     {
-                        for (const auto stream : streams)
-                        {
-                            cuda_api::instance().stream_wait_stream(stream, cudaStreamPerThread);
-                        }
-                    }
-                    for (size_t g = 0; g < indices.size(); ++g)
+                        return a.context.row_stride == b.context.row_stride && std::ranges::equal(
+                            a.filters, b.filters, [](const gpu_filter& x, const gpu_filter& y) { return x.type == y.type; });
+                    };
+                    for (size_t g = 0; g < indices.size();)
                     {
                         const auto& chunk = *chunks[indices[g]];
-                        const auto output = outputs[indices[g]];
-                        const void* result = device_output.get() + offsets[g];
+                        size_t end = g + 1;
+                        while (end < indices.size() && same_pipeline(*chunks[indices[end]], chunk))
+                        {
+                            ++end;
+                        }
+                        const std::byte* base = device_output.get();
                         if (!chunk.filters.empty())
                         {
-                            result = cuda::apply_backward_pipeline<T>(
+                            std::vector<size_t> run_lengths;
+                            for (size_t h = g; h < end; ++h)
+                            {
+                                run_lengths.push_back(outputs[indices[h]].size_bytes());
+                            }
+                            base = static_cast<const std::byte*>(cuda::apply_backward_pipeline<T>(
                                 chunk.filters,
-                                device_output.get() + offsets[g],
-                                device_unfiltered.get() + offsets[g],
-                                output.size_bytes(),
-                                chunk.context.row_stride,
-                                streams[g % streams.size()]
-                            );
+                                device_output.get(),
+                                device_unfiltered.get(),
+                                segment_table(std::vector<size_t>(offsets.begin() + g, offsets.begin() + end),
+                                              std::move(run_lengths)),
+                                chunk.context.row_stride
+                            ));
                         }
-                        results[g] = static_cast<const std::byte*>(result);
-                    }
-                    if (any_filters)
-                    {
-                        for (const auto stream : streams)
+                        for (size_t h = g; h < end; ++h)
                         {
-                            cuda_api::instance().stream_wait_stream(cudaStreamPerThread, stream);
+                            results[h] = base + offsets[h];
                         }
+                        g = end;
                     }
 
                     // Pageable host outputs go down through the pinned staging slots, one DMA per window when every
                     // result landed in the same buffer (the ping-pong ends in the same one for equal filter counts).
+                    // Outputs that are already page-locked are written by DMA directly.
                     const std::byte* result_base = results.front() - offsets.front();
                     bool one_buffer = true;
                     for (size_t g = 0; g < indices.size(); ++g)
                     {
                         one_buffer = one_buffer && results[g] - offsets[g] == result_base;
                     }
-                    if (download_kind == cudaMemcpyDeviceToHost && one_buffer)
+                    const bool pinned_outputs = download_kind == cudaMemcpyDeviceToHost && std::all_of(
+                        indices.begin(), indices.end(),
+                        [&](const size_t i) { return cuda_api::instance().is_pinned_host_pointer(outputs[i].data()); });
+                    if (download_kind == cudaMemcpyDeviceToHost && one_buffer && !pinned_outputs)
                     {
                         std::vector<pinned_staging::out_piece> pieces(indices.size());
                         for (size_t g = 0; g < indices.size(); ++g)

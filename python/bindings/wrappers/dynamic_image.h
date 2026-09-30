@@ -516,9 +516,40 @@ namespace compressed_py
 				});
 		}
 
-		/// Decompress every channel into its CUDA array (one per channel, in channel order).
+		/// Decompress every channel into its numpy or CUDA array (one per channel, in channel order, all of one kind).
 		void decompress_into(const std::vector<py::object>& outs) const
 		{
+			const bool host = !outs.empty() && is_host_array(outs.front());
+			for (const auto& out : outs)
+			{
+				if (is_host_array(out) != host)
+				{
+					throw py::type_error("Image.decompress_into: the arrays must be all numpy or all CUDA arrays");
+				}
+			}
+			if (host)
+			{
+				std::visit([&](auto&& image_ptr)
+					{
+						using T = typename std::decay_t<decltype(*image_ptr)>::value_type;
+						if (outs.size() != image_ptr->num_channels())
+						{
+							throw py::value_error(
+								std::format("Image.decompress_into: expected {} arrays (one per channel), got {}",
+									image_ptr->num_channels(), outs.size())
+							);
+						}
+						std::vector<std::span<T>> spans;
+						for (const auto& out : outs)
+						{
+							spans.push_back(host_array_span<T>(out, image_ptr->width() * image_ptr->height(), "Image.decompress_into"));
+						}
+						py::gil_scoped_release release;
+						image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
+					}, base_variant_class::m_ClassVariant);
+				return;
+			}
+
 			std::vector<cuda_array> cuda;
 			for (const auto& out : outs)
 			{
@@ -575,16 +606,25 @@ namespace compressed_py
 
 		std::vector<py::array> get_decompressed()
 		{
-			std::vector<py::array> out;
-
-			// Since this->channels already converts to a `dynamic_channel` we can right away
-			// get the py::array from it
-			for (auto& channel_ptr : this->channels())
-			{
-				out.push_back(channel_ptr->get_decompressed());
-			}
-
-			return out;
+			return std::visit([](auto&& image_ptr)
+				{
+					using T = typename std::decay_t<decltype(*image_ptr)>::value_type;
+					// numpy leaves new arrays uninitialized, so the decoder is the first to touch the memory; one call for
+					// every channel lets gpu codecs batch the whole image.
+					std::vector<py::array> out;
+					std::vector<std::span<T>> spans;
+					for (size_t idx = 0; idx < image_ptr->num_channels(); ++idx)
+					{
+						py::array_t<T> array({ image_ptr->height(), image_ptr->width() });
+						spans.emplace_back(array.mutable_data(), image_ptr->width() * image_ptr->height());
+						out.push_back(std::move(array));
+					}
+					{
+						py::gil_scoped_release release;
+						image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
+					}
+					return out;
+				}, base_variant_class::m_ClassVariant);
 		}
 
 

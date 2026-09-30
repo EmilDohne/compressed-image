@@ -2,11 +2,13 @@
 #include <cuda/std/array>
 #include <cstdint>
 
+#include "common/segments.cuh"
+
 // ##########################################################################
 // med Kernels (compressed_med_plugin)
 //
-// 2D median edge detector (MED / LOCO-I, the JPEG-LS predictor) over a chunk of scanlines, row_stride elements
-// wide: with W = left, N = above, NW = above-left the prediction is
+// 2D median edge detector (MED / LOCO-I, the JPEG-LS predictor) over each segment (chunk) of scanlines,
+// row_stride elements wide: with W = left, N = above, NW = above-left the prediction is
 //
 //     NW >= max(W, N)  ->  min(W, N)      (edge)
 //     NW <= min(W, N)  ->  max(W, N)      (edge)
@@ -68,14 +70,19 @@ namespace
     // ##########################################################################
 
     template <typename T>
-    __global__ void med_forward_kernel(const T* __restrict__ input,
-                                       T* __restrict__ output,
-                                       size_t num_elements,
-                                       size_t width)
+    __global__ void med_forward_kernel(const uint8_t* __restrict__ d_input,
+                                       uint8_t* __restrict__ d_output,
+                                       const plugin::segments segs,
+                                       const size_t width,
+                                       const size_t first)
     {
+        const size_t s = first + blockIdx.y;
+        const size_t num_elements = segs.bytes(s) / sizeof(T);
         const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
         if (i < num_elements)
         {
+            const T* input = reinterpret_cast<const T*>(d_input + segs.offset(s));
+            T* output = reinterpret_cast<T*>(d_output + segs.offset(s));
             const size_t row = i / width;
             const size_t col = i % width;
             const T w = col > 0 ? input[i - 1] : static_cast<T>(0);
@@ -86,17 +93,22 @@ namespace
     }
 
     template <typename T>
-    __global__ void med_backward_kernel(const T* __restrict__ input,
-                                        T* __restrict__ output,
-                                        size_t num_elements,
-                                        size_t width,
-                                        size_t strips)
+    __global__ void med_backward_kernel(const uint8_t* __restrict__ d_input,
+                                        uint8_t* __restrict__ d_output,
+                                        const plugin::segments segs,
+                                        const size_t width,
+                                        const size_t strips,
+                                        const size_t first)
     {
+        const size_t s = first + blockIdx.y;
+        const size_t num_elements = segs.bytes(s) / sizeof(T);
         const size_t strip = static_cast<size_t>(blockIdx.x) * s_warps_per_block + threadIdx.x / 32;
-        if (strip >= strips)
+        if (strip >= strips || num_elements == 0)
         {
             return; // whole warps leave together, the shuffles below stay converged
         }
+        const T* input = reinterpret_cast<const T*>(d_input + segs.offset(s));
+        T* output = reinterpret_cast<T*>(d_output + segs.offset(s));
 
         const uint32_t lane = threadIdx.x % 32;
         const size_t first_col = strip * s_strip + lane * s_lane_columns;
@@ -182,37 +194,61 @@ namespace
     template <typename T>
     cudaError_t launch_med(const uint8_t* d_input,
                            uint8_t* d_output,
-                           size_t num_elements,
+                           const plugin::segments& segs,
+                           size_t max_length,
                            size_t width,
                            bool forward,
                            cudaStream_t stream)
     {
-        const auto* input = reinterpret_cast<const T*>(d_input);
-        auto* output = reinterpret_cast<T*>(d_output);
-
         if (forward)
         {
-            constexpr int threads = 256;
-            const size_t blocks = (num_elements + threads - 1) / threads;
-            med_forward_kernel<T><<<blocks, threads, 0, stream>>>(input, output, num_elements, width);
+            constexpr size_t threads = 256;
+            const unsigned int blocks = plugin::blocks_for(max_length / sizeof(T), threads);
+            return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
+            {
+                med_forward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, width, first);
+            });
         }
-        else
+        // Every segment has the same width, so the same strips; a row count per segment is derived in the kernel.
+        const size_t strips = (width + s_strip - 1) / s_strip;
+        const unsigned int blocks = plugin::blocks_for(strips, s_warps_per_block);
+        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
         {
-            const size_t strips = (width + s_strip - 1) / s_strip;
-            const size_t blocks = (strips + s_warps_per_block - 1) / s_warps_per_block;
-            med_backward_kernel<T><<<blocks, s_warps_per_block * 32, 0, stream>>>(
-                input, output, num_elements, width, strips);
-        }
-        return cudaGetLastError();
+            med_backward_kernel<T><<<dim3(blocks, n), s_warps_per_block * 32, 0, stream>>>(
+                d_input, d_output, segs, width, strips, first);
+        });
     }
 
     cudaError_t run_med(const uint8_t* d_input,
                         uint8_t* d_output,
-                        size_t length_bytes,
+                        const plugin::segments& segs,
+                        size_t max_length,
                         size_t type_size,
                         size_t row_stride,
                         bool forward,
                         cudaStream_t stream)
+    {
+        if (row_stride == 0)
+        {
+            return plugin::copy_segments(d_input, d_output, segs, max_length, stream);
+        }
+        switch (type_size)
+        {
+        case 1: return launch_med<uint8_t>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        case 2: return launch_med<uint16_t>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        case 4: return launch_med<uint32_t>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        case 8: return launch_med<uint64_t>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        default: return cudaErrorInvalidValue;
+        }
+    }
+
+    cudaError_t run_med_chunk(const uint8_t* d_input,
+                              uint8_t* d_output,
+                              size_t length_bytes,
+                              size_t type_size,
+                              size_t row_stride,
+                              bool forward,
+                              cudaStream_t stream)
     {
         if (length_bytes == 0 || type_size == 0 || length_bytes % type_size != 0)
         {
@@ -222,28 +258,14 @@ namespace
         {
             return cudaMemcpyAsync(d_output, d_input, length_bytes, cudaMemcpyDeviceToDevice, stream);
         }
-
-        const size_t num_elements = length_bytes / type_size;
-        switch (type_size)
-        {
-        case 1: return launch_med<uint8_t>(d_input, d_output, num_elements, row_stride, forward, stream);
-        case 2: return launch_med<uint16_t>(d_input, d_output, num_elements, row_stride, forward, stream);
-        case 4: return launch_med<uint32_t>(d_input, d_output, num_elements, row_stride, forward, stream);
-        case 8: return launch_med<uint64_t>(d_input, d_output, num_elements, row_stride, forward, stream);
-        default: return cudaErrorInvalidValue;
-        }
+        return run_med(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length_bytes}, length_bytes, type_size,
+                       row_stride, forward, stream);
     }
 }
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
-
-#if defined(_WIN32)
-#define PLUGIN_EXPORT __declspec(dllexport)
-#else
-#define PLUGIN_EXPORT __attribute__((visibility("default")))
-#endif
 
 extern "C" {
 
@@ -255,7 +277,7 @@ PLUGIN_EXPORT cudaError_t run_med_forward(
     size_t row_stride,
     cudaStream_t stream)
 {
-    return run_med(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/true, stream);
+    return run_med_chunk(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/true, stream);
 }
 
 PLUGIN_EXPORT cudaError_t run_med_backward(
@@ -266,7 +288,42 @@ PLUGIN_EXPORT cudaError_t run_med_backward(
     size_t row_stride,
     cudaStream_t stream)
 {
-    return run_med(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/false, stream);
+    return run_med_chunk(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/false, stream);
+}
+
+/// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
+PLUGIN_EXPORT cudaError_t run_med_forward_segments(
+    const uint8_t* d_input,
+    uint8_t* d_output,
+    const size_t* d_offsets,
+    const size_t* d_lengths,
+    size_t count,
+    size_t max_length,
+    size_t span,
+    size_t type_size,
+    size_t row_stride,
+    cudaStream_t stream)
+{
+    (void)span;
+    return run_med(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+                   row_stride, /*forward=*/true, stream);
+}
+
+PLUGIN_EXPORT cudaError_t run_med_backward_segments(
+    const uint8_t* d_input,
+    uint8_t* d_output,
+    const size_t* d_offsets,
+    const size_t* d_lengths,
+    size_t count,
+    size_t max_length,
+    size_t span,
+    size_t type_size,
+    size_t row_stride,
+    cudaStream_t stream)
+{
+    (void)span;
+    return run_med(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+                   row_stride, /*forward=*/false, stream);
 }
 
 } // extern "C"

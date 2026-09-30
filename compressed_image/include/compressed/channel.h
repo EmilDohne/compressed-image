@@ -1,6 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <execution>
+#include <thread>
+#include <utility>
 #include <vector>
 #include <span>
 #include <memory>
@@ -235,6 +239,7 @@ NAMESPACE_COMPRESSED_IMAGE
             m_schunk = std::make_shared<schunk_var<T>>(
                 detail::schunk<T>(data, block_bytes, chunk_size_aligned, std::move(compression_ctx))
             );
+            this->log_skipped_hilbert();
         }
 
 
@@ -312,6 +317,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 schunk.validate_chunk_sizes();
                 m_schunk = std::make_shared<schunk_var<T>>(std::move(schunk));
+                this->log_skipped_hilbert();
                 return;
             }
 
@@ -386,6 +392,7 @@ NAMESPACE_COMPRESSED_IMAGE
             m_num_threads = std::thread::hardware_concurrency() / 2;
             m_width = width;
             m_height = height;
+            this->log_skipped_hilbert();
         }
         /// Create a channel filled with zeros.
         ///
@@ -912,6 +919,25 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
+        /// \brief Decompress the whole channel into host memory owned by the caller.
+        ///
+        /// Gpu-compressed chunks are decompressed in batched calls; cpu-compressed chunks in parallel, one task per
+        /// chunk. Nothing is written to `output` before its chunk is decoded, so an uninitialized (e.g. numpy.empty)
+        /// buffer is first touched by the decoder, and a reused buffer costs no page faults at all.
+        ///
+        /// \param output Host buffer of exactly width * height elements.
+        ///
+        /// \throws std::invalid_argument if `output` has the wrong size.
+        void get_decompressed(std::span<T> output) const
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            this->decompress_into(output, false);
+        }
+
+        /// \brief Decompress the whole channel into a new vector.
+        ///
+        /// \note The vector is value-initialized (zero-filled) before decoding; to skip that, pass your own buffer to
+        ///       the span overload.
         std::vector<T> get_decompressed() const
         {
             if (!m_schunk)
@@ -921,6 +947,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
 
+            if (std::holds_alternative<detail::schunk<T>>(*m_schunk))
+            {
+                std::vector<T> result(m_width * m_height);
+                this->decompress_into(std::span<T>(result), true);
+                return result;
+            }
 
             return std::visit(
                 [&](const auto& schunk)
@@ -1005,6 +1037,76 @@ NAMESPACE_COMPRESSED_IMAGE
     :
         friend struct image<T>;
 
+        /// \brief The span overload of get_decompressed. `outputs_zeroed`: `output` already holds zero bytes (the
+        /// vector API's value-initialized vector), so constant chunks of zero bits are not written again.
+        /// image routes its own vector API through it.
+        void decompress_into(std::span<T> output, const bool outputs_zeroed) const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
+                );
+            }
+            if (output.size() != m_width * m_height)
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "compressed::channel::get_decompressed: expected {} elements, got {}",
+                        m_width * m_height,
+                        output.size()
+                    )
+                );
+            }
+
+            if (std::vector<const cuda::compressed_chunk<T>*> chunks; this->gpu_chunks(chunks))
+            {
+                std::vector<std::span<T>> outputs;
+                size_t offset = 0;
+                for (const auto* chunk : chunks)
+                {
+                    outputs.push_back(output.subspan(offset, chunk->size()));
+                    offset += chunk->size();
+                }
+                auto compressor = cuda::make_compressor<T>(m_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        _compressor.decompress_batch(
+                            std::span<const cuda::compressed_chunk<T>* const>(chunks),
+                            std::span<const std::span<T>>(outputs),
+                            outputs_zeroed
+                        );
+                    },
+                    compressor
+                );
+                return;
+            }
+
+            if (this->is_regular_cpu())
+            {
+                const auto tasks = this->cpu_chunk_tasks(output);
+                // Few chunks: each keeps its multi-threaded blosc2 decompression; many: one thread per chunk.
+                const size_t nthreads = tasks.size() >= std::thread::hardware_concurrency()
+                    ? size_t{1}
+                    : this->decompression_threads();
+                std::for_each(
+                    std::execution::par,
+                    tasks.begin(),
+                    tasks.end(),
+                    [&](const auto& task)
+                    {
+                        this->decompress_cpu_chunk(task.second, task.first, nthreads);
+                    }
+                );
+                return;
+            }
+
+            // Lazy channels fill their constant chunks themselves; rare, not worth a separate path.
+            const auto decompressed = this->get_decompressed();
+            std::copy(std::execution::par_unseq, decompressed.begin(), decompressed.end(), output.begin());
+        }
+
         /// \brief Collect this channel's chunks if every one of them is a gpu chunk in a regular schunk.
         ///
         /// \return false (leaving `chunks` unspecified) for cpu or lazy channels.
@@ -1030,6 +1132,85 @@ NAMESPACE_COMPRESSED_IMAGE
                 chunks.push_back(chunk);
             }
             return true;
+        }
+
+        /// \brief Info log, once per channel, when its gpu chunks went through the hilbert filter but hold no full
+        /// tile: the filter then copies them unchanged, so this channel gets none of the reorder's ratio gain.
+        void log_skipped_hilbert() const
+        {
+            std::vector<const cuda::compressed_chunk<T>*> chunks;
+            if (!this->gpu_chunks(chunks) || chunks.empty())
+            {
+                return;
+            }
+            const auto& filters = chunks.front()->filters;
+            const bool hilbert = std::any_of(
+                filters.begin(),
+                filters.end(),
+                [](const auto& filter) { return filter.type == cuda::enums::filter::hilbert; }
+            );
+            constexpr size_t tile = cuda::filter::hilbert::s_tile;
+            const size_t rows = this->chunk_size() / (m_width * sizeof(T));
+            if (!hilbert || (m_width >= tile && rows >= tile))
+            {
+                return;
+            }
+            if (m_width < tile)
+            {
+                get_logger()->info(
+                    std::format(
+                        "compressed::channel ({} x {}): narrower than one {} x {} tile, so the hilbert filter copies"
+                        " its chunks unchanged.",
+                        m_width,
+                        m_height,
+                        tile,
+                        tile
+                    )
+                );
+                return;
+            }
+            get_logger()->info(
+                std::format(
+                    "compressed::channel ({} x {}): chunks of {} rows hold no full {} x {} tile, so the hilbert filter"
+                    " copies them unchanged. A chunk_size of at least {} bytes enables it.",
+                    m_width,
+                    m_height,
+                    rows,
+                    tile,
+                    tile,
+                    m_width * tile * sizeof(T)
+                )
+            );
+        }
+
+        /// \brief Whether this channel is cpu-compressed in a regular (non-lazy) schunk.
+        bool is_regular_cpu() const
+        {
+            return !enums::is_gpu_codec(m_codec) && std::holds_alternative<detail::schunk<T>>(*m_schunk);
+        }
+
+        /// \brief (chunk index, destination subspan) for every chunk of this channel, in order.
+        std::vector<std::pair<size_t, std::span<T>>> cpu_chunk_tasks(std::span<T> output) const
+        {
+            const auto& schunk = std::get<detail::schunk<T>>(*m_schunk);
+            std::vector<std::pair<size_t, std::span<T>>> tasks;
+            tasks.reserve(schunk.num_chunks());
+            size_t offset = 0;
+            for (size_t idx = 0; idx < schunk.num_chunks(); ++idx)
+            {
+                const size_t elements = schunk.chunk_elements(idx);
+                tasks.emplace_back(idx, output.subspan(offset, elements));
+                offset += elements;
+            }
+            return tasks;
+        }
+
+        /// \brief Decompress cpu chunk `idx` into `output` with `nthreads` blosc2 threads (on the calling thread's
+        /// own context, so any number of chunks can decode concurrently).
+        void decompress_cpu_chunk(std::span<T> output, const size_t idx, const size_t nthreads) const
+        {
+            const auto& schunk = std::get<detail::schunk<T>>(*m_schunk);
+            schunk.chunk(thread_decompression_context(nthreads).decompression_ctx.get(), output, idx);
         }
 
         /// \brief The calling thread's blosc2 decompression context, created once and reused.

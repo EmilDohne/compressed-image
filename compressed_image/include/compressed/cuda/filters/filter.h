@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <vector>
 
 #include "compressed/macros.h"
 #include "compressed/cuda/memory.h"
 #include "compressed/cuda/filters/enums.h"
 #include "compressed/cuda/filters/struct.h"
+#include "compressed/cuda/filters/util.h"
 #include "compressed/cuda/filters/bytedelta.h"
 #include "compressed/cuda/filters/delta.h"
 #include "compressed/cuda/filters/xordelta.h"
@@ -22,39 +24,141 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        namespace detail
+        /// \brief The chunks of a batch buffer, filtered together with one launch per filter.
+        ///
+        /// Segment i is lengths[i] bytes at byte offsets[i] (ascending) of the pipeline's buffers; every filter treats
+        /// each segment exactly like a buffer of its own, so the bytes equal those of one pipeline call per chunk. The
+        /// segments must tile the range from the first offset to the end of the last segment, apart from padding
+        /// between them: the backward scans of the delta filters run over that whole range and write into the
+        /// padding. The table is uploaded once (on cudaStreamPerThread) and shared by every filter of the pipeline.
+        class segment_table
         {
-            /// \brief Run one filter plugin forward or backward; false (logged) if its plugin is not loaded.
-            template <typename Plugin>
-            [[nodiscard]] bool apply_plugin(const bool forward,
-                                            const uint8_t* input,
-                                            uint8_t* output,
-                                            const size_t length,
-                                            const size_t type_size,
-                                            const size_t row_stride,
-                                            const cudaStream_t stream)
+        public:
+            segment_table(std::vector<size_t> offsets, std::vector<size_t> lengths)
+                : m_offsets(std::move(offsets)), m_lengths(std::move(lengths))
             {
-                auto& inst = Plugin::instance();
-                if (!inst.available())
+                // The plugins see the buffers from the first segment on (offsets relative to it), so a scan never
+                // touches data in front of the table.
+                m_base = m_offsets.empty() ? 0 : m_offsets.front();
+                std::vector<size_t> relative(m_offsets.size());
+                for (size_t i = 0; i < m_offsets.size(); ++i)
                 {
-                    get_logger()->warn(std::format(
-                        "CUDA {} filter unavailable, likely because of a missing shared library. Skipping this filter{}.",
-                        enums::to_string(Plugin::filter_type()),
-                        forward ? "" : " in backward pipeline"
-                    ));
-                    return false;
+                    relative[i] = m_offsets[i] - m_base;
+                    m_max_length = std::max(m_max_length, m_lengths[i]);
+                    m_span = std::max(m_span, relative[i] + m_lengths[i]);
                 }
-                if (forward)
-                {
-                    inst.forward(input, output, length, type_size, row_stride, stream);
-                }
-                else
-                {
-                    inst.backward(input, output, length, type_size, row_stride, stream);
-                }
-                return true;
+                m_device_offsets = cuda_device_buffer_async<size_t>::from_host(std::span<const size_t>(relative));
+                m_device_lengths = cuda_device_buffer_async<size_t>::from_host(std::span<const size_t>(m_lengths));
             }
 
+            [[nodiscard]] size_t size() const noexcept
+            {
+                return m_offsets.size();
+            }
+
+            /// \brief Byte offset of the first segment; device() offsets are relative to it.
+            [[nodiscard]] size_t base() const noexcept
+            {
+                return m_base;
+            }
+
+            [[nodiscard]] const std::vector<size_t>& offsets() const noexcept
+            {
+                return m_offsets;
+            }
+
+            [[nodiscard]] const std::vector<size_t>& lengths() const noexcept
+            {
+                return m_lengths;
+            }
+
+            [[nodiscard]] detail::device_segments device() const noexcept
+            {
+                return {m_device_offsets.get(), m_device_lengths.get(), m_offsets.size(), m_max_length, m_span};
+            }
+
+        private:
+            std::vector<size_t> m_offsets;
+            std::vector<size_t> m_lengths;
+            cuda_device_buffer_async<size_t> m_device_offsets;
+            cuda_device_buffer_async<size_t> m_device_lengths;
+            size_t m_base = 0;
+            size_t m_max_length = 0;
+            size_t m_span = 0;
+        };
+
+
+        namespace detail
+        {
+            /// \brief Call `fn(plugin_instance)` for the plugin implementing `filter`.
+            template <typename Fn>
+            [[nodiscard]] bool with_plugin(const gpu_filter& filter, Fn&& fn)
+            {
+                switch (filter.type)
+                {
+                case enums::filter::bytedelta:
+                    return fn(filter::bytedelta::instance());
+                case enums::filter::delta:
+                    return fn(filter::delta::instance());
+                case enums::filter::xordelta:
+                    return fn(filter::xordelta::instance());
+                case enums::filter::shuffle:
+                    return fn(filter::shuffle::instance());
+                case enums::filter::fmap:
+                    return fn(filter::fmap::instance());
+                case enums::filter::zigzag:
+                    return fn(filter::zigzag::instance());
+                case enums::filter::signmag:
+                    return fn(filter::signmag::instance());
+                case enums::filter::bitshuffle:
+                    return fn(filter::bitshuffle::instance());
+                case enums::filter::med:
+                    return fn(filter::med::instance());
+                case enums::filter::hilbert:
+                    return fn(filter::hilbert::instance());
+                }
+                get_logger()->critical(std::format("Unknown filter type: {}", enums::to_string(filter.type)));
+                return false;
+            }
+
+            /// \brief Whether `filter` leaves a buffer of this layout unchanged, so it need not run at all.
+            ///
+            /// hilbert holds no full tile in a chunk with fewer than s_tile rows or columns, med passes data of unknown
+            /// width through. Both are the identity in either direction, so skipping them writes the same bytes as
+            /// running them (which used to cost one device-to-device copy per chunk).
+            [[nodiscard]] inline bool is_identity(const gpu_filter& filter,
+                                                  const size_t length,
+                                                  const size_t type_size,
+                                                  const size_t row_stride)
+            {
+                if (filter.type == enums::filter::hilbert)
+                {
+                    constexpr size_t tile = filter::hilbert::s_tile;
+                    return row_stride < tile || length / type_size / row_stride < tile;
+                }
+                if (filter.type == enums::filter::med)
+                {
+                    return row_stride == 0;
+                }
+                return false;
+            }
+
+            template <typename Plugin>
+            [[nodiscard]] bool plugin_available(const Plugin& inst, const bool forward)
+            {
+                if (inst.available())
+                {
+                    return true;
+                }
+                get_logger()->warn(std::format(
+                    "CUDA {} filter unavailable, likely because of a missing shared library. Skipping this filter{}.",
+                    enums::to_string(Plugin::filter_type()),
+                    forward ? "" : " in backward pipeline"
+                ));
+                return false;
+            }
+
+            /// \brief Run one filter forward or backward on one buffer; false (logged) if its plugin is not loaded.
             [[nodiscard]] inline bool apply_filter(const gpu_filter& filter,
                                                    const bool forward,
                                                    const uint8_t* input,
@@ -64,31 +168,75 @@ NAMESPACE_COMPRESSED_IMAGE
                                                    const size_t row_stride,
                                                    const cudaStream_t stream)
             {
-                switch (filter.type)
+                return with_plugin(filter, [&](const auto& inst)
                 {
-                case enums::filter::bytedelta:
-                    return apply_plugin<filter::bytedelta>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::delta:
-                    return apply_plugin<filter::delta>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::xordelta:
-                    return apply_plugin<filter::xordelta>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::shuffle:
-                    return apply_plugin<filter::shuffle>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::fmap:
-                    return apply_plugin<filter::fmap>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::zigzag:
-                    return apply_plugin<filter::zigzag>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::signmag:
-                    return apply_plugin<filter::signmag>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::bitshuffle:
-                    return apply_plugin<filter::bitshuffle>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::med:
-                    return apply_plugin<filter::med>(forward, input, output, length, type_size, row_stride, stream);
-                case enums::filter::hilbert:
-                    return apply_plugin<filter::hilbert>(forward, input, output, length, type_size, row_stride, stream);
-                }
-                get_logger()->critical(std::format("Unknown filter type: {}", enums::to_string(filter.type)));
-                return false;
+                    if (!plugin_available(inst, forward))
+                    {
+                        return false;
+                    }
+                    if (forward)
+                    {
+                        inst.forward(input, output, length, type_size, row_stride, stream);
+                    }
+                    else
+                    {
+                        inst.backward(input, output, length, type_size, row_stride, stream);
+                    }
+                    return true;
+                });
+            }
+
+            /// \brief Run one filter over every segment of `table`, in one launch if the plugin supports it.
+            [[nodiscard]] inline bool apply_filter(const gpu_filter& filter,
+                                                   const bool forward,
+                                                   const uint8_t* input,
+                                                   uint8_t* output,
+                                                   const segment_table& table,
+                                                   const size_t type_size,
+                                                   const size_t row_stride,
+                                                   const cudaStream_t stream)
+            {
+                return with_plugin(filter, [&](const auto& inst)
+                {
+                    if (!plugin_available(inst, forward))
+                    {
+                        return false;
+                    }
+                    const uint8_t* first_input = input + table.base();
+                    uint8_t* first_output = output + table.base();
+                    const bool batched = forward
+                        ? inst.forward_segments(first_input, first_output, table.device(), type_size, row_stride, stream)
+                        : inst.backward_segments(first_input, first_output, table.device(), type_size, row_stride, stream);
+                    if (batched)
+                    {
+                        return true;
+                    }
+                    // A plugin that predates the segmented entry points: one call per segment.
+                    for (size_t i = 0; i < table.size(); ++i)
+                    {
+                        const size_t offset = table.offsets()[i];
+                        if (forward)
+                        {
+                            inst.forward(input + offset, output + offset, table.lengths()[i], type_size, row_stride, stream);
+                        }
+                        else
+                        {
+                            inst.backward(input + offset, output + offset, table.lengths()[i], type_size, row_stride, stream);
+                        }
+                    }
+                    return true;
+                });
+            }
+
+            [[nodiscard]] inline bool is_identity(const gpu_filter& filter,
+                                                  const segment_table& table,
+                                                  const size_t type_size,
+                                                  const size_t row_stride)
+            {
+                return std::all_of(table.lengths().begin(), table.lengths().end(), [&](const size_t length)
+                {
+                    return is_identity(filter, length, type_size, row_stride);
+                });
             }
         }
 
@@ -98,16 +246,17 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief Run `filters` in the given order and direction, ping-ponging between the two buffers.
             ///
             /// No temporary buffer and no copies: each successful filter writes into the buffer that is not holding
-            /// the current data. `a` holds the input and is clobbered.
+            /// the current data. `a` holds the input and is clobbered. `layout` is the buffer length (one chunk) or a
+            /// segment_table (every chunk of a batch, one launch per filter).
             ///
             /// \return whichever of `a` / `b` holds the final result (`a` if no filter ran).
-            template <typename T, typename It>
+            template <typename T, typename It, typename Layout>
             void* ping_pong(It begin,
                             It end,
                             const bool forward,
                             void* a,
                             void* b,
-                            const size_t length,
+                            const Layout& layout,
                             const size_t row_stride,
                             const cudaStream_t stream)
             {
@@ -115,8 +264,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 void* dst = b;
                 for (auto it = begin; it != end; ++it)
                 {
+                    if (is_identity(*it, layout, sizeof(T), row_stride))
+                    {
+                        continue;
+                    }
                     // Filters that fail to load are skipped (logged inside `apply_filter`); the data stays where it is.
-                    if (apply_filter(*it, forward, static_cast<const uint8_t*>(src), static_cast<uint8_t*>(dst), length,
+                    if (apply_filter(*it, forward, static_cast<const uint8_t*>(src), static_cast<uint8_t*>(dst), layout,
                                      sizeof(T), row_stride, stream))
                     {
                         std::swap(src, dst);
@@ -149,6 +302,23 @@ NAMESPACE_COMPRESSED_IMAGE
             return detail::ping_pong<T>(filters.begin(), filters.end(), true, input, output, length, row_stride, stream);
         }
 
+        /// \brief Apply the forward filter pipeline to every segment (chunk) of a batch buffer, one launch per filter.
+        ///
+        /// Writes exactly the bytes one apply_forward_pipeline call per segment would; every segment shares
+        /// `row_stride`. Returns the buffer (`input` or `output`) that holds the filtered data of every segment.
+        template <typename T>
+        void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
+                                     void* input,
+                                     void* output,
+                                     const segment_table& segments,
+                                     size_t row_stride = 0,
+                                     cudaStream_t stream = cudaStreamPerThread)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            return detail::ping_pong<T>(filters.begin(), filters.end(), true, input, output, segments, row_stride,
+                                        stream);
+        }
+
 
         /// \brief Apply the backward filter pipeline (filters in reverse order).
         ///
@@ -170,6 +340,23 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             _COMPRESSED_PROFILE_FUNCTION();
             return detail::ping_pong<T>(filters.rbegin(), filters.rend(), false, input, output, length, row_stride,
+                                        stream);
+        }
+
+        /// \brief Apply the backward filter pipeline to every segment (chunk) of a batch buffer, one launch per filter.
+        ///
+        /// The inverse of the segmented apply_forward_pipeline; returns the buffer (`input` or `output`) that holds
+        /// the unfiltered data of every segment.
+        template <typename T>
+        void* apply_backward_pipeline(const std::vector<gpu_filter>& filters,
+                                      void* input,
+                                      void* output,
+                                      const segment_table& segments,
+                                      size_t row_stride = 0,
+                                      cudaStream_t stream = cudaStreamPerThread)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            return detail::ping_pong<T>(filters.rbegin(), filters.rend(), false, input, output, segments, row_stride,
                                         stream);
         }
     }

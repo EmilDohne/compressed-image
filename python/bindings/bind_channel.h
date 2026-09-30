@@ -270,14 +270,15 @@ names a stream (as PyTorch and CuPy do), it is read only after the work already 
                     .def("decompress_into", &compressed_py::dynamic_channel::decompress_into,
                         py::arg("out"),
                         R"doc(
-Decompress the channel straight into GPU memory, e.g. a preallocated CuPy array or PyTorch cuda tensor (any object
-implementing ``__cuda_array_interface__``) with the channel's dtype and ``width * height`` elements. Gpu-compressed
-data never touches the host.
+Decompress the channel into a preallocated array with the channel's dtype and ``width * height`` elements: a numpy
+array (C-contiguous, writeable) or a CUDA array (CuPy, PyTorch cuda tensor or any ``__cuda_array_interface__``
+object). Into a CUDA array, gpu-compressed data never touches the host.
 
-If ``out`` names a stream (as PyTorch and CuPy do) the call is asynchronous on that stream: later work on it sees
-the result. Otherwise the call returns once ``out`` is ready.
+Reusing the same numpy array across calls is the fastest way to decompress to host memory. The GIL is released
+while decompressing. If a CUDA ``out`` names a stream (as PyTorch and CuPy do) the call is asynchronous on that
+stream: later work on it sees the result. Otherwise the call returns once ``out`` is ready.
 
-:param out: The CUDA array to write into.
+:param out: The numpy or CUDA array to write into.
             )doc")
                     .def("update_nthreads", &compressed_py::dynamic_channel::update_nthreads,
                         py::arg("nthreads"),

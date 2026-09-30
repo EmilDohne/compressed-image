@@ -50,7 +50,8 @@ class Sampler:
         self.cpu, self.gpu = [], []
         self.stop = threading.Event()
         self.smi = subprocess.Popen(
-            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits", "-lms", "50"],
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,clocks.sm,temperature.gpu,power.draw",
+             "--format=csv,noheader,nounits", "-lms", "50"],
             stdout=subprocess.PIPE, text=True)
         self.threads = [threading.Thread(target=self._cpu, daemon=True), threading.Thread(target=self._gpu, daemon=True)]
         for t in self.threads:
@@ -63,8 +64,8 @@ class Sampler:
 
     def _gpu(self):
         for line in self.smi.stdout:
-            util, mem = (float(v) for v in line.split(",")[:2])
-            self.gpu.append((time.monotonic(), util, mem))
+            # util %, vram MiB, sm clock MHz, temperature C, power W (clock/temp/power expose throttling)
+            self.gpu.append((time.monotonic(), *(float(v) for v in line.split(",")[:5])))
 
     def close(self):
         self.stop.set()
@@ -72,14 +73,17 @@ class Sampler:
 
     def window(self, t0, t1):
         cpu = [c for t, c in self.cpu if t0 <= t <= t1]
-        gpu = [(u, m) for t, u, m in self.gpu if t0 <= t <= t1]
+        gpu = [g[1:] for g in self.gpu if t0 <= g[0] <= t1]
         return {
             "seconds": t1 - t0,
             "cpu_avg": statistics.fmean(cpu) if cpu else None,
             "cpu_max": max(cpu) if cpu else None,
-            "gpu_avg": statistics.fmean(u for u, _ in gpu) if gpu else None,
-            "gpu_max": max(u for u, _ in gpu) if gpu else None,
-            "vram_max_mib": max(m for _, m in gpu) if gpu else None,
+            "gpu_avg": statistics.fmean(g[0] for g in gpu) if gpu else None,
+            "gpu_max": max(g[0] for g in gpu) if gpu else None,
+            "vram_max_mib": max(g[1] for g in gpu) if gpu else None,
+            "sm_clock_avg": statistics.fmean(g[2] for g in gpu) if gpu else None,
+            "temp_max": max(g[3] for g in gpu) if gpu else None,
+            "power_avg": statistics.fmean(g[4] for g in gpu) if gpu else None,
         }
 
 
@@ -138,8 +142,9 @@ def run(args):
                             stdout=subprocess.PIPE, text=True)
     last = started = time.monotonic()
     # Hard stop at 1.5x the budget (the estimate is approximate); a killed run leaves no usable JSON.
-    limit = args.budget * 1.5 if not args.force else float("inf")
-    killer = threading.Timer(limit, proc.kill)
+    # --force: a week, i.e. no limit (threading.Timer overflows on inf and above threading.TIMEOUT_MAX).
+    killer = threading.Timer(args.budget * 1.5 if not args.force else 7 * 86400, proc.kill)
+    killer.daemon = True
     killer.start()
     marked, begin = [], None
     for line in proc.stdout:

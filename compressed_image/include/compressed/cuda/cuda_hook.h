@@ -195,6 +195,9 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Whether `ptr` is device (or managed) memory, i.e. safe to hand to kernels and device copies.
             bool is_device_pointer(const void* ptr) const;
+            /// \brief Whether `ptr` is page-locked host memory (cudaMallocHost / cudaHostAlloc / cudaHostRegister),
+            /// which copies reach by DMA without a staging copy.
+            bool is_pinned_host_pointer(const void* ptr) const;
             void set_mem_pool_size(int device, uint64_t threshold = std::numeric_limits<uint64_t>::max());
 
             // Non-copyable
@@ -575,6 +578,20 @@ NAMESPACE_COMPRESSED_IMAGE
                 return false;
             }
             return attributes.type == cudaMemoryTypeDevice || attributes.type == cudaMemoryTypeManaged;
+        }
+
+        inline bool cuda_api::is_pinned_host_pointer(const void* ptr) const
+        {
+            if (!ptr || !pointer_attributes_fn_)
+            {
+                return false;
+            }
+            cudaPointerAttributes attributes{};
+            if (pointer_attributes_fn_(&attributes, ptr) != cudaSuccess)
+            {
+                return false;
+            }
+            return attributes.type == cudaMemoryTypeHost;
         }
 
         inline void cuda_api::stream_synchronize(cudaStream_t stream) const

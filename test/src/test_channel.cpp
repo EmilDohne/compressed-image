@@ -192,3 +192,78 @@ TEST_CASE("Channel iterate multiple chunks")
     CHECK(decompressed.size() == vec.size());
     CHECK(std::ranges::all_of(decompressed, [](auto value) { return value == 42; }));
 }
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+namespace
+{
+    /// Overwrite `channel` with `values` through the iterator, then check the stored result and a second pass.
+    template <typename T>
+    void write_through_iterator(compressed::channel<T>& channel, const std::vector<T>& values)
+    {
+        size_t offset = 0;
+        for (auto chunk_span : channel)
+        {
+            std::ranges::copy(std::span(values).subspan(offset, chunk_span.size()), chunk_span.begin());
+            offset += chunk_span.size();
+        }
+        CHECK(offset == values.size());
+        CHECK(channel.get_decompressed() == values);
+
+        offset = 0;
+        bool equal = true;
+        for (auto chunk_span : channel)
+        {
+            equal = equal && std::ranges::equal(chunk_span, std::span(values).subspan(offset, chunk_span.size()));
+            offset += chunk_span.size();
+        }
+        CHECK(equal);
+    }
+}
+
+TEST_CASE("Channel iterate across windows")
+{
+    // 80 MB: several iterator windows (detail::s_iterator_window_bytes) and a partial last chunk for every codec.
+    constexpr size_t width = 4096;
+    constexpr size_t height = 5000;
+    std::vector<uint32_t> original(width * height);
+    std::vector<uint32_t> modified(width * height);
+    for (size_t i = 0; i < original.size(); ++i)
+    {
+        original[i] = static_cast<uint32_t>(i * 2654435761u) >> (i % 29);
+        modified[i] = static_cast<uint32_t>(i / 3);
+    }
+
+    SUBCASE("cpu")
+    {
+        auto channel = compressed::channel<uint32_t>(
+            std::span<uint32_t>(original), width, height, compressed::enums::codec::lz4
+        );
+        write_through_iterator(channel, modified);
+    }
+
+    SUBCASE("gpu")
+    {
+        if (!compressed::cuda::is_available())
+        {
+            MESSAGE("CUDA unavailable, skipping");
+            return;
+        }
+        auto channel = compressed::channel<uint32_t>(
+            std::span<uint32_t>(original), width, height, compressed::enums::codec::zstd_gpu
+        );
+        write_through_iterator(channel, modified);
+    }
+
+    SUBCASE("gpu lazy")
+    {
+        if (!compressed::cuda::is_available())
+        {
+            MESSAGE("CUDA unavailable, skipping");
+            return;
+        }
+        auto channel = compressed::channel<uint32_t>::full(width, height, 7, compressed::enums::codec::zstd_gpu);
+        write_through_iterator(channel, modified);
+    }
+}

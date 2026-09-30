@@ -181,7 +181,7 @@ class Channel:
         ...
 
     def decompress_into(self, out: typing.Any) -> None:
-        """Decompress into a CUDA array (__cuda_array_interface__) of the channel's dtype and width * height elements."""
+        """Decompress into a numpy or CUDA array (__cuda_array_interface__) of the channel's dtype and width * height elements."""
         ...
 
     def num_chunks(self) -> int:
@@ -389,7 +389,7 @@ class Image:
         ...
 
     def decompress_into(self, outs: collections.abc.Sequence[typing.Any]) -> None:
-        """Decompress every channel into its CUDA array (__cuda_array_interface__), one per channel in order."""
+        """Decompress every channel into its numpy or CUDA array (__cuda_array_interface__), one per channel in order."""
         ...
 
     def write(self, filepath: str) -> None:

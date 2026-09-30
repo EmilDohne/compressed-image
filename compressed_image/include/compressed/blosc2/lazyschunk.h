@@ -399,6 +399,14 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// Store an already compressed gpu chunk (e.g. from `compressor::compress_batch`) at `index`.
+            void set_chunk(cuda::compressed_chunk<T> chunk, size_t index)
+            {
+                this->validate_chunk_index(index);
+                const size_t num_elements = chunk.size();
+                this->m_chunks[index] = detail::lazy_chunk<T, detail::gpu_chunk<T>>{std::move(chunk), num_elements};
+            }
+
             void set_chunk(compression_context_var compression_ctx,
                            std::span<T> uncompressed,
                            size_t index,
@@ -551,7 +559,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
                         else
                         {
-                            _csize += std::get<gpu_chunk<T>>(_chunk.value).size();
+                            _csize += std::get<gpu_chunk<T>>(_chunk.value).csize();
                         }
                     }
                     else

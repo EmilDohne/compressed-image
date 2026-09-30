@@ -2,6 +2,8 @@
 #include <cuda/std/array>
 #include <cstdint>
 
+#include "common/segments.cuh"
+
 // ##########################################################################
 // bitshuffle Kernels (compressed_bitshuffle_plugin)
 //
@@ -10,9 +12,9 @@
 // n / 32 words long. Where byte shuffle keeps a byte's live and dead bits together, this separates them, so
 // the leading-zero planes of small (zigzag / signmag) residuals become runs of zeros the codec removes.
 //
-// Planes span the whole filtered buffer (the chunk), not the codec block: one plane is homogeneous data
-// and compresses best on its own. Only full groups of 32 elements are transposed; the tail (the remaining
-// n % 32 elements plus any bytes past the last element) is copied through unchanged.
+// Planes span the whole filtered buffer (the chunk / segment), not the codec block: one plane is homogeneous
+// data and compresses best on its own. Only full groups of 32 elements are transposed; the tail (the remaining
+// n % 32 elements plus any bytes past the last element) is copied through unchanged by block 0 of the segment.
 //
 // One warp builds the 8 * typesize plane words of one 32-element group with __ballot_sync. A block of 32
 // warps stages its words in shared memory so that each plane is written / read as 32 consecutive words.
@@ -31,15 +33,43 @@ namespace
     // Kernels
     // ##########################################################################
 
+    /// Block 0 of each segment copies the bytes past the last full group of 32 elements.
+    __device__ __forceinline__ void copy_tail(const uint8_t* input, uint8_t* output, size_t body_bytes, size_t length)
+    {
+        if (blockIdx.x == 0)
+        {
+            for (size_t i = body_bytes + threadIdx.x; i < length; i += blockDim.x)
+            {
+                output[i] = input[i];
+            }
+        }
+    }
+
     template <typename T>
-    __global__ void bitshuffle_forward_kernel(const T* __restrict__ input, uint32_t* __restrict__ output, size_t groups)
+    __global__ void bitshuffle_forward_kernel(const uint8_t* __restrict__ d_input,
+                                              uint8_t* __restrict__ d_output,
+                                              const plugin::segments segs,
+                                              const size_t first)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ plane_words<T> words;
 
+        const size_t s = first + blockIdx.y;
+        const size_t length = segs.bytes(s);
+        const size_t groups = length / sizeof(T) / 32;
+        const uint8_t* segment_input = d_input + segs.offset(s);
+        uint8_t* segment_output = d_output + segs.offset(s);
+        copy_tail(segment_input, segment_output, groups * 32 * sizeof(T), length);
+
+        const size_t first_group = static_cast<size_t>(blockIdx.x) * s_warps_per_block;
+        if (first_group >= groups)
+        {
+            return; // uniform across the block, before any barrier
+        }
+        const T* input = reinterpret_cast<const T*>(segment_input);
+        auto* output = reinterpret_cast<uint32_t*>(segment_output);
         const int warp = static_cast<int>(threadIdx.x) / 32;
         const int lane = static_cast<int>(threadIdx.x) % 32;
-        const size_t first_group = static_cast<size_t>(blockIdx.x) * s_warps_per_block;
         const size_t group = first_group + warp;
 
         // Whole warps drop out together, so the full ballot mask stays valid.
@@ -70,12 +100,28 @@ namespace
     }
 
     template <typename T>
-    __global__ void bitshuffle_backward_kernel(const uint32_t* __restrict__ input, T* __restrict__ output, size_t groups)
+    __global__ void bitshuffle_backward_kernel(const uint8_t* __restrict__ d_input,
+                                               uint8_t* __restrict__ d_output,
+                                               const plugin::segments segs,
+                                               const size_t first)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ plane_words<T> words;
 
+        const size_t s = first + blockIdx.y;
+        const size_t length = segs.bytes(s);
+        const size_t groups = length / sizeof(T) / 32;
+        const uint8_t* segment_input = d_input + segs.offset(s);
+        uint8_t* segment_output = d_output + segs.offset(s);
+        copy_tail(segment_input, segment_output, groups * 32 * sizeof(T), length);
+
         const size_t first_group = static_cast<size_t>(blockIdx.x) * s_warps_per_block;
+        if (first_group >= groups)
+        {
+            return; // uniform across the block, before any barrier
+        }
+        const auto* input = reinterpret_cast<const uint32_t*>(segment_input);
+        T* output = reinterpret_cast<T*>(segment_output);
         for (int i = static_cast<int>(threadIdx.x); i < bits * s_warps_per_block; i += s_threads_per_block)
         {
             const int k = i / s_warps_per_block;
@@ -109,76 +155,64 @@ namespace
     template <typename T>
     cudaError_t launch_bitshuffle(const uint8_t* d_input,
                                   uint8_t* d_output,
-                                  size_t length_bytes,
+                                  const plugin::segments& segs,
+                                  size_t max_length,
                                   bool forward,
                                   cudaStream_t stream)
     {
-        const size_t groups = length_bytes / sizeof(T) / 32;
-        const size_t body_bytes = groups * 32 * sizeof(T);
-
-        if (groups > 0)
+        const unsigned int blocks = plugin::blocks_for(max_length / sizeof(T) / 32, s_warps_per_block);
+        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
         {
-            const size_t blocks = (groups + s_warps_per_block - 1) / s_warps_per_block;
             if (forward)
             {
-                bitshuffle_forward_kernel<T><<<blocks, s_threads_per_block, 0, stream>>>(
-                    reinterpret_cast<const T*>(d_input), reinterpret_cast<uint32_t*>(d_output), groups);
+                bitshuffle_forward_kernel<T><<<dim3(blocks, n), s_threads_per_block, 0, stream>>>(
+                    d_input, d_output, segs, first);
             }
             else
             {
-                bitshuffle_backward_kernel<T><<<blocks, s_threads_per_block, 0, stream>>>(
-                    reinterpret_cast<const uint32_t*>(d_input), reinterpret_cast<T*>(d_output), groups);
+                bitshuffle_backward_kernel<T><<<dim3(blocks, n), s_threads_per_block, 0, stream>>>(
+                    d_input, d_output, segs, first);
             }
-
-            if (const cudaError_t err = cudaGetLastError(); err != cudaSuccess)
-            {
-                return err;
-            }
-        }
-
-        if (length_bytes > body_bytes)
-        {
-            return cudaMemcpyAsync(d_output + body_bytes,
-                                   d_input + body_bytes,
-                                   length_bytes - body_bytes,
-                                   cudaMemcpyDeviceToDevice,
-                                   stream);
-        }
-        return cudaSuccess;
+        });
     }
 
     cudaError_t run_bitshuffle(const uint8_t* d_input,
                                uint8_t* d_output,
-                               size_t length_bytes,
+                               const plugin::segments& segs,
+                               size_t max_length,
                                size_t type_size,
                                bool forward,
                                cudaStream_t stream)
+    {
+        switch (type_size)
+        {
+        case 1: return launch_bitshuffle<uint8_t>(d_input, d_output, segs, max_length, forward, stream);
+        case 2: return launch_bitshuffle<uint16_t>(d_input, d_output, segs, max_length, forward, stream);
+        case 4: return launch_bitshuffle<uint32_t>(d_input, d_output, segs, max_length, forward, stream);
+        case 8: return launch_bitshuffle<uint64_t>(d_input, d_output, segs, max_length, forward, stream);
+        default: return cudaErrorInvalidValue;
+        }
+    }
+
+    cudaError_t run_bitshuffle_chunk(const uint8_t* d_input,
+                                     uint8_t* d_output,
+                                     size_t length_bytes,
+                                     size_t type_size,
+                                     bool forward,
+                                     cudaStream_t stream)
     {
         if (length_bytes == 0 || type_size == 0)
         {
             return cudaErrorInvalidValue;
         }
-
-        switch (type_size)
-        {
-        case 1: return launch_bitshuffle<uint8_t>(d_input, d_output, length_bytes, forward, stream);
-        case 2: return launch_bitshuffle<uint16_t>(d_input, d_output, length_bytes, forward, stream);
-        case 4: return launch_bitshuffle<uint32_t>(d_input, d_output, length_bytes, forward, stream);
-        case 8: return launch_bitshuffle<uint64_t>(d_input, d_output, length_bytes, forward, stream);
-        default: return cudaErrorInvalidValue;
-        }
+        return run_bitshuffle(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length_bytes}, length_bytes,
+                              type_size, forward, stream);
     }
 }
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
-
-#if defined(_WIN32)
-#define PLUGIN_EXPORT __declspec(dllexport)
-#else
-#define PLUGIN_EXPORT __attribute__((visibility("default")))
-#endif
 
 extern "C" {
 
@@ -192,7 +226,7 @@ PLUGIN_EXPORT cudaError_t run_bitshuffle_forward(
 {
     // bitshuffle transposes the whole buffer; it has no notion of rows.
     (void)row_stride;
-    return run_bitshuffle(d_input, d_output, length_bytes, type_size, /*forward=*/true, stream);
+    return run_bitshuffle_chunk(d_input, d_output, length_bytes, type_size, /*forward=*/true, stream);
 }
 
 PLUGIN_EXPORT cudaError_t run_bitshuffle_backward(
@@ -205,7 +239,44 @@ PLUGIN_EXPORT cudaError_t run_bitshuffle_backward(
 {
     // bitshuffle transposes the whole buffer; it has no notion of rows.
     (void)row_stride;
-    return run_bitshuffle(d_input, d_output, length_bytes, type_size, /*forward=*/false, stream);
+    return run_bitshuffle_chunk(d_input, d_output, length_bytes, type_size, /*forward=*/false, stream);
+}
+
+/// Every segment of a batch buffer in one launch (see plugin::segments).
+PLUGIN_EXPORT cudaError_t run_bitshuffle_forward_segments(
+    const uint8_t* d_input,
+    uint8_t* d_output,
+    const size_t* d_offsets,
+    const size_t* d_lengths,
+    size_t count,
+    size_t max_length,
+    size_t span,
+    size_t type_size,
+    size_t row_stride,
+    cudaStream_t stream)
+{
+    (void)span;
+    (void)row_stride;
+    return run_bitshuffle(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+                          /*forward=*/true, stream);
+}
+
+PLUGIN_EXPORT cudaError_t run_bitshuffle_backward_segments(
+    const uint8_t* d_input,
+    uint8_t* d_output,
+    const size_t* d_offsets,
+    const size_t* d_lengths,
+    size_t count,
+    size_t max_length,
+    size_t span,
+    size_t type_size,
+    size_t row_stride,
+    cudaStream_t stream)
+{
+    (void)span;
+    (void)row_stride;
+    return run_bitshuffle(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+                          /*forward=*/false, stream);
 }
 
 } // extern "C"

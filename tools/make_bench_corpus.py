@@ -162,6 +162,8 @@ def main():
             if width > spec.width:
                 continue
             tile = max(args.min_tile, width // args.grid)
+            if tile > spec.height / grid(spec, width, tile)[1]:
+                continue  # tiles would overhang their grid cells, i.e. read outside the frame (6144 of 6400x3000)
             mosaic, _ = build_mosaic(inp, spec, width, tile)
             out_path = args.dst / f"{src.stem}_{mosaic.shape[2]}x{mosaic.shape[1]}{src.suffix}"
             write_mosaic(out_path, spec, mosaic, args.compression)

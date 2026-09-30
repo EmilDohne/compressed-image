@@ -414,7 +414,7 @@ NAMESPACE_COMPRESSED_IMAGE
             return cuda_host_ptr<T>(static_cast<T*>(raw));
         }
 
-        /// rief Two persistent pinned slots per device for pipelined copies between pageable host memory and the gpu.
+        /// \brief Two persistent pinned slots per device for pipelined copies between pageable host memory and the gpu.
         ///
         /// A pageable cudaMemcpyAsync makes the calling thread stage every byte through a driver buffer (~8 GB/s
         /// measured) while holding the stream. Here host threads copy one slot in parallel while the DMA engine drains
@@ -425,7 +425,7 @@ NAMESPACE_COMPRESSED_IMAGE
         class pinned_staging
         {
         public:
-            /// rief The staging slots of one batch lane of `device`, created on first use.
+            /// \brief The staging slots of one batch lane of `device`, created on first use.
             ///
             /// Callers hold that lane's mutex, so creation and use never race for the same instance.
             static pinned_staging& for_lane(const int device, const size_t lane)
@@ -439,7 +439,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 return *instance;
             }
 
-            /// rief One host input destined for `device_base + offset` (see upload).
+            /// \brief One host input destined for `device_base + offset` (see upload).
             struct piece
             {
                 size_t offset;
@@ -447,7 +447,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t bytes;
             };
 
-            /// rief Upload pageable host pieces into one device buffer of `total_bytes`, enqueued on `stream`.
+            /// \brief Upload pageable host pieces into one device buffer of `total_bytes`, enqueued on `stream`.
             ///
             /// Each slot mirrors a window of the device buffer: every piece overlapping the window is copied in at its
             /// offset (in parallel), then the window goes up in one DMA - small inputs (1 MB chunks) no longer cost one
@@ -491,7 +491,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// rief One host output taken from `device_base + offset` (see download).
+            /// \brief One host output taken from `device_base + offset` (see download).
             struct out_piece
             {
                 size_t offset;
@@ -499,7 +499,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t bytes;
             };
 
-            /// rief Download a device buffer of `total_bytes` (ready in `stream` order) into pageable host pieces.
+            /// \brief Download a device buffer of `total_bytes` (ready in `stream` order) into pageable host pieces.
             ///
             /// The mirror of upload: each window of the device buffer comes down in one DMA, then the pieces
             /// overlapping it are copied out in parallel while the next window is in flight. Returns once every host
@@ -521,6 +521,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     api.event_synchronize(m_slots[w % m_slots.size()].drained);  // a pending upload from this slot
                     enqueue(w);
                 }
+                // The gpu is still decompressing this batch: take the host outputs' page faults meanwhile.
+                prefault(pieces);
                 size_t first = 0;
                 std::vector<copy_task> tasks;
                 for (size_t w = 0; w < windows; ++w)
@@ -587,6 +589,34 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     tasks.push_back({dst + done, src + done, std::min(step, bytes - done)});
                 }
+            }
+
+            /// Write once into every page of the host pieces, in parallel, so fresh (never touched) outputs take their
+            /// first-touch page faults here - overlapped with the gpu work still in flight - instead of inside the
+            /// window copies. Each write stays inside its own piece: chunk edges are not page aligned, and the rest of
+            /// a shared page may belong to a piece another lane is copying out right now. The bytes written are
+            /// overwritten by the copies that follow.
+            static void prefault(std::span<const out_piece> pieces)
+            {
+                constexpr size_t page = 4096;
+                std::vector<copy_task> tasks;
+                for (const auto& piece : pieces)
+                {
+                    split_task(piece.data, piece.data, piece.bytes, tasks);
+                }
+                std::for_each(
+                    std::execution::par,
+                    tasks.begin(),
+                    tasks.end(),
+                    [](const copy_task& t)
+                    {
+                        auto* bytes = static_cast<volatile std::byte*>(t.dst);
+                        for (size_t offset = 0; offset < t.bytes; offset += page)
+                        {
+                            bytes[offset] = std::byte{0};
+                        }
+                    }
+                );
             }
 
             static void run_tasks(const std::vector<copy_task>& tasks)

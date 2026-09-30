@@ -472,13 +472,18 @@ With a gpu codec every channel is compressed on the device in batched calls and 
             .def("decompress_into", &compressed_py::dynamic_image::decompress_into,
                 py::arg("outs"),
                 R"doc(
-Decompress every channel straight into GPU memory: one preallocated CuPy array, PyTorch cuda tensor or other
-``__cuda_array_interface__`` object per channel (channel order), each with the image's dtype and
-``width * height`` elements. Gpu-compressed channels are decompressed on the device in batched calls.
+Decompress every channel into preallocated arrays, one per channel (channel order), each with the image's dtype and
+``width * height`` elements. Either all numpy arrays (C-contiguous, writeable) or all CUDA arrays (CuPy, PyTorch
+cuda tensors or other ``__cuda_array_interface__`` objects). Gpu-compressed channels are decompressed in batched
+calls; into CUDA arrays they never touch the host.
 
-If all arrays name the same stream the call is asynchronous on it; otherwise it returns once every array is ready.
+Reusing the same numpy arrays across calls is the fastest way to decompress to host memory: nothing is allocated
+and no memory is touched for the first time. The GIL is released while decompressing.
 
-:param outs: The CUDA arrays to write into, one per channel.
+With CUDA arrays that all name the same stream the call is asynchronous on it; otherwise it returns once every
+array is ready.
+
+:param outs: The arrays to write into, one per channel.
             )doc")
 
             .def("get_channel_index", &compressed_py::dynamic_image::get_channel_index,

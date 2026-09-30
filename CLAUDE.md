@@ -191,6 +191,8 @@ default nvcomp modes). The choice lives in `compressor<T>::get_default_filters()
       left ~1 warp per SM): decode-to-device went 11 -> 22 ms on Monza half. Fixed by fanning the per-chunk backward
       filters of a batch over 8 streams per lane (`filter_streams`): now ~1D speed (Monza 13-15 vs 16 ms, Opel
       equal). Register prefetch of the residuals did nothing (not load-latency bound). Compress speed unchanged.
+      Superseded Sept 29 by batched filter launches (one grid covers every strip of every chunk of a batch); the
+      stream fan-out is gone.
     - Channels stay independent; chunks stay independent (row 0 of a chunk predicts from W, tiles never cross it).
 
 ## Perf / memory findings (A/B campaign, Sept 2026; do not re-litigate without new data)
@@ -233,8 +235,53 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   In-memory compress (`construct_image_mem`) was already nvcomp-kernel bound (Blue float zstd 576 MB in 127 ms) -
   unchanged. The ~1.2 GB "mem_max" on the first gpu benchmark of a process is the one-time CUDA context + nvcomp
   module load, not a per-read cost (a second identical read adds 0.1 MB).
+- **Decompression to host (Sept 28, full frames).** Every codec capped at ~4.5 GB/s because the output
+  `std::vector`s were zero-filled on one thread before decoding (2.46 GB: 260-285 ms; first touch alone scales to
+  ~30-45 ms on 8+ threads). Now: host-span overloads (`image`/`channel::get_decompressed(std::span...)`) that
+  batch gpu channels and decode cpu chunks in parallel straight into the output; the vector API fills in parallel
+  and calls them; Python allocates uninitialized numpy arrays + releases the GIL (`decompress_into` takes numpy
+  too); pinned download pre-faults the outputs while the batch's kernels run; constant-chunk fills run async.
+  Result: decompress_host geomean -31% (cpu lz4/zstd -40%, gpu -30%). Buffers reused (`decompress_host_reuse`):
+  cpu lz4 15.5 GB/s, gpu ~8.5 GB/s. **gpu decode to host is now kernel-launch bound**: ~6000 per-chunk filter
+  launches per frame (5 filters x 1 MB chunks) keep both lane threads ~90% inside `cudaLaunchKernel` while the gpu
+  idles half the pass; lanes/slot size don't matter, and moving the download to a helper thread gained nothing
+  (reverted). Done Sept 29: one launch per filter per batch (next bullet). Also: `hilbert` needs >= 64 rows per chunk,
+  so 1 MB chunks of wide images (Monza 6400 float = 40 rows) get no Hilbert ratio gain; such chunks now skip hilbert
+  (and med without a width) entirely instead of copying them.
+- **Scaling campaign + batched filter launches (Sept 29, `benchmark/ab/scaling/`, report artifact linked in the
+  auto-memory).** 15 images (512-4096 mosaics + the 3 full frames, up to 11608x6997x44 = 14.3 GB float) x 5 types x 10
+  codecs: compress and decompress-to-device scale linearly; GPU decompress-to-host loses a median 15% on the full
+  frames (host-bound); CPU codecs beat every GPU entropy codec into host memory; zstd_gpu has the best ratio in every
+  type. Nsight (NVTX build via `build_profile.py`): every GPU path host-bound, GPU idle 49-73%. **Tracing inflates
+  per-call costs**: it showed launches as 30-57% of host time, untraced they were ~8% (the A/B below) - verify any
+  Nsight share with an A/B before acting on it. Fix shipped: a segment table in the plugin ABI
+  (`run_<name>_{forward,backward}_segments`, `plugins/common/segments.cuh`): `compress_group` / `decompress_group`
+  launch each filter once per batch (runs of consecutive chunks with one pipeline; a segmented scan covers everything
+  between its first and last segment, so never group non-consecutive chunks). Bytes identical (unit test
+  "Batched filter launches write the per-chunk bytes"; 0 size changes over 288 benchmarks). Paired A/B (A/A noise
+  within +-6%): overall -12% time; compress from device -18..-25%, decompress to device -15..-23% (Opel full half
+  28 -> 34 GB/s), compress from host -7..-11%, decompress to host -2..-13%. Remaining host cost on the host paths:
+  pinned staging copies + constant checks.
+- **Host-path levers (Sept 29, paired A/B/A per step, `benchmark/ab/REPORT.md`):** (1) the vector API skips constant
+  chunks of zero bits (its outputs are value-initialised): decompress_host -9..-22%. (2) Page-locked host inputs /
+  outputs bypass the staging copies (direct DMA, detected per buffer with `cudaPointerGetAttributes`): **pinned vs
+  pageable decompress -34..-44% (zstd_gpu 16.2, lz4_gpu 17.9, cascaded 28.2 GB/s - the only case where GPU beats cpu
+  lz4/zstd into host memory), compress -25..-33%**; how callers get pinned memory is still an open API decision.
+  (3) Constant check = one memcmp of the chunk against itself shifted by one element: -3%. (4) Overlapping a band's
+  last deinterleave with the next read: +0.3%, reverted - reads are CPU-bound on OpenEXR decode, and the existing
+  `deinterleave` already runs at memory speed (micro-benchmarked). **Nsight CPU-sample shares are core time, not
+  critical path** (the constant check was 35% of compress samples and gave 3%): A/B before trusting them.
 - **Device I/O** (`device_span`, `from_cuda` / `decompress_into` in Python): decompressing into device memory is ~40%
   faster than into host vectors; compressing from device memory only ~9% faster (the upload was never the cost).
+- **Chunk iteration (Sept 30, `iter_*` benchmarks now apply an alternating 2.2 gamma shift, frozen `bin_iter0..2`).**
+  The gpu iterator made one nvcomp call per 1 MB chunk; nvcomp zstd is latency bound there (`lz_compression_kernel`
+  2.4 ms for 16 blocks *and* for 128), so float zstd_gpu Monza full took 7.8 s. `channel_iterator` now decodes 32 MB
+  windows of gpu chunks (one cpu chunk) in one batched call, prefetches the next window and writes the previous one
+  back on `std::async` threads. Full frames: gpu 3.3-11.7x, cpu 1.1-1.9x. Batching alone was 3-8x on gpu, the async
+  prefetch/writeback another 1.1-1.4x (gpu) and the whole cpu gain; cpu windows of 2 chunks were -8..-16% (fresh
+  buffers), hence one. Letting single-batch calls take an idle lane (so prefetch and writeback overlap on the gpu)
+  was within noise - reverted. Remaining gap: a `for (channel) for (chunk)` loop is still ~2.7x a batch round trip
+  on many small channels, because each channel's last writeback cannot overlap the next channel's read.
 - **google-benchmark `real_time` is already per iteration** - never divide by `Iterations(3)` again.
 - Tests: the corpus round-trip gate (`COMPRESSED_BENCH_IMAGES`) must stay bit-exact; always also run the Python
   suite - it is the only place the library loads as a DLL (the exit hang only showed there).
@@ -274,7 +321,10 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   Python: `python -m pytest python/test -q` (root conftest.py finds the staged build package); must exit cleanly.
 - Benchmarks: `tools/ab_bench.py run NAME --filter RE --exe <frozen exe> --env KEY=VAL ...` then
   `compare BASE CAND`. Freeze binaries under `benchmark/ab/bin_*` (gitignored, with BUILT_FROM.txt). Bench env
-  knobs: `COMPRESSED_BENCH_{BLOCK_SIZE,CHUNK_SIZE,CLEVEL}` (unset = per-codec defaults). Profiling:
+  knobs: `COMPRESSED_BENCH_{BLOCK_SIZE,CHUNK_SIZE,CLEVEL}` (unset = per-codec defaults), `COMPRESSED_BENCH_ITERATIONS`
+  (default 3; 1 with more repetitions on large images). The harness decodes each image/type once and shares it across
+  benchmarks (setup was half the wall time on full frames). Scaling campaign: `benchmark/ab/scaling/run_scaling.py`
+  (`--dry` = plan + estimate, ~40 min). Profiling:
   Nsight Systems 2026.1 (`nsys profile -t cuda,nvtx`, export sqlite) - nvidia-smi utilisation under-reports.
 - Campaign state lives in `benchmark/ab/REPORT.md` (read its last sections first) and the auto-memory.
 
@@ -317,10 +367,13 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
 ## Conventions for future changes
 
 - New filters follow the plugin pattern: `<name>_kernels.cu` exporting
-  `run_<name>_forward/backward` with the shared signature; hook header
+  `run_<name>_forward/backward` with the shared signature and `run_<name>_forward/backward_segments` (segment table,
+  `plugins/common/segments.cuh`: segment from `blockIdx.y`, the per-chunk exports are the one-segment case; every
+  segment must be filtered exactly like a buffer of its own); hook header
   cloned from `bytedelta.h`; CMake target `compressed_<name>_plugin`
-  (name must match the hook header's `s_plugin_name`). Register it in `enums.h`, the `apply_filter` switch
-  (`filter.h`), `gpu.h`'s two listings, `cmake/load_cuda_plugins.cmake` and `python/test/test_cuda.py`.
+  (name must match the hook header's `s_plugin_name`). Register it in `enums.h`, the `with_plugin` switch
+  (`filter.h`), `gpu.h`'s two listings, `cmake/load_cuda_plugins.cmake` and `python/test/test_cuda.py`, and add it to
+  the pipelines of the "Batched filter launches" test.
 - `.cu` files follow the same C++ guidelines as the rest (`C:\repos\claude-setup\guidelines\cpp.md`): `// ####`
   section separators, braces on every branch and loop, no one-line `if`, no C-style arrays (`cuda::std::array`
   for shared memory), `<cstdint>`.
