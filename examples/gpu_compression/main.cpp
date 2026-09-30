@@ -7,7 +7,6 @@
 
 #include <compressed/channel.h>
 #include <compressed/enums.h>
-#include <compressed/gpu_util.h>
 #include <compressed/cuda/gpu.h>
 
 
@@ -19,7 +18,7 @@ auto main() -> int
 	//
 	// Querying availability is therefore optional - it is only useful if you want to report which path was
 	// taken, or to pick a different chunk size / codec when you know you are on the cpu fallback.
-	if (compressed::gpu::is_available() && compressed::cuda::is_available())
+	if (compressed::cuda::is_available())
 	{
 		std::cout << "CUDA available, using the gpu codec path. Devices:\n";
 		for (const auto& name : compressed::cuda::device_names())

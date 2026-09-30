@@ -44,8 +44,6 @@ queries below are the same information in pieces.
 
     .. doxygenfunction:: compressed::cuda::build_has_gpu_support
 
-    .. doxygenfunction:: compressed::gpu::is_available
-
     .. doxygenfunction:: compressed::cuda::is_available
 
     .. doxygenfunction:: compressed::cuda::unavailable_reason

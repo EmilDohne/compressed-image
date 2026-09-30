@@ -60,7 +60,8 @@ They pay off if you have a discrete GPU that is otherwise sitting idly as gpu co
 compression ratios at a constant (or reduced) runtime cost.
 
 If you want to know whether the gpu path is actually being taken rather than the fallback, query it up front
-with ``compressed::gpu::is_available()`` in c++ or ``compressed_image.cuda.available()`` in python.
+with ``compressed::cuda::is_available()`` (or ``compressed::cuda::will_use_gpu(codec)``) in c++ or
+``compressed_image.cuda.available()`` in python.
 
 When the answer is "no" and you expected "yes", ``cuda::report()`` / ``compressed_image.cuda.report()`` prints
 the whole picture in one block -- which of the runtime, nvcomp or the device is missing, what the driver and

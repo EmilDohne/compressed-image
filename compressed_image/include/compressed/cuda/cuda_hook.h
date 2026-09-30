@@ -668,7 +668,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 return;
             }
 
-#define LOAD(fn, member) member = proc::get_symbol<decltype(member)>(handle_, #fn, cuda_name)
+// The name is stringified after macro expansion, so it is the export the header itself resolves to: CUDA 12 maps
+// cudaGetDeviceProperties to cudaGetDeviceProperties_v2 by macro, and the unversioned export fills an older struct
+// layout. `#fn` alone would stringify the unexpanded name.
+#define COMPRESSED_CUDA_SYMBOL_NAME_IMPL(fn) #fn
+#define COMPRESSED_CUDA_SYMBOL_NAME(fn) COMPRESSED_CUDA_SYMBOL_NAME_IMPL(fn)
+#define LOAD(fn, member) member = proc::get_symbol<decltype(member)>(handle_, COMPRESSED_CUDA_SYMBOL_NAME(fn), cuda_name)
 
             LOAD(cudaMalloc, malloc_fn_);
             LOAD(cudaMallocHost, malloc_host_fn_);
@@ -709,6 +714,8 @@ NAMESPACE_COMPRESSED_IMAGE
             LOAD(cudaDriverGetVersion, driver_version_fn_);
 
 #undef LOAD
+#undef COMPRESSED_CUDA_SYMBOL_NAME
+#undef COMPRESSED_CUDA_SYMBOL_NAME_IMPL
         }
     } // namespace cuda
 } // namespace NAMESPACE_COMPRESSED_IMAGE

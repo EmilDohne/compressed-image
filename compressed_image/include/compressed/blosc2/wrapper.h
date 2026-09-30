@@ -352,7 +352,7 @@ NAMESPACE_COMPRESSED_IMAGE
             int decompressed_size = blosc2_decompress_ctx(
                 context,
                 static_cast<const void*>(chunk.data()),
-                std::numeric_limits<int32_t>::max(),
+                static_cast<int32_t>(chunk.size()),
                 buffer.data(),
                 static_cast<int32_t>(buffer.size() * sizeof(T))
             );

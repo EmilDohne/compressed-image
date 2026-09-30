@@ -93,18 +93,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 			return static_cast<uint8_t>(compression_level);
 		}
 
-		template <typename T>
-		std::span<const T> as_const_span(std::vector<T> data)
-		{
-			return std::span<const T>(data.begin(), data.end());
-		}
-
-		template <typename T>
-		std::span<const T> as_const_span(std::span<T> data)
-		{
-			return std::span<const T>(data.begin(), data.end());
-		}
-
 		/// Align the given chunk size to be a multiple of `width`. This simplifies
 		/// a lot of the calculations around chunk size so should be used instead of always
 		/// aligning to the chunk size.
