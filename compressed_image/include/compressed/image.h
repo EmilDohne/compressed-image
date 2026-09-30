@@ -1479,9 +1479,13 @@ NAMESPACE_COMPRESSED_IMAGE
             auto ret = std::move(m_channels[index]);
 
             m_channels.erase(m_channels.begin() + index);
-            m_channel_names.erase(m_channel_names.begin() + index);
+            // An unnamed image has no names to keep in sync.
+            if (!m_channel_names.empty())
+            {
+                m_channel_names.erase(m_channel_names.begin() + index);
+            }
 
-            return std::move(ret);
+            return ret;
         }
 
         /// Extracts a channel by its name.
@@ -1525,15 +1529,11 @@ NAMESPACE_COMPRESSED_IMAGE
         ///		    "author": "User",
         ///		    "timestamp": "2024-03-15"
         ///		 }
-        void print_statistics()
+        void print_statistics() const
         {
-            size_t compressed_size = 0;
-            size_t uncompressed_size = 0;
             size_t num_chunks = 0;
             for (const auto& channel : m_channels)
             {
-                compressed_size += channel.compressed_bytes();
-                uncompressed_size += channel.uncompressed_size();
                 num_chunks += channel.num_chunks();
             }
 
@@ -1554,10 +1554,9 @@ NAMESPACE_COMPRESSED_IMAGE
 
             std::cout << "]" << std::endl;
             std::cout << " --------------     " << std::endl;
-            std::cout << " Compressed Size:   " << compressed_size << std::endl;
-            std::cout << " Uncompressed Size: " << uncompressed_size << std::endl;
-            std::cout << " Compression ratio: " << static_cast<double>(uncompressed_size) / compressed_size << "x" <<
-                std::endl;
+            std::cout << " Compressed Size:   " << this->compressed_bytes() << " bytes" << std::endl;
+            std::cout << " Uncompressed Size: " << this->uncompressed_bytes() << " bytes" << std::endl;
+            std::cout << " Compression ratio: " << this->compression_ratio() << "x" << std::endl;
             std::cout << " Num Chunks:        " << num_chunks << std::endl;
             std::cout << " Metadata:          " << "\n " << m_metadata.dump(4) << std::endl;
         }
@@ -1962,6 +1961,10 @@ NAMESPACE_COMPRESSED_IMAGE
         void decompress_into(std::span<const std::span<T>> outputs, const bool outputs_zeroed) const
         {
             this->validate_output_count(outputs.size());
+            if (m_channels.empty())
+            {
+                return;
+            }
             for (const auto& output : outputs)
             {
                 if (output.size() != m_width * m_height)

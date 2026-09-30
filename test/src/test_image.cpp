@@ -1,6 +1,7 @@
 #include "doctest.h"
 
 #include <ranges>
+#include <sstream>
 #include <string>
 
 #include <OpenImageIO/half.h>
@@ -1034,4 +1035,57 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
 
     CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).compression_level == 4);
     CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).chunk_size == 16 * 1024 * 1024);
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Removing and extracting channels of an unnamed image")
+{
+    const size_t width = 32;
+    const size_t height = 16;
+    std::vector<std::vector<uint8_t>> data;
+    for (uint8_t value = 1; value <= 3; ++value)
+    {
+        data.emplace_back(width * height, value);
+    }
+    compressed::image<uint8_t> image(data, width, height);
+    REQUIRE(image.channelnames().empty());
+
+    image.remove_channel(0);
+    auto extracted = image.extract_channel(1);
+    CHECK(image.num_channels() == 1);
+    CHECK(image.channelnames().empty());
+    CHECK(extracted.get_decompressed() == data[2]);
+    CHECK(image.channel(0).get_decompressed() == data[1]);
+    CHECK_THROWS_AS(image.remove_channel(1), std::out_of_range);
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Decompressing an image without channels")
+{
+    compressed::image<float> image;
+    CHECK(image.get_decompressed().empty());
+    CHECK_NOTHROW(image.get_decompressed(std::span<const std::span<float>>{}));
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("print_statistics reports sizes in bytes")
+{
+    const size_t width = 64;
+    const size_t height = 32;
+    std::vector<std::vector<uint16_t>> data(2, std::vector<uint16_t>(width * height, 7));
+    const compressed::image<uint16_t> image(data, width, height);
+
+    std::ostringstream captured;
+    auto* previous = std::cout.rdbuf(captured.rdbuf());
+    image.print_statistics();
+    std::cout.rdbuf(previous);
+
+    const auto expected = std::format("Uncompressed Size: {} bytes", width * height * data.size() * sizeof(uint16_t));
+    CHECK_MESSAGE(captured.str().find(expected) != std::string::npos, captured.str());
 }
