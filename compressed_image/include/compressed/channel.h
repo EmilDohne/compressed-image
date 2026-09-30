@@ -989,6 +989,21 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \name Advanced
         ///@{
 
+        /// \brief The compressed storage of this channel: the regular or lazy super-chunk holding its chunks.
+        ///
+        /// Read-only, for diagnostics and tests (e.g. checking that a move hands over the compressed buffers instead
+        /// of copying them).
+        ///
+        /// \throws std::runtime_error if the channel holds no storage (a moved-from channel).
+        const schunk_var<T>& storage() const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error("Internal Error: Channel instance is not properly initialized.");
+            }
+            return *m_schunk;
+        }
+
         /// \brief Create a compression context for the given codec.
         ///
         /// This will initialize either a gpu or cpu compressor/decompressor, returning it. This is primarily

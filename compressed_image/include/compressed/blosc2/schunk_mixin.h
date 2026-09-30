@@ -77,6 +77,15 @@ NAMESPACE_COMPRESSED_IMAGE
                 return std::get_if<_gpu_container_type>(&m_chunks.at(index));
             }
 
+            /// The cpu chunk at `index`, or nullptr if it is a gpu chunk.
+            ///
+            /// \throws std::out_of_range if the chunk index is not valid
+            const _cpu_container_type* cpu_chunk_at(size_t index) const
+            {
+                this->validate_chunk_index(index);
+                return std::get_if<_cpu_container_type>(&m_chunks.at(index));
+            }
+
             /// Resize the schunk to a given number of chunks. Default initializes these.
             void resize(size_t num_chunks)
             {
