@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <string>
+#include <utility>
 
 #include <OpenImageIO/half.h>
 
@@ -346,4 +347,39 @@ TEST_CASE("A lazy schunk of the wrong size is rejected with invalid_argument")
 {
     compressed::detail::lazy_schunk<float> lazy(0.0f, 10, 32768, 1024 * 1024);
     CHECK_THROWS_AS(compressed::channel<float>(std::move(lazy), 4, 4), std::invalid_argument);
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Channel iterators are single-pass, and iterating a const channel compresses nothing back")
+{
+    // Copies share one state, so these are input iterators, not forward ones.
+    using iterator = compressed::channel<float>::iterator;
+    using const_iterator = compressed::channel<float>::const_iterator;
+    static_assert(std::input_iterator<iterator> && !std::forward_iterator<iterator>);
+    static_assert(std::input_iterator<const_iterator> && !std::forward_iterator<const_iterator>);
+
+    // A lazy channel stays lazy (a few bytes per chunk) until a chunk is compressed back.
+    constexpr size_t width = 256;
+    auto channel = compressed::channel<float>::zeros(
+        width, 256, compressed::enums::codec::lz4, std::nullopt, std::nullopt, width * sizeof(float) * 16
+    );
+    REQUIRE(channel.num_chunks() == 16);
+    const auto lazy_bytes = channel.compressed_bytes();
+
+    size_t chunks = 0;
+    for (const auto chunk : std::as_const(channel))
+    {
+        CHECK(std::ranges::all_of(chunk, [](const float value) { return value == 0.0f; }));
+        ++chunks;
+    }
+    CHECK(chunks == 16);
+    CHECK(channel.compressed_bytes() == lazy_bytes);
+
+    // The probe is sensitive: a mutable loop compresses every chunk back.
+    for ([[maybe_unused]] auto chunk : channel)
+    {
+    }
+    CHECK(channel.compressed_bytes() != lazy_bytes);
 }

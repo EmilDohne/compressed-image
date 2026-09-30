@@ -21,6 +21,7 @@
 #include "compressed/cuda/compression.h"
 #include "compressed/detail/scoped_timer.h"
 #include "compressed/enums.h"
+#include "compressed/logger.h"
 #include "compressed/macros.h"
 #include "compressed/util.h"
 
@@ -35,7 +36,8 @@ NAMESPACE_COMPRESSED_IMAGE
         inline constexpr size_t s_iterator_window_bytes = size_t{32} << 20;
     }
 
-    /// Forward iterator over the decompressed chunks of a channel.
+    /// Single-pass (input) iterator over the decompressed chunks of a channel. Copies share one decompression state,
+    /// so advancing any copy advances all of them.
     ///
     /// Chunks are decompressed a window at a time: `detail::s_iterator_window_bytes` of gpu chunks in one batched
     /// call, or one cpu chunk. While the caller works on one window the next one is already decompressed in the
@@ -48,11 +50,11 @@ NAMESPACE_COMPRESSED_IMAGE
         using storage_type = std::remove_const_t<T>;
         using schunk_pointer = schunk_var_ptr<storage_type>;
 
-        using iterator_category = std::forward_iterator_tag;
+        using iterator_category = std::input_iterator_tag;
         using difference_type = std::ptrdiff_t;
         using value_type = container::chunk_span<T>;
-        using pointer = value_type*;
-        using reference = value_type&;
+        using pointer = void;
+        using reference = value_type;
 
         channel_iterator() = default;
 
@@ -86,7 +88,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
         }
 
-        value_type operator*()
+        value_type operator*() const
         {
             ensure_dereferenceable();
             return m_state->load(m_state->chunk_index);
@@ -110,11 +112,10 @@ NAMESPACE_COMPRESSED_IMAGE
             return *this;
         }
 
-        channel_iterator operator++(int)
+        /// Returns nothing: a copy would share the advanced state, so it could not refer to the previous chunk.
+        void operator++(int)
         {
-            channel_iterator copy = *this;
             ++(*this);
-            return copy;
         }
 
         bool operator==(const channel_iterator& other) const noexcept
@@ -184,13 +185,18 @@ NAMESPACE_COMPRESSED_IMAGE
 
             ~state()
             {
+                // Iterators must not throw from destructors, but losing the modified chunks must not go unnoticed.
                 try
                 {
                     finish();
                 }
+                catch (const std::exception& e)
+                {
+                    get_logger()->error("compressed::channel_iterator: storing the modified chunks failed: {}", e.what());
+                }
                 catch (...)
                 {
-                    // Iterators must not throw from destructors.
+                    get_logger()->error("compressed::channel_iterator: storing the modified chunks failed.");
                 }
             }
 

@@ -535,53 +535,46 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \name Iteration
         ///@{
 
-        /// Returns an iterator pointing to the beginning of the decompressed channel chunks.
-                ///
-                /// The iterator does not allocate on construction. Its internal buffers and compression/decompression
-                /// context are initialized lazily when the first chunk is dereferenced.
+        /// Returns an iterator to the first decompressed chunk.
+        ///
+        /// Dereferencing it marks that chunk as modified, so it is compressed back once the iteration moves past it.
+        /// To only read, iterate a const channel (`std::as_const(channel)`, `cbegin()`), which compresses nothing back.
+        ///
+        /// The iterator does not allocate on construction. Its internal buffers and compression/decompression
+        /// context are initialized lazily when the first chunk is dereferenced.
         iterator begin()
         {
-            if (!m_schunk)
-            {
-                throw std::runtime_error(
-                    "Internal Error: Unable to create begin iterator as m_schunk is uninitialized."
-                );
-            }
-
-            return iterator(
-                m_schunk,
-                0,
-                this->num_chunks(),
-                m_width,
-                m_height,
-                m_codec,
-                m_compression_level,
-                m_num_threads,
-                this->block_size(),
-                this->chunk_size()
-            );
+            return this->make_iterator<iterator>(false);
         }
 
-        /// Returns an iterator pointing past the last decompressed channel chunk.
+        /// Returns an iterator past the last decompressed chunk.
         iterator end()
         {
-            if (!m_schunk)
-            {
-                throw std::runtime_error("Internal Error: Unable to create end iterator as m_schunk is uninitialized.");
-            }
+            return this->make_iterator<iterator>(true);
+        }
 
-            return iterator(
-                m_schunk,
-                this->num_chunks(),
-                this->num_chunks(),
-                m_width,
-                m_height,
-                m_codec,
-                m_compression_level,
-                m_num_threads,
-                this->block_size(),
-                this->chunk_size()
-            );
+        /// Returns a read-only iterator to the first decompressed chunk; reading through it compresses nothing back.
+        const_iterator begin() const
+        {
+            return this->make_iterator<const_iterator>(false);
+        }
+
+        /// Returns a read-only iterator past the last decompressed chunk.
+        const_iterator end() const
+        {
+            return this->make_iterator<const_iterator>(true);
+        }
+
+        /// Returns a read-only iterator to the first decompressed chunk, see `begin() const`.
+        const_iterator cbegin() const
+        {
+            return this->begin();
+        }
+
+        /// Returns a read-only iterator past the last decompressed chunk.
+        const_iterator cend() const
+        {
+            return this->end();
         }
         ///@}
 
@@ -1076,6 +1069,28 @@ NAMESPACE_COMPRESSED_IMAGE
     private
     :
         friend struct image<T>;
+
+        /// An iterator (mutable or read-only) at the first chunk, or past the last one if `at_end`.
+        template <typename Iterator>
+        Iterator make_iterator(const bool at_end) const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error("Internal Error: Unable to create a channel iterator as m_schunk is uninitialized.");
+            }
+            return Iterator(
+                m_schunk,
+                at_end ? this->num_chunks() : 0,
+                this->num_chunks(),
+                m_width,
+                m_height,
+                m_codec,
+                m_compression_level,
+                m_num_threads,
+                this->block_size(),
+                this->chunk_size()
+            );
+        }
 
         /// \brief The span overload of get_decompressed. `outputs_zeroed`: `output` already holds zero bytes (the
         /// vector API's value-initialized vector), so constant chunks of zero bits are not written again.
