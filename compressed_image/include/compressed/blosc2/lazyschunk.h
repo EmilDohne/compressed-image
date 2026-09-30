@@ -3,6 +3,7 @@
 #include <span>
 #include <vector>
 #include <cstddef>
+#include <optional>
 #include <variant>
 
 #include "compressed/macros.h"
@@ -177,17 +178,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             size_t chunk_bytes(size_t index) const override
             {
-                if (index > this->m_chunks.size() - 1)
-                {
-                    throw std::out_of_range(
-                        std::format(
-                            "Cannot access index {} in lazy-schunk. Total amount of chunks is {}",
-                            index,
-                            this->m_chunks.size()
-                        )
-                    );
-                }
-
+                this->validate_chunk_index(index);
                 return std::visit(
                     [&](const auto& chunk)
                     {
@@ -261,17 +252,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             std::vector<T> chunk(blosc2::context_raw_ptr decompression_ctx, size_t index) const override
             {
-                if (index > this->m_chunks.size() - 1)
-                {
-                    throw std::out_of_range(
-                        std::format(
-                            "Cannot access index {} in lazy-schunk. Total amount of chunks is {}",
-                            index,
-                            this->m_chunks.size()
-                        )
-                    );
-                }
-
+                this->validate_chunk_index(index);
                 const auto& chunk_val = std::get<cpu_container>(this->m_chunks.at(index));
 
                 if (std::holds_alternative<cpu_chunk>(chunk_val.value))
@@ -597,44 +578,31 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
         private:
-            /// Check whether this->m_chunks contain any still-lazy chunks.
-            bool has_lazy_chunk() const noexcept
-            {
-                for (const auto& chunk : this->m_chunks)
-                {
-                    if (std::holds_alternative<T>(chunk.value))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            /// Get the value of the first encountered lazy chunk, since we only create lazy chunks with a single value
-            /// this is a valid way of accessing this value. if no lazy chunk exists we simply return T{}
+            /// The value of the first lazy chunk; every lazy chunk holds the same one, since they are only ever created
+            /// from a single value. T{} if no chunk is lazy anymore.
+            ///
+            /// Found via `is_lazy()` rather than by comparing values: -0.0 compares equal to T{} and a NaN to nothing,
+            /// and the value has to come back bit-exact.
             T lazy_chunk_value() const noexcept
             {
                 for (const auto& chunk : this->m_chunks)
                 {
-                    T value = {};
-
-                    std::visit(
-                        [&](const auto& _chunk)
+                    const auto value = std::visit(
+                        [](const auto& _chunk) -> std::optional<T>
                         {
                             if (_chunk.is_lazy())
                             {
-                                value = std::get<T>(_chunk.value);
+                                return std::get<T>(_chunk.value);
                             }
+                            return std::nullopt;
                         },
                         chunk
                     );
-
-                    if (value != T{})
+                    if (value)
                     {
-                        return value;
+                        return *value;
                     }
                 }
-
                 return {};
             }
         };

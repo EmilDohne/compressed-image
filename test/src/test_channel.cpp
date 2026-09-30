@@ -4,6 +4,7 @@
 #include <span>
 #include <vector>
 #include <algorithm>
+#include <bit>
 #include <string>
 
 #include <OpenImageIO/half.h>
@@ -266,4 +267,34 @@ TEST_CASE("Channel iterate across windows")
         auto channel = compressed::channel<uint32_t>::full(width, height, 7, compressed::enums::codec::zstd_gpu);
         write_through_iterator(channel, modified);
     }
+}
+
+
+namespace
+{
+    /// The whole-channel and the per-chunk read of a lazy channel return `fill` bit for bit.
+    template <typename T, typename Bits>
+    void check_lazy_fill_bits(const T fill)
+    {
+        auto channel = compressed::channel<T>::full(64, 64, fill);
+        const auto expected = std::bit_cast<Bits>(fill);
+        for (const auto value : channel.get_decompressed())
+        {
+            REQUIRE(std::bit_cast<Bits>(value) == expected);
+        }
+        std::vector<T> chunk(channel.chunk_elems(0));
+        channel.get_chunk(std::span<T>(chunk), 0);
+        CHECK(std::bit_cast<Bits>(chunk.front()) == expected);
+    }
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Lazy channels keep the exact bits of their fill value")
+{
+    // -0.0 compares equal to 0.0 and a NaN to nothing, so the fill value has to survive bitwise.
+    check_lazy_fill_bits<float, uint32_t>(-0.0f);
+    check_lazy_fill_bits<float, uint32_t>(std::bit_cast<float>(0x7fc01234u));
+    check_lazy_fill_bits<Imath::half, uint16_t>(Imath::half(-0.0f));
 }

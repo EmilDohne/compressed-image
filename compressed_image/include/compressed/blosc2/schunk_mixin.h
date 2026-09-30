@@ -442,6 +442,11 @@ NAMESPACE_COMPRESSED_IMAGE
             /// ensures that the chunks all have the expected size.
             void validate_chunk_sizes() const
             {
+                if (this->num_chunks() == 0)
+                {
+                    return;
+                }
+
                 // Check that all chunks barring the last one are equal to m_chunk_size
                 for (auto i : std::views::iota(size_t{0}, this->num_chunks() - 1))
                 {

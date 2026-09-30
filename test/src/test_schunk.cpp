@@ -113,3 +113,18 @@ TEST_CASE("Schunk: get gpu chunk by nvcomp context")
         }
     );
 }
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Schunk: an empty schunk validates and rejects every index")
+{
+    compressed::detail::schunk<float> super_chunk(32768, 1024 * 1024);
+    CHECK_NOTHROW(super_chunk.validate_chunk_sizes());
+
+    compressed::detail::lazy_schunk<float> lazy(0.0f, 0, 32768, 1024 * 1024);
+    REQUIRE(lazy.num_chunks() == 0);
+    CHECK_NOTHROW(lazy.validate_chunk_sizes());
+    CHECK_THROWS_AS(lazy.chunk_bytes(0), std::out_of_range);
+    CHECK_THROWS_AS(lazy.chunk(nullptr, 0), std::out_of_range);
+}
