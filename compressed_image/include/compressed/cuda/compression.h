@@ -27,6 +27,17 @@ NAMESPACE_COMPRESSED_IMAGE
         template <typename T>
         compressor_var<T> make_compressor(NAMESPACE_COMPRESSED_IMAGE::enums::codec codec)
         {
+            // The nvcomp entry points are function pointers resolved at load time: without nvcomp they are null.
+            if (!nvcomp_api::instance().available())
+            {
+                throw std::runtime_error(
+                    std::format(
+                        "The gpu codec '{}' needs nvcomp, which is not loaded: {}",
+                        NAMESPACE_COMPRESSED_IMAGE::enums::to_string(codec),
+                        unavailable_reason().value_or("unknown reason")
+                    )
+                );
+            }
             switch (codec)
             {
             case NAMESPACE_COMPRESSED_IMAGE::enums::codec::lz4_gpu:

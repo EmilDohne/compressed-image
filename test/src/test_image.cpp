@@ -1,5 +1,6 @@
 #include "doctest.h"
 
+#include <bit>
 #include <ranges>
 #include <sstream>
 #include <string>
@@ -1108,5 +1109,36 @@ TEST_CASE("Read compressed file with postprocess and channel indices")
     for (const auto& channel : image.get_decompressed())
     {
         test_util::check_vector_verbose(channel, 25.0f);
+    }
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Gpu codecs work with or without a gpu")
+{
+    // Without a usable gpu (e.g. the cpu build) every entry point falls back to the codec's cpu equivalent.
+    const auto path = std::filesystem::current_path() / "images" / "tiled_cryptomatte.exr";
+    const auto reference = compressed::image<float>::read(path, 0, compressed::enums::codec::lz4).get_decompressed();
+    const auto same_bits = [](float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b); };
+    for (const auto codec : {compressed::enums::codec::zstd_gpu, compressed::enums::codec::lz4_gpu})
+    {
+        INFO(compressed::enums::to_string(codec));
+        const auto expected = compressed::cuda::is_available() ? codec : compressed::enums::s_gpu_codec_fallback.at(codec);
+
+        auto image = compressed::image<float>::read(path, 0, codec);
+        CHECK(image.channel(0).compression() == expected);
+        const auto decompressed = image.get_decompressed();
+        REQUIRE(decompressed.size() == reference.size());
+        for (size_t idx = 0; idx < reference.size(); ++idx)
+        {
+            CHECK(std::ranges::equal(decompressed[idx], reference[idx], same_bits));
+        }
+
+        auto lazy = compressed::channel<float>::zeros(64, 64, codec);
+        CHECK(lazy.compression() == expected);
+        std::vector<float> chunk(lazy.chunk_elems(0), 1.0f);
+        lazy.set_chunk(std::span<float>(chunk), 0);
+        CHECK(lazy.get_decompressed() == std::vector<float>(64 * 64, 1.0f));
     }
 }

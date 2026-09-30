@@ -46,6 +46,24 @@ NAMESPACE_COMPRESSED_IMAGE
             return get_codec_defaults(codec);
         }
 
+        /// The codec that actually runs: a gpu codec without a usable gpu falls back to its cpu equivalent (with a
+        /// warning), so that the gpu codecs are safe to select on any machine.
+        inline enums::codec effective_codec(const enums::codec codec)
+        {
+            if (!enums::is_gpu_codec(codec) || cuda::is_available())
+            {
+                return codec;
+            }
+            const auto fallback = enums::s_gpu_codec_fallback.at(codec);
+            get_logger()->warn(
+                "Unable to use the provided gpu codec '{}': {}. Falling back to cpu codec '{}'.",
+                enums::to_string(codec),
+                cuda::unavailable_reason().value_or("the gpu path is unavailable"),
+                enums::to_string(fallback)
+            );
+            return fallback;
+        }
+
         /// Throw std::invalid_argument for block / chunk sizes that cannot be compressed: an empty block (the gpu path
         /// divides by it), or a cpu (blosc2) block or chunk that does not fit blosc2's 32-bit size fields.
         inline void validate_sizes(const enums::codec codec, const size_t block_size, const size_t chunk_size)
@@ -209,18 +227,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
 
-            if (enums::is_gpu_codec(m_codec) && !cuda::is_available())
-            {
-                m_codec = enums::s_gpu_codec_fallback.at(m_codec);
-                get_logger()->warn(
-                    "Unable to use the provided gpu codec '{}': {}."
-                    " Falling back to cpu codec '{}'.",
-                    enums::to_string(compression_codec),
-                    cuda::unavailable_reason().value_or("the gpu path is unavailable"),
-                    enums::to_string(m_codec)
-                );
-            }
-
+            m_codec = detail::effective_codec(compression_codec);
             detail::validate_sizes(m_codec, block_bytes, chunk_bytes);
             // An invalid device is the caller's mistake, so it fails instead of silently picking another one.
             if (enums::is_gpu_codec(m_codec) && gpu_device &&
@@ -287,7 +294,7 @@ NAMESPACE_COMPRESSED_IMAGE
             m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
             m_width = width;
             m_height = height;
-            m_codec = compression_codec;
+            m_codec = detail::effective_codec(compression_codec);
             m_num_threads = std::thread::hardware_concurrency() / 2;
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
             m_compression_level = util::ensure_compression_level(compression_level.value_or(defaults.compression_level));
@@ -488,15 +495,17 @@ NAMESPACE_COMPRESSED_IMAGE
             const std::optional<size_t> chunk_size = std::nullopt
         )
         {
+            // Lazy chunks hold no compressed data yet, so they can take the fallback codec without a gpu.
+            const auto codec = detail::effective_codec(compression_codec);
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
             const size_t block_bytes = block_size.value_or(defaults.block_size);
             const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
-            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
+            detail::validate_sizes(codec, block_bytes, chunk_bytes);
             const size_t chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
             const size_t num_elements = width * height;
 
             auto schunk = detail::lazy_schunk<T>(fill_value, num_elements, block_bytes, chunk_size_aligned);
-            return channel(std::move(schunk), width, height, compression_codec, compression_level);
+            return channel(std::move(schunk), width, height, codec, compression_level);
         }
 
 

@@ -109,6 +109,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 cuda::validate_device_span(channel, width * height, "compressed::image");
             }
 
+            compression_codec = detail::effective_codec(compression_codec);
             if (!enums::is_gpu_codec(compression_codec) || channels.size() < 2)
             {
                 for (const auto& channel : channels)
@@ -2182,6 +2183,8 @@ NAMESPACE_COMPRESSED_IMAGE
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
+            // Resolved once up front: every band below is compressed with the codec that actually runs.
+            compression_codec = detail::effective_codec(compression_codec);
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
             const size_t block_bytes = block_size.value_or(defaults.block_size);
             const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);

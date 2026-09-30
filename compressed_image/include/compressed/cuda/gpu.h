@@ -57,7 +57,10 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
         /// \brief Check if CUDA runtime is available and at least one device exists.
-        inline bool is_available()
+        ///
+        /// Never throws: a library that loads but lacks an expected symbol counts as unavailable, see
+        /// \ref unavailable_reason for the why.
+        inline bool is_available() noexcept
         {
             // The cpu variant does not even probe: there is no nvcomp and no plugins to find, and
             // loading whatever cudart the machine happens to have would only make the diagnostics
@@ -66,8 +69,15 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return false;
             }
-            return cuda_api::instance().available() && nvcomp_api::instance().available() && cuda_api::instance().
-                has_device();
+            try
+            {
+                return cuda_api::instance().available() && nvcomp_api::instance().available() &&
+                    cuda_api::instance().has_device();
+            }
+            catch (...)
+            {
+                return false;
+            }
         }
 
         /// \brief Get the number of available CUDA devices.
@@ -259,38 +269,46 @@ NAMESPACE_COMPRESSED_IMAGE
                     "compressed-image-cu13 package (matching your nvidia driver) for gpu support"
                 );
             }
-            if (!cuda_api::instance().available())
+            // A library that loads but lacks an expected symbol throws from its loader: report that, don't throw it.
+            try
             {
-                std::string candidates;
-                for (const auto candidate : cuda_api::library_candidates())
+                if (!cuda_api::instance().available())
                 {
-                    if (!candidates.empty())
+                    std::string candidates;
+                    for (const auto candidate : cuda_api::library_candidates())
                     {
-                        candidates += ", ";
+                        if (!candidates.empty())
+                        {
+                            candidates += ", ";
+                        }
+                        candidates += candidate;
                     }
-                    candidates += candidate;
+                    return std::format("the cuda runtime could not be loaded (tried: {})", candidates);
                 }
-                return std::format("the cuda runtime could not be loaded (tried: {})", candidates);
+                if (!nvcomp_api::instance().available())
+                {
+                    return std::format("nvcomp ({}) could not be loaded", nvcomp_api::library_name());
+                }
+                if (driver_too_old())
+                {
+                    const auto [drv_major, drv_minor] = cuda_api::instance().driver_version();
+                    return std::format(
+                        "the nvidia driver only supports CUDA {}.{} but this build needs CUDA {}; update the "
+                        "driver or install the compressed-image-cu{} package",
+                        drv_major,
+                        drv_minor,
+                        cuda_api::header_major(),
+                        drv_major
+                    );
+                }
+                if (!cuda_api::instance().has_device())
+                {
+                    return std::string("the cuda runtime loaded but reports no usable device");
+                }
             }
-            if (!nvcomp_api::instance().available())
+            catch (const std::exception& e)
             {
-                return std::format("nvcomp ({}) could not be loaded", nvcomp_api::library_name());
-            }
-            if (driver_too_old())
-            {
-                const auto [drv_major, drv_minor] = cuda_api::instance().driver_version();
-                return std::format(
-                    "the nvidia driver only supports CUDA {}.{} but this build needs CUDA {}; update the "
-                    "driver or install the compressed-image-cu{} package",
-                    drv_major,
-                    drv_minor,
-                    cuda_api::header_major(),
-                    drv_major
-                );
-            }
-            if (!cuda_api::instance().has_device())
-            {
-                return std::string("the cuda runtime loaded but reports no usable device");
+                return std::format("loading the gpu libraries failed: {}", e.what());
             }
             return std::nullopt;
         }
