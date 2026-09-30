@@ -363,3 +363,48 @@ class TestCompressedImageParametrized:
         assert src.get_channel_names() == ["G"]
         assert dst.num_channels == 1
         assert np.all(dst[0].get_decompressed() == 8)
+
+class TestImageBoundaries:
+    """Inputs at the edges of the python boundary: conversions, unnamed/empty images and non-ASCII paths."""
+
+    def test_init_with_converted_arrays(self):
+        # float64 and strided inputs are converted; the converted copies must outlive the compression.
+        width, height = 64, 32
+        base = np.arange(width * height * 2, dtype=np.float64).reshape(height, width * 2)
+        channels = [base[:, ::2], base[:, 1::2] + 0.5, np.full((height, width), 3.0)]
+        image = compressed.Image(np.float32, channels, width, height)
+        for decompressed, expected in zip(image.get_decompressed(), channels):
+            np.testing.assert_array_equal(decompressed.reshape(height, width), expected.astype(np.float32))
+
+    def test_remove_channel_unnamed(self):
+        width, height = 16, 16
+        channels = [np.full((height, width), value, np.uint8) for value in (1, 2, 3)]
+        image = compressed.Image(np.uint8, channels, width, height)
+        image.remove_channel(0)
+        assert image.num_channels == 2
+        assert image.get_channel_names() == []
+        assert np.all(image[0].get_decompressed() == 2)
+        with pytest.raises(IndexError):
+            image.remove_channel(2)
+
+    def test_decompress_into_without_channels(self):
+        image = compressed.Image(np.float32, [], 16, 16)
+        image.decompress_into([])
+        assert image.get_decompressed() == []
+
+    def test_non_ascii_pathlike_paths(self, tmp_path):
+        width, height = 32, 16
+        image = compressed.Image(np.float32, [], width, height)
+        image.add_channel(np.full((height, width), 0.5, np.float32), width, height, "R")
+
+        folder = tmp_path / "ümlaut 日本"
+        folder.mkdir()
+        path = folder / "image.exr"
+        image.write(path)
+        assert path.exists()
+
+        assert compressed.Image.dtype_from_file(path) == np.dtype(np.float32)
+        read_back = compressed.Image.read(np.float32, path, subimage=0)
+        assert np.allclose(read_back[0].get_decompressed(), 0.5)
+        read_named = compressed.Image.read(np.float32, str(path), subimage=0, channel_names=["R"])
+        assert read_named.num_channels == 1

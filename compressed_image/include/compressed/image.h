@@ -558,10 +558,10 @@ NAMESPACE_COMPRESSED_IMAGE
         )
         {
             // Initialize the OIIO primitives
-            auto input_ptr = OIIO::ImageInput::open(filepath);
+            auto input_ptr = OIIO::ImageInput::open(detail::utf8_path(filepath));
             if (!input_ptr)
             {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", filepath.string()));
+                throw std::invalid_argument(std::format("File {} does not exist on disk", detail::utf8_path(filepath)));
             }
 
             // Ensure we seek to the right subimage before retrieving the spec as it is subimage dependent.
@@ -571,7 +571,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 throw std::invalid_argument(
                     std::format(
                         "File '{}' does not have a subimage {}, cannot seek to it",
-                        filepath.string(),
+                        detail::utf8_path(filepath),
                         subimage
                     )
                 );
@@ -665,10 +665,10 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             _COMPRESSED_PROFILE_FUNCTION();
             // Initialize the OIIO primitives
-            auto input_ptr = OIIO::ImageInput::open(filepath);
+            auto input_ptr = OIIO::ImageInput::open(detail::utf8_path(filepath));
             if (!input_ptr)
             {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", filepath.string()));
+                throw std::invalid_argument(std::format("File {} does not exist on disk", detail::utf8_path(filepath)));
             }
 
             // Ensure we seek to the right subimage before retrieving the spec as it is subimage dependent.
@@ -678,7 +678,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 throw std::invalid_argument(
                     std::format(
                         "File '{}' does not have a subimage {}, cannot seek to it",
-                        filepath.string(),
+                        detail::utf8_path(filepath),
                         subimage
                     )
                 );
@@ -1167,10 +1167,10 @@ NAMESPACE_COMPRESSED_IMAGE
         static json_ordered read_oiio_metadata(std::filesystem::path filepath)
         {
             // Initialize the OIIO primitives
-            auto input_ptr = OIIO::ImageInput::open(filepath);
+            auto input_ptr = OIIO::ImageInput::open(detail::utf8_path(filepath));
             if (!input_ptr)
             {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", filepath.string()));
+                throw std::invalid_argument(std::format("File {} does not exist on disk", detail::utf8_path(filepath)));
             }
 
             return detail::param_value::to_json(input_ptr->spec().extra_attribs);
@@ -1204,7 +1204,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (m_channels.empty())
             {
                 throw std::runtime_error(
-                    std::format("Unable to write image to '{}': the image has no channels.", filepath.string()));
+                    std::format("Unable to write image to '{}': the image has no channels.", detail::utf8_path(filepath)));
             }
 
             const OIIO::TypeDesc type = enums::get_type_desc<T>();
@@ -1212,19 +1212,19 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::runtime_error(
                     std::format("Unable to write image to '{}': the element type is not supported by OpenImageIO.",
-                                filepath.string()));
+                                detail::utf8_path(filepath)));
             }
 
             // Validate that all channels share one chunk layout (throws with a clear message if not);
             // this guarantees chunk index `ci` covers the same pixel range in every channel below.
             (void)this->chunk_size();
 
-            auto out = OIIO::ImageOutput::create(filepath.string());
+            auto out = OIIO::ImageOutput::create(detail::utf8_path(filepath));
             if (!out)
             {
                 throw std::runtime_error(
                     std::format("Unable to create an image writer for '{}': {}",
-                                filepath.string(), OIIO::geterror()));
+                                detail::utf8_path(filepath), OIIO::geterror()));
             }
 
             const int width = static_cast<int>(this->width());
@@ -1238,10 +1238,10 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             detail::param_value::from_json(spec, m_metadata);
 
-            if (!out->open(filepath.string(), spec))
+            if (!out->open(detail::utf8_path(filepath), spec))
             {
                 throw std::runtime_error(
-                    std::format("Unable to open '{}' for writing: {}", filepath.string(), out->geterror()));
+                    std::format("Unable to open '{}' for writing: {}", detail::utf8_path(filepath), out->geterror()));
             }
 
             // Stream chunk-by-chunk. `band` accumulates interleaved pixels that have not yet formed a
@@ -1281,7 +1281,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     if (!out->write_scanlines(next_y, y_end, 0, type, band.data()))
                     {
                         throw std::runtime_error(
-                            std::format("Failed to write scanlines to '{}': {}", filepath.string(), out->geterror()));
+                            std::format("Failed to write scanlines to '{}': {}", detail::utf8_path(filepath), out->geterror()));
                     }
                     next_y = y_end;
                     band.erase(band.begin(), band.begin() + complete_rows * row_stride);
@@ -1291,7 +1291,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!out->close())
             {
                 throw std::runtime_error(
-                    std::format("Failed to finalize '{}': {}", filepath.string(), out->geterror()));
+                    std::format("Failed to finalize '{}': {}", detail::utf8_path(filepath), out->geterror()));
             }
         }
 

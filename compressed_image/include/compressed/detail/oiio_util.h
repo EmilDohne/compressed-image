@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 #include <ranges>
+#include <filesystem>
 
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
@@ -22,6 +23,14 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
+        /// A path as the UTF-8 string OpenImageIO expects: path::string() converts to the ANSI code page on Windows,
+        /// which breaks (or throws on) any path outside it.
+        inline std::string utf8_path(const std::filesystem::path& path)
+        {
+            const auto utf8 = path.u8string();
+            return std::string(utf8.begin(), utf8.end());
+        }
+
         /// \brief Create a mapping of contiguous begin-end pairs from the passed channel names
         /// 
         /// Takes the input channel names and constructs a list of (sorted) pairs for the begin and end channel ranges.

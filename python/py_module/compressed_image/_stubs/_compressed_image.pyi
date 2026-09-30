@@ -1,5 +1,6 @@
 from __future__ import annotations
 import collections.abc
+import os
 import numpy
 import numpy.typing
 import typing
@@ -220,7 +221,7 @@ class Image:
     @typing.overload
     def read(
         dtype: numpy.typing.DTypeLike, 
-        filepath: str, 
+        filepath: str | os.PathLike[str], 
         subimage: typing.SupportsInt, 
         compression_codec: Codec = Codec.lz4, 
         compression_level: typing.SupportsInt | None = None, 
@@ -233,7 +234,7 @@ class Image:
     @typing.overload
     def read(
         dtype: numpy.typing.DTypeLike, 
-        filepath: str, 
+        filepath: str | os.PathLike[str], 
         subimage: typing.SupportsInt, 
         channel_indices: collections.abc.Sequence[typing.SupportsInt], 
         compression_codec: Codec = Codec.lz4, 
@@ -247,7 +248,7 @@ class Image:
     @typing.overload
     def read(
         dtype: numpy.typing.DTypeLike, 
-        filepath: str, 
+        filepath: str | os.PathLike[str], 
         subimage: typing.SupportsInt, 
         channel_names: collections.abc.Sequence[str], 
         compression_codec: Codec = Codec.lz4, 
@@ -272,11 +273,11 @@ class Image:
         ...
 
     @staticmethod
-    def dtype_from_file(filepath: str) -> numpy.dtype:
+    def dtype_from_file(filepath: str | os.PathLike[str]) -> numpy.dtype:
         ...
 
     @staticmethod
-    def dtypes_from_file(filepath: str) -> list[numpy.dtype]:
+    def dtypes_from_file(filepath: str | os.PathLike[str]) -> list[numpy.dtype]:
         ...
 
     @typing.overload
@@ -392,7 +393,7 @@ class Image:
         """Decompress every channel into its numpy or CUDA array (__cuda_array_interface__), one per channel in order."""
         ...
 
-    def write(self, filepath: str) -> None:
+    def write(self, filepath: str | os.PathLike[str]) -> None:
         ...
 
     def print_statistics(self) -> None:

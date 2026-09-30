@@ -258,3 +258,13 @@ def test_codec_defaults():
     image.add_channel(data, 1024, 64, "G", compressed.Codec.zstd)
     assert image.chunk_size() == 16 * 1024 * 1024
     assert image.channels()[1].compression_level() == 4
+
+
+def test_strided_chunk_buffers_are_rejected():
+    # Chunks are copied contiguously, so a strided view would be misread (set_chunk) or overrun (get_chunk).
+    channel = compressed.Channel(np.arange(64 * 64, dtype=np.float32).reshape(64, 64), 64, 64)
+    strided = np.zeros(channel.chunk_elems(0) * 2, np.float32)[::2]
+    with pytest.raises(ValueError):
+        channel.set_chunk(0, strided)
+    with pytest.raises(ValueError):
+        channel.get_chunk(0, strided)

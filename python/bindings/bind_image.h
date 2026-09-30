@@ -82,7 +82,7 @@ the `compression_codec`, `compression_level`, `block_size`, `chunk_size` paramet
             .def_static("read",
                 py::overload_cast<
                     const py::object&,
-                    std::string,
+                    std::filesystem::path,
                     int,
                     compressed::enums::codec,
                     std::optional<size_t>,
@@ -136,7 +136,7 @@ with the image metadata.
             .def_static("read",
                 py::overload_cast<
                     const py::object&,
-                    std::string,
+                    std::filesystem::path,
                     int,
                     std::vector<int>,
                     compressed::enums::codec,
@@ -194,7 +194,7 @@ with the image metadata.
             .def_static("read",
                 py::overload_cast<
                     const py::object&,
-                    std::string,
+                    std::filesystem::path,
                     int,
                     std::vector<std::string>,
                     compressed::enums::codec,
@@ -502,7 +502,7 @@ roughly the size of the full uncompressed image. Channel names (if set) and simp
 (str / int / float entries from `get_metadata()`) are written to the file; array-valued metadata is
 not currently written back.
 
-:param filepath: The destination path as a string. Its extension selects the output format.
+:param filepath: The destination path (str or os.PathLike). Its extension selects the output format.
             )doc")
 
             .def("print_statistics", &compressed_py::dynamic_image::print_statistics,

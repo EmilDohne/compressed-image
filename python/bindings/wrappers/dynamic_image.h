@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <vector>
 #include <variant>
 #include <span>
@@ -14,6 +15,7 @@
 
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
+#include <pybind11/stl/filesystem.h>
 
 #include <py_img_util/image.h>
 
@@ -49,10 +51,14 @@ namespace compressed_py
 					using T = decltype(tag);
 					static_assert(np_bitdepth<T>, "Unsupported type passed to full");
 
+					// A channel that needs a dtype or layout conversion is only owned by its converted array, so every
+					// array has to outlive the compression below.
+					std::vector<py::array_t<T>> typed_arrays;
+					typed_arrays.reserve(channels.size());
 					std::vector<std::span<const T>> data_span;
 					for (auto& channel : channels)
 					{
-						py::array_t<T> typed_array = channel.cast<py::array_t<T>>();
+						auto& typed_array = typed_arrays.emplace_back(channel.cast<py::array_t<T>>());
 						data_span.push_back(py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height));
 					}
 
@@ -72,7 +78,7 @@ namespace compressed_py
 
 		static std::shared_ptr<dynamic_image> read(
 			const py::object& dtype_,
-			std::string filepath,
+			std::filesystem::path filepath,
 			int subimage,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
 			std::optional<size_t> compression_level = std::nullopt,
@@ -97,7 +103,7 @@ namespace compressed_py
 
 		static std::shared_ptr<dynamic_image> read(
 			const py::object& dtype_,
-			std::string filepath,
+			std::filesystem::path filepath,
 			int subimage,
 			std::vector<int> channel_indices,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
@@ -115,10 +121,10 @@ namespace compressed_py
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
 
 					// Initialize the OIIO primitives
-					auto input_ptr = OIIO::ImageInput::open(filepath);
+					auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
 					if (!input_ptr)
 					{
-						throw std::invalid_argument(std::format("File {} does not exist on disk", filepath));
+						throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
 					}
 
 					auto image = compressed::image<T>::read(std::move(input_ptr), channel_indices, subimage, compression_codec, compression_level, block_size, chunk_size);
@@ -129,7 +135,7 @@ namespace compressed_py
 
 		static std::shared_ptr<dynamic_image> read(
 			const py::object& dtype_,
-			std::string filepath,
+			std::filesystem::path filepath,
 			int subimage,
 			std::vector<std::string> channel_names,
 			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
@@ -147,10 +153,10 @@ namespace compressed_py
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
 
 					// Initialize the OIIO primitives
-					auto input_ptr = OIIO::ImageInput::open(filepath);
+					auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
 					if (!input_ptr)
 					{
-						throw std::invalid_argument(std::format("File {} does not exist on disk", filepath));
+						throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
 					}
 
 					auto image = compressed::image<T>::read(std::move(input_ptr), channel_names, subimage, compression_codec, compression_level, block_size, chunk_size);
@@ -191,12 +197,12 @@ namespace compressed_py
 				});
 		}
 
-		static py::dtype dtype_from_file(std::string filepath)
+		static py::dtype dtype_from_file(const std::filesystem::path& filepath)
 		{
-			auto input_ptr = OIIO::ImageInput::open(filepath);
+			auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
 			if (!input_ptr)
 			{
-				throw std::invalid_argument(std::format("File {} does not exist on disk", filepath));
+				throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
 			}
 
 			return from_type_desc(input_ptr->spec().format);
@@ -204,12 +210,12 @@ namespace compressed_py
 
 		// E.g. exr files may have multiple subtypes per-image, this will return all of those dtypes, the indices can be
 		// used 
-		static std::vector<py::dtype> dtypes_from_file(std::string filepath)
+		static std::vector<py::dtype> dtypes_from_file(const std::filesystem::path& filepath)
 		{
-			auto input_ptr = OIIO::ImageInput::open(filepath);
+			auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
 			if (!input_ptr)
 			{
-				throw std::invalid_argument(std::format("File {} does not exist on disk", filepath));
+				throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
 			}
 
 			if (input_ptr->spec().channelformats.size() > 0 && input_ptr->spec().nchannels > 0)
@@ -294,45 +300,18 @@ namespace compressed_py
 
 		void remove_channel(std::variant<size_t, std::string> index_or_name)
 		{
+			// The C++ implementation keeps the channel names in sync (or leaves an unnamed image unnamed) and raises
+			// IndexError (std::out_of_range) for an index past the end.
 			std::visit([&](auto&& img_ptr)
 				{
-
 					if (std::holds_alternative<size_t>(index_or_name))
 					{
-						auto idx = std::get<size_t>(index_or_name);
-						if (idx > img_ptr->num_channels())
-						{
-							throw std::invalid_argument(
-								std::format(
-									"Unable to remove channel with index {} as it does not exist on the image.",
-									idx
-								)
-							);
-						}
-
-						auto& channels = img_ptr->channels();
-						channels.erase(channels.begin() + idx);
-
-						// Update the channel names as well
-						auto channel_names = img_ptr->channelnames();
-						channel_names.erase(channel_names.begin() + idx);
-						img_ptr->channelnames(std::move(channel_names));
+						img_ptr->remove_channel(std::get<size_t>(index_or_name));
 					}
 					else
 					{
-						auto name = std::get<std::string>(index_or_name);
-						// This will throw if the name doesn't exist
-						auto idx = img_ptr->get_channel_offset(name);
-
-						auto& channels = img_ptr->channels();
-						channels.erase(channels.begin() + idx);
-
-						// Update the channel names as well
-						auto channel_names = img_ptr->channelnames();
-						channel_names.erase(channel_names.begin() + idx);
-						img_ptr->channelnames(std::move(channel_names));
+						img_ptr->remove_channel(std::string_view(std::get<std::string>(index_or_name)));
 					}
-
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -362,7 +341,7 @@ namespace compressed_py
 			);
 		}
 
-		void write(const std::string& filepath) const
+		void write(const std::filesystem::path& filepath) const
 		{
 			std::visit([&](auto&& img_ptr)
 				{
@@ -566,7 +545,7 @@ namespace compressed_py
 						);
 					}
 					std::vector<compressed::cuda::device_span<T>> spans;
-					std::optional<cudaStream_t> stream = cuda.front().stream;
+					std::optional<cudaStream_t> stream = cuda.empty() ? std::nullopt : cuda.front().stream;
 					for (const auto& c : cuda)
 					{
 						if (c.typestr.substr(1) != typestr_of<T>())

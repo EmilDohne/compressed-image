@@ -280,10 +280,14 @@ namespace compressed_py
 						throw std::invalid_argument("Array must have dtype matching channel element type.");
 					}
 
-					// Validate dimensions
+					// Validate dimensions and layout: the chunk is written contiguously into the array's buffer.
 					if (array.ndim() != 1)
 					{
 						throw std::invalid_argument("Array must be 1-dimensional.");
+					}
+					if (!(array.flags() & py::array::c_style))
+					{
+						throw std::invalid_argument("Array must be C-contiguous.");
 					}
 
 					// Validate size
@@ -338,6 +342,12 @@ namespace compressed_py
 								std::string(info.format)
 							)
 						);
+					}
+
+					// The chunk is read contiguously from the buffer, so a strided view (e.g. `a[::2]`) would be misread.
+					if (!(array.flags() & py::array::c_style))
+					{
+						throw py::value_error("set_chunk requires a C-contiguous numpy array");
 					}
 
 					std::span<T> buffer(static_cast<T*>(info.ptr), info.size);
