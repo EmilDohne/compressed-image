@@ -17,7 +17,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		/// It allows efficient iteration over the decompressed chunk while providing methods to determine 
 		/// the global X and Y coordinates relative to the full image.
 		/// 
-		/// The chunk is retrieved by dereferencing a `compressed::iterator`, and is used in scenarios like iterating over
+		/// The chunk is retrieved by dereferencing a `compressed::channel_iterator`, and is used in scenarios like iterating over
 		/// image channels and processing decompressed data in smaller segments
 		/// 
 		/// \tparam T The data type stored in the chunk (e.g., pixel values).

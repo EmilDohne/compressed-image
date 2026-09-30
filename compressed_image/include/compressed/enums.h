@@ -104,8 +104,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 
-        /// Get a OpenImageIO TypeDesc based on the given template parameter returning OIIO::TypeDesc::Unknown
-        /// if the image coordinate is not part of the valid template specializations for photoshop buffers
+        /// Get the OpenImageIO TypeDesc of the element type T, or OIIO::TypeDesc::UNKNOWN if OpenImageIO has no
+        /// matching type.
         template <typename T>
         constexpr OIIO::TypeDesc get_type_desc()
         {

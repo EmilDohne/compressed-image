@@ -104,14 +104,14 @@ point.
 			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
 			{
 				value += 1;
-			}
+			});
 		};
 	
 	auto img = compressed::image<uint8_t>::read(
 		filepath, 
-		std::forward(postprocess),
+		postprocess,
 		0, // subimage
-		compressed::enums::codec::lz4, // compression_code
+		compressed::enums::codec::lz4, // compression_codec
 		5 // compression_level
 	);
 

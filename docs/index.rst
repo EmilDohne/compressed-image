@@ -110,7 +110,7 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 
 		auto image = compressed::image<uint8_t>::read("/some/file/path");
 		// Retrieve the red channel from the image
-		auto channel_r = image.channel("R"); // could also get it via image.channel(0)
+		auto& channel_r = image.channel("R"); // could also get it via image.channel(0)
 
 		// Iterate over the chunks in the channel, this will decompress the chunk and recompress it on the fly.
 		for (auto chunk_r : channel_r)

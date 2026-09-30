@@ -170,7 +170,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Example:
         /// \code{.cpp}
         /// std::vector<std::span<const uint8_t>> channels = ...;
-        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, codec::lz4, 5);
+        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, compressed::enums::codec::lz4, 5);
         /// \endcode
         ///
         /// \param channels A vector of spans containing the image channels (each channel is a 2D array of pixel data).
@@ -348,7 +348,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Example:
         /// \code{.cpp}
         /// std::vector<std::vector<uint8_t>> channels = ...;
-        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, codec::lz4, 5);
+        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, compressed::enums::codec::lz4, 5);
         /// \endcode
         ///
         /// \param channels A vector of vectors containing the image channels (each channel is a 2D array of pixel data).
@@ -626,14 +626,14 @@ NAMESPACE_COMPRESSED_IMAGE
         ///			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
         ///			{
         ///				value += 1;
-        ///			}
+        ///			});
         ///		};
         ///
         /// auto img = compressed::image<uint8_t>::read(
         ///		filepath,
-        ///		std::forward(postprocess),
+        ///		postprocess,
         ///		0, // subimage
-        ///		compressed::enums::codec::lz4, // compression_code
+        ///		compressed::enums::codec::lz4, // compression_codec
         ///		5 // compression_level
         /// );
         /// \endcode
@@ -724,7 +724,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
         /// }
         ///
-        /// auto img = compressed::image<uint8_t>::read(input_ptr, {0, 1, 2, 3});
+        /// auto img = compressed::image<uint8_t>::read(std::move(input_ptr), {0, 1, 2, 3});
         /// \endcode
         ///
         /// \param input_ptr The opened OIIO input pointer.
@@ -828,13 +828,13 @@ NAMESPACE_COMPRESSED_IMAGE
         ///			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
         ///			{
         ///				value += 1;
-        ///			}
+        ///			});
         ///		};
         ///
         /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
         /// auto img = compressed::image<uint8_t>::read(
         ///		std::move(input_ptr),
-        ///		std::forward(postprocess),
+        ///		postprocess,
         ///		{ 0, 1, 2, 3}, // only read the RGBA channels
         ///		0, // subimage
         ///		compressed::enums::codec::lz4,
@@ -1020,13 +1020,13 @@ NAMESPACE_COMPRESSED_IMAGE
         ///			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
         ///			{
         ///				value += 1;
-        ///			}
+        ///			});
         ///		};
         ///
         /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
         /// auto img = compressed::image<uint8_t>::read(
         ///		std::move(input_ptr),
-        ///		std::forward(postprocess),
+        ///		postprocess,
         ///		{ 0, 1, 2, 3}, // only read the RGBA channels
         ///		0, // subimage
         ///		compressed::enums::codec::lz4,
@@ -1308,7 +1308,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// Example:
         /// \code{.cpp}
-        /// compressed::channel<uint8_t, BlockSize, ChunkSize> channel = ...;
+        /// compressed::channel<uint8_t> channel = ...;
         /// my_image.add_channel(std::move(channel));
         /// \endcode
         ///
@@ -1360,8 +1360,8 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// Example:
         /// \code{.cpp}
-        /// std::span<constT> channel = ...;
-        /// my_image.add_channel(channel, 1920, 1080, "red"));
+        /// std::span<const T> channel = ...;
+        /// my_image.add_channel(channel, 1920, 1080, "red");
         /// \endcode
         ///
         /// \param data The channel to be added to the image.
@@ -1637,7 +1637,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Example:
         ///
         /// \code{.cpp}
-        /// compressed::image my_image = ...;
+        /// compressed::image<float> my_image = ...;
         /// auto [r, g, b] = my_image.channels("r", "g", "b");
         /// \endcode
         ///
@@ -1659,7 +1659,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Example:
         ///
         /// \code{.cpp}
-        /// compressed::image my_image = ...;
+        /// compressed::image<float> my_image = ...;
         /// auto [r, g, b] = my_image.channels(0, 1, 2);
         /// \endcode
         ///
@@ -1870,9 +1870,8 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \name Performance tuning
         ///@{
 
-        /// Update the number of threads used internally by c-blosc2 for compression and decompression.
-        /// This is automatically set when iterating through the images with compressed::for_each for example
-        /// by specifying the compression codec.
+        /// Update the number of threads used internally by c-blosc2 for compression and decompression of every
+        /// channel. Only affects the cpu codecs.
         void update_nthreads(size_t nthreads)
         {
             for (auto& channel : m_channels)

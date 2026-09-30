@@ -20,10 +20,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		/// could be called like this for example:
 		/// 
 		/// \code{.cpp}
-		/// std::span<T> interleaved;
-		/// std::vector<std::span<T>> channels(channel_r, channel_g, channel_b, channel_a);
-		/// 
-		/// Render::interleave(interleaved, channels);
+		/// std::span<T> interleaved = ...; // spans.front().size() * spans.size() elements
+		/// std::vector<std::span<const T>> channels = {channel_r, channel_g, channel_b, channel_a};
+		///
+		/// compressed::image_algo::interleave(interleaved, channels);
 		/// \endcode
 		/// 
 		/// \tparam T The data type to interleave
@@ -72,7 +72,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		///
 		/// std::vector<T> interleaved = ...; // Previously interleaved data
 		/// std::vector<std::span<T>> channels = ...; // The channels to deinterleave into
-		/// auto deinterleaved = Render::deinterleave(interleaved, channels);
+		/// compressed::image_algo::deinterleave(std::span<const T>(interleaved), channels);
 		/// 
 		/// \endcode
 		/// 
@@ -119,7 +119,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		///
 		/// std::vector<T> interleaved = ...; // Previously interleaved data
 		/// std::vector<std::vector<T>> channels = ...; // The channels to deinterleave into
-		/// auto deinterleaved = Render::deinterleave(interleaved, channels);
+		/// compressed::image_algo::deinterleave(std::span<const T>(interleaved), channels);
 		/// 
 		/// \endcode
 		/// 
@@ -146,7 +146,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		///
 		/// std::vector<T> interleaved = ...; // Previously interleaved data
 		/// std::vector<std::vector<T>> channels = ...; // The channels to deinterleave into
-		/// auto deinterleaved = Render::deinterleave(interleaved, channels);
+		/// compressed::image_algo::deinterleave(std::span<const T>(interleaved), channels);
 		/// 
 		/// \endcode
 		/// 

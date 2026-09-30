@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -47,7 +48,7 @@ auto main() -> int
 		compressed::enums::codec::zstd_gpu
 	);
 
-	std::cout << "Uncompressed: " << channel.uncompressed_size() << " bytes\n";
+	std::cout << "Uncompressed: " << channel.uncompressed_size() * sizeof(uint16_t) << " bytes\n";
 	std::cout << "Compressed:   " << channel.compressed_bytes() << " bytes\n";
 
 	// Round-tripping is lossless regardless of which codec (or which back-end) was used.
@@ -60,8 +61,8 @@ auto main() -> int
 	std::cout << "Round-trip verified.\n";
 
 	// If you have more than one gpu you can pin a channel to a specific device by passing its index as the
-	// last constructor argument. The index is the position in the array returned by
-	// compressed::cuda::device_names() / compressed::cuda::devices().
+	// last constructor argument, in [0, compressed::cuda::device_count()). std::nullopt keeps each setting at
+	// the codec's tuned default.
 	if (compressed::cuda::is_available() && compressed::cuda::device_count() > 1)
 	{
 		auto on_second_device = compressed::channel<uint16_t>(
@@ -69,9 +70,9 @@ auto main() -> int
 			width,
 			height,
 			compressed::enums::codec::zstd_gpu,
-			9,                                  // compression level
-			compressed::s_default_blocksize,
-			compressed::s_default_chunksize,
+			std::nullopt,                       // compression level
+			std::nullopt,                       // block size
+			std::nullopt,                       // chunk size
 			1                                   // gpu device index
 		);
 		std::cout << "Also compressed on device 1: " << on_second_device.compressed_bytes() << " bytes\n";

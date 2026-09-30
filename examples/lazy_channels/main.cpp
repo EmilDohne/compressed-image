@@ -32,7 +32,8 @@ auto main() -> int
 	// One should instead do the following:
 
 	// Generate a vector with uninitialized data since we'll set it directly after.
-	compressed::util::default_init_vector<uint16_t> chunk_buffer(channel_zeros.chunk_size());
+	// chunk_elems() is in elements; chunk_size() would be the size in bytes.
+	compressed::util::default_init_vector<uint16_t> chunk_buffer(channel_zeros.chunk_elems());
 
 	for (size_t chunk_idx = 0; chunk_idx < channel_zeros.num_chunks(); ++chunk_idx)
 	{

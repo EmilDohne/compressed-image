@@ -883,11 +883,6 @@ NAMESPACE_COMPRESSED_IMAGE
             );
         }
 
-        /// Get the decompressed data as a vector.
-        ///
-        /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
-        ///
-        /// \return A vector containing the decompressed data.
         /// \brief Decompress the whole channel straight into device (gpu) memory.
         ///
         /// Gpu-compressed chunks are decompressed on the device and never touch the host; cpu-compressed (and lazy)
@@ -956,6 +951,10 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \note The vector is value-initialized (zero-filled) before decoding; to skip that, pass your own buffer to
         ///       the span overload.
+        ///
+        /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
+        ///
+        /// \return A vector containing the decompressed data.
         std::vector<T> get_decompressed() const
         {
             if (!m_schunk)

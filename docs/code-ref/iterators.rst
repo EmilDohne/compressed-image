@@ -50,8 +50,9 @@ Here is an example of how to iterate through a channel and compute pixel values 
 
     for (compressed::container::chunk_span<T> chunk : my_channel)
     {
-        for (auto& [index, pixel] : std::views::enumerate(chunk))
+        for (size_t index = 0; index < chunk.size(); ++index)
         {
+            auto& pixel = chunk[index];
             // The index is local to the chunk. Compute global coordinates:
             auto x = chunk.x(index);
             auto y = chunk.y(index);

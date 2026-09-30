@@ -5,6 +5,8 @@
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <memory>
+#include <mutex>
+#include <string>
 
 
 namespace
@@ -26,7 +28,7 @@ NAMESPACE_COMPRESSED_IMAGE
     /// This can be useful to integrate the library’s logging output into an existing logging system,
     /// route messages to a file, or change verbosity dynamically.
     ///
-    /// If no logger is set, the library will lazily create a default one that logs to `stdout` at warning level.
+    /// If no logger is set, the library will lazily create a default one that logs to `stdout` at info level.
     ///
     /// \param logger The `spdlog::logger` instance to use for all library logging.
     inline void set_logger(std::shared_ptr<spdlog::logger> logger)
@@ -35,11 +37,11 @@ NAMESPACE_COMPRESSED_IMAGE
         detail::s_logger = logger;
     }
 
-    /// \brief Retrieve the current logger instance used by the cryptomatte-api.
+    /// \brief Retrieve the current logger instance used by compressed-image.
     ///
     /// If no logger has been previously set via `set_logger`, this function will initialize
-    /// a default logger named `"cryptomatte_api"` that logs to standard output with color support,
-    /// and at `spdlog::level::warn` verbosity.
+    /// a default logger named `"compressed_image"` that logs to standard output with color support,
+    /// and at `spdlog::level::info` verbosity.
     ///
     /// \return A shared pointer to the currently active `spdlog::logger`.
     inline std::shared_ptr<spdlog::logger> get_logger()

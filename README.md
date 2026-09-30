@@ -74,7 +74,7 @@ with the channels. For more detailed examples have a look at the `examples/` dir
 
 auto image = compressed::image<uint8_t>::read("/some/file/path");
 // Retrieve the red channel from the image
-auto channel_r = image.channel("R"); // could also get it via image.channel(0)
+auto& channel_r = image.channel("R"); // could also get it via image.channel(0)
 
 // Iterate over the chunks in the channel, this will decompress the 
 // chunk and recompress it on the fly.
@@ -92,7 +92,8 @@ std::vector<uint8_t> channel_r_decompressed = channel_r.get_decompressed();
 
 ### python
 
-```py    
+```py
+import numpy as np
 import compressed_image as compressed
 
 image = compressed.Image.read(np.float16, "/some/file/path", subimage=0)
@@ -106,7 +107,7 @@ for chunk_idx in range(channel_r.num_chunks()):
     # modify chunk as you wish
 
     # set the chunk back again, this will recompress the data
-    channel_r.set_chunk(chunk, chunk_idx)
+    channel_r.set_chunk(chunk_idx, chunk)
 
 # If you instead wish to decompress the buffer as one you can do that too:
 channel_r_decompressed = channel_r.get_decompressed()

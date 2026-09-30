@@ -29,8 +29,9 @@ or recompression.
         // span which is a std::span<T> with additional metadata for e.g. finding the x and y coordinate
         for (compressed::container::chunk_span<T> chunk : my_channel)
         {
-            for (auto& [index, pixel] : std::views::enumerate(chunk))
+            for (size_t index = 0; index < chunk.size(); ++index)
             {
+                auto& pixel = chunk[index];
                 // The index here is local to the chunk itself, we will take care
                 // of computing its global coordinate.
                 auto x = chunk.x(index);
