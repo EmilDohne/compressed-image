@@ -298,3 +298,52 @@ TEST_CASE("Lazy channels keep the exact bits of their fill value")
     check_lazy_fill_bits<float, uint32_t>(std::bit_cast<float>(0x7fc01234u));
     check_lazy_fill_bits<Imath::half, uint16_t>(Imath::half(-0.0f));
 }
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Invalid block sizes, chunk sizes and gpu devices are rejected")
+{
+    constexpr size_t width = 64;
+    constexpr size_t height = 64;
+    const std::vector<float> data(width * height, 1.0f);
+    const auto make = [&](
+        const compressed::enums::codec codec,
+        const std::optional<size_t> block_size,
+        const std::optional<size_t> chunk_size,
+        const std::optional<int> gpu_device = std::nullopt
+    )
+    {
+        return compressed::channel<float>(
+            std::span<const float>(data), width, height, codec, std::nullopt, block_size, chunk_size, gpu_device
+        );
+    };
+    CHECK_THROWS_AS(make(compressed::enums::codec::lz4, 0, std::nullopt), std::invalid_argument);
+    CHECK_THROWS_AS(make(compressed::enums::codec::lz4, std::nullopt, size_t{1} << 31), std::invalid_argument);
+    CHECK_THROWS_AS(
+        compressed::channel<float>::full(width, height, 1.0f, compressed::enums::codec::lz4, std::nullopt, 0),
+        std::invalid_argument
+    );
+    // Checked whether the gpu codec runs on the gpu or falls back to its cpu equivalent.
+    CHECK_THROWS_AS(make(compressed::enums::codec::zstd_gpu, 0, std::nullopt), std::invalid_argument);
+
+    if (!compressed::cuda::is_available())
+    {
+        MESSAGE("CUDA unavailable, skipping the gpu device checks");
+        return;
+    }
+    const int devices = compressed::cuda::device_count();
+    CHECK_THROWS_AS(make(compressed::enums::codec::zstd_gpu, std::nullopt, std::nullopt, -1), std::invalid_argument);
+    CHECK_THROWS_AS(make(compressed::enums::codec::zstd_gpu, std::nullopt, std::nullopt, devices), std::invalid_argument);
+    const auto channel = make(compressed::enums::codec::zstd_gpu, std::nullopt, std::nullopt, devices - 1);
+    CHECK(channel.get_decompressed() == data);
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("A lazy schunk of the wrong size is rejected with invalid_argument")
+{
+    compressed::detail::lazy_schunk<float> lazy(0.0f, 10, 32768, 1024 * 1024);
+    CHECK_THROWS_AS(compressed::channel<float>(std::move(lazy), 4, 4), std::invalid_argument);
+}

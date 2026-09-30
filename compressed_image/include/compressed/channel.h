@@ -45,6 +45,27 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             return get_codec_defaults(codec);
         }
+
+        /// Throw std::invalid_argument for block / chunk sizes that cannot be compressed: an empty block (the gpu path
+        /// divides by it), or a cpu (blosc2) block or chunk that does not fit blosc2's 32-bit size fields.
+        inline void validate_sizes(const enums::codec codec, const size_t block_size, const size_t chunk_size)
+        {
+            if (block_size == 0)
+            {
+                throw std::invalid_argument("The block size must be greater than zero.");
+            }
+            constexpr auto max_cpu_bytes = static_cast<size_t>(std::numeric_limits<int32_t>::max()) - BLOSC2_MAX_OVERHEAD;
+            if (!enums::is_gpu_codec(codec) && (block_size > max_cpu_bytes || chunk_size > max_cpu_bytes))
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "A block size of {:L} and chunk size of {:L} exceed the 2 GB limit of the cpu codecs (blosc2).",
+                        block_size,
+                        chunk_size
+                    )
+                );
+            }
+        }
     } // namespace detail
 
     template <typename T>
@@ -148,12 +169,11 @@ NAMESPACE_COMPRESSED_IMAGE
         ///					  (`get_codec_defaults`).
         /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
         ///					  (`get_codec_defaults`). Aligned down to whole scanlines. Must be a multiple of sizeof(T).
-        /// \param gpu_device The GPU device to user for compression/decompression. This only has an effect if the codec
-        ///                   chosen is one of the gpu_* codecs. If not specified, the best default device will be used.
-        ///                   To find out which devices are available, we provide the utility functions
-        ///                   `NAMESPACE_COMPRESSED_IMAGE::cuda::device_names()` and `NAMESPACE_COMPRESSED_IMAGE::cuda::devices()`.
-        ///                   The logical index into the arrays returned by those functions is the index that is passed
-        ///                   here.
+        /// \param gpu_device The GPU device to compress on; only used by the `*_gpu` codecs. If not specified, the calling
+        ///                   thread's current device is used. Valid indices are `[0, cuda::device_count())`, matching
+        ///                   the order of `cuda::device_names()`.
+        ///
+        /// \throws std::invalid_argument on a size mismatch, invalid block / chunk sizes or an invalid `gpu_device`.
         channel(
             const std::span<const T> data,
             const size_t width,
@@ -201,32 +221,26 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
 
-            if (enums::is_gpu_codec(m_codec))
+            detail::validate_sizes(m_codec, block_bytes, chunk_bytes);
+            // An invalid device is the caller's mistake, so it fails instead of silently picking another one.
+            if (enums::is_gpu_codec(m_codec) && gpu_device &&
+                (*gpu_device < 0 || *gpu_device >= cuda::device_count()))
             {
-                // Ensure the gpu index passed is valid. We treat this as a failure instead of falling back to some
-                // other value as this indicates the user passed an invalid device.
-                if (cuda::is_available() && gpu_device && gpu_device.value() > cuda::devices().size())
-                {
-                    throw std::invalid_argument(
-                        std::format(
-                            "Invalid GPU device index passed to compressed::channel constructor. Expected a value between 0 and {:L} but instead got {:L}",
-                            cuda::devices().size(),
-                            gpu_device.value()
-                        )
-                    );
-                }
-            }
-            else
-            {
-                // c-blosc2 chunks can at most be 2 gigabytes so the set chunk size should not exceed this.
-                assert(chunk_bytes < std::numeric_limits<int32_t>::max());
-                assert(block_bytes <= chunk_bytes);
+                throw std::invalid_argument(
+                    std::format(
+                        "Invalid GPU device index {} passed to compressed::channel, expected a value in [0, {}).",
+                        *gpu_device,
+                        cuda::device_count()
+                    )
+                );
             }
 
             // Align the chunks to the scanlines, makes our life a lot easier on read / write.
             auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_width, chunk_bytes);
 
-            auto gpu_device_index = enums::is_gpu_codec(m_codec) ? cuda::current_device() : 0;
+            const int gpu_device_index = enums::is_gpu_codec(m_codec)
+                                             ? gpu_device.value_or(cuda::current_device())
+                                             : 0;
             auto compression_ctx = this->create_compression_context(
                 m_codec,
                 m_num_threads,
@@ -280,6 +294,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t block_bytes = block_size.value_or(defaults.block_size);
             const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
             cuda::validate_device_span(data, width * height, "compressed::channel");
+            detail::validate_sizes(m_codec, block_bytes, chunk_bytes);
 
             const auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_width, chunk_bytes);
             if (enums::is_gpu_codec(m_codec))
@@ -382,7 +397,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::format(
                             "Invalid schunk passed to compressed::channel constructor. Expected a size of {:L} but instead got {:L}",
                             width * height,
-                            std::get<detail::schunk<T>>(schunk).size()
+                            std::get<detail::lazy_schunk<T>>(schunk).size()
                         )
                     );
                 }
@@ -476,6 +491,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
             const size_t block_bytes = block_size.value_or(defaults.block_size);
             const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             const size_t chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
             const size_t num_elements = width * height;
 

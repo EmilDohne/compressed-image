@@ -103,6 +103,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
             const auto level = static_cast<uint8_t>(util::ensure_compression_level(
                 compression_level.value_or(defaults.compression_level)));
+            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             for (const auto& channel : channels)
             {
                 cuda::validate_device_span(channel, width * height, "compressed::image");
@@ -205,9 +206,7 @@ NAMESPACE_COMPRESSED_IMAGE
             auto comp_level_adjusted = util::ensure_compression_level(
                 compression_level.value_or(defaults.compression_level));
 
-            // c-blosc2 chunks can at most be 2 gigabytes so the set chunk size should not exceed this.
-            assert(chunk_bytes < std::numeric_limits<int32_t>::max());
-            assert(block_bytes < chunk_bytes);
+            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             if (channel_names.size() != channels.size() && channel_names.size() != 0)
             {
                 std::cout << std::format(
@@ -384,9 +383,7 @@ NAMESPACE_COMPRESSED_IMAGE
             auto comp_level_adjusted = util::ensure_compression_level(
                 compression_level.value_or(defaults.compression_level));
 
-            // c-blosc2 chunks can at most be 2 gigabytes so the set chunk size should not exceed this.
-            assert(chunk_bytes < std::numeric_limits<int32_t>::max());
-            assert(block_bytes < chunk_bytes);
+            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             if (channel_names.size() != channels.size() && channel_names.size() != 0)
             {
                 std::cout << std::format(
@@ -898,8 +895,8 @@ NAMESPACE_COMPRESSED_IMAGE
             return image<T>::read(
                 std::move(input_ptr),
                 std::forward<PostProcess>(postprocess),
-                subimage,
                 std::move(channelnames),
+                subimage,
                 compression_codec,
                 compression_level,
                 block_size,
@@ -1675,36 +1672,6 @@ NAMESPACE_COMPRESSED_IMAGE
             return std::tie(this->channel(std::forward<Args>(channel_indices))...);
         }
 
-        /// Retrieves references to multiple channels their indices and returns them in a vector.
-        ///
-        /// \param channel_indices A vector of channel indices.
-        /// \return A vector containing references to the requested channels.
-        /// \throws std::out_of_range if any channel indec is invalid.
-        std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>&> channels(std::vector<size_t> channel_indices)
-        {
-            std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> result{};
-            for (const auto& index : channel_indices)
-            {
-                result.append(this->channel(index));
-            }
-            return result;
-        }
-
-        /// Retrieves references to multiple channels by name and returns them in a vector.
-        ///
-        /// \param channel_names A vector of channel names.
-        /// \return A vector containing references to the requested channels.
-        /// \throws std::out_of_range if any channel name is invalid.
-        std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>&> channels(std::vector<std::string> channel_names)
-        {
-            std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> result{};
-            for (const auto& name : channel_names)
-            {
-                result.append(this->channel(name));
-            }
-            return result;
-        }
-
         /// Retrieves references to all of the channels in the image
         ///
         /// \return A vector containing references to the all the channels.
@@ -2220,7 +2187,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
             auto comp_level_adjusted = util::ensure_compression_level(
                 compression_level.value_or(defaults.compression_level));
-            assert(chunk_bytes % sizeof(T) == 0);
+            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
 
             // Seek to the right subimage before getting the spec.
             auto res = input_ptr->seek_subimage(subimage, 0);

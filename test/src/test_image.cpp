@@ -1089,3 +1089,24 @@ TEST_CASE("print_statistics reports sizes in bytes")
     const auto expected = std::format("Uncompressed Size: {} bytes", width * height * data.size() * sizeof(uint16_t));
     CHECK_MESSAGE(captured.str().find(expected) != std::string::npos, captured.str());
 }
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Read compressed file with postprocess and channel indices")
+{
+    auto path = std::filesystem::current_path() / "images" / "multilayer_2560x1440.exr";
+    auto image = compressed::image<float>::read(
+        OIIO::ImageInput::open(path.string()),
+        []([[maybe_unused]] size_t channel_idx, std::span<float> values)
+        {
+            std::ranges::fill(values, 25.0f);
+        },
+        std::vector<int>{0, 1, 2, 3}
+    );
+    CHECK(image.num_channels() == 4);
+    for (const auto& channel : image.get_decompressed())
+    {
+        test_util::check_vector_verbose(channel, 25.0f);
+    }
+}
