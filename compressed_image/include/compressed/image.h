@@ -235,8 +235,8 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param height The height of the image in pixels.
         /// \param channel_names Optional channel names: none, or one per channel.
         ///
-        /// \throws std::invalid_argument if a channel's size differs from the image's or the names do not match the
-        ///         channels.
+        /// \throws std::invalid_argument if a channel's size, block size or chunk size differs from the image's (or
+        ///         the first channel's), or the names do not match the channels.
         image(
             std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> channels,
             size_t width,
@@ -247,39 +247,13 @@ NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            m_channel_names = validate_channel_names(std::move(channel_names), channels.size());
-
-            size_t counter = 0;
-            for (auto& channel : channels)
+            auto names = validate_channel_names(std::move(channel_names), channels.size());
+            for (size_t idx = 0; idx < channels.size(); ++idx)
             {
-                if (channel.width() != width)
-                {
-                    throw std::invalid_argument(
-                        std::format(
-                            "Invalid channel passed to compressed::image constructor at index {}. It's width does not"
-                            " equal {} but instead is {}",
-                            counter,
-                            width,
-                            channel.width()
-                        )
-                    );
-                }
-                if (channel.height() != height)
-                {
-                    throw std::invalid_argument(
-                        std::format(
-                            "Invalid channel passed to compressed::image constructor at index {}. It's height does not"
-                            " equal {} but instead is {}",
-                            counter,
-                            height,
-                            channel.height()
-                        )
-                    );
-                }
-
-                ++counter;
+                this->validate_channel(channels[idx], names.empty() ? std::to_string(idx) : names[idx]);
+                m_channels.push_back(std::move(channels[idx]));
             }
-            m_channels = std::move(channels);
+            m_channel_names = std::move(names);
         }
 
         ///@}
@@ -324,9 +298,10 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param compression How to compress; the codec defaults to `lz4`.
         /// \return A compressed image instance.
         ///
-        /// \throws std::invalid_argument if the file cannot be opened, the subimage does not exist or the options or
-        ///         compression parameters are invalid.
-        /// \throws std::out_of_range if a requested channel does not exist.
+        /// \throws std::filesystem::filesystem_error if the file does not exist.
+        /// \throws std::runtime_error if OpenImageIO cannot open it.
+        /// \throws std::invalid_argument if the options or compression parameters are invalid.
+        /// \throws std::out_of_range if the subimage or a requested channel does not exist.
         static image read(
             const std::filesystem::path& filepath,
             const read_options& options = {},
@@ -345,9 +320,8 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param compression How to compress; the codec defaults to `lz4`.
         /// \return A compressed image instance.
         ///
-        /// \throws std::invalid_argument if the input is null, the subimage does not exist or the options or compression
-        ///         parameters are invalid.
-        /// \throws std::out_of_range if a requested channel does not exist.
+        /// \throws std::invalid_argument if the input is null or the options or compression parameters are invalid.
+        /// \throws std::out_of_range if the subimage or a requested channel does not exist.
         static image read(
             std::unique_ptr<OIIO::ImageInput> input_ptr,
             const read_options& options = {},
@@ -375,7 +349,7 @@ NAMESPACE_COMPRESSED_IMAGE
             // Seek to the right subimage before getting the spec.
             if (!input_ptr->seek_subimage(options.subimage, 0))
             {
-                throw std::invalid_argument(
+                throw std::out_of_range(
                     std::format(
                         "File does not have a subimage {}, cannot seek to it",
                         options.subimage
@@ -608,7 +582,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Read the metadata from the file into a json representation
         ///
-        /// \throws std::invalid_argument if the file does not exist on disk.
+        /// \throws std::filesystem::filesystem_error if the file does not exist, std::runtime_error if it cannot be
+        ///         opened.
         ///
         /// \return The metadata encoded as json. This does not recursively parse jsons!
         static json_ordered read_oiio_metadata(const std::filesystem::path& filepath)
@@ -747,44 +722,30 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \endcode
         ///
         /// \param _channel The channel to be added to the image.
-        /// \param name (Optional) Channel name of the channel to be inserted. If no channel names are set this argument is ignored.
+        /// \param name The channel's name: required when the image's channels are named, not allowed when they are not
+        ///             (an image without channels takes either).
+        ///
+        /// \throws std::invalid_argument if the channel's size, block size or chunk size differs from the image's, or
+        ///         the name does not follow the rule above.
         void add_channel(NAMESPACE_COMPRESSED_IMAGE::channel<T> _channel,
                          std::optional<std::string> name = std::nullopt)
         {
-            if (_channel.width() != this->width())
+            this->validate_channel(_channel, name.value_or(std::to_string(m_channels.size())));
+            if (!m_channels.empty() && m_channel_names.empty() == name.has_value())
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Cannot add channel '{}' to the image as its width does not match that of the image."
-                        " Expected {:L} pixels but instead got {:L} pixels",
-                        name.value_or(""),
-                        this->width(),
-                        _channel.width()
+                        "Cannot add channel '{}': the image's channels are {}, so the new one must {}.",
+                        name.value_or(std::to_string(m_channels.size())),
+                        m_channel_names.empty() ? "unnamed" : "named",
+                        m_channel_names.empty() ? "have no name" : "have a name too"
                     )
                 );
             }
-            if (_channel.height() != this->height())
+            if (name)
             {
-                throw std::invalid_argument(
-                    std::format(
-                        "Cannot add channel '{}' to the image as its height does not match that of the image."
-                        " Expected {:L} pixels but instead got {:L} pixels",
-                        name.value_or(""),
-                        this->height(),
-                        _channel.height()
-                    )
-                );
+                m_channel_names.push_back(std::move(*name));
             }
-
-            if (name.has_value() && m_channel_names.size() == m_channels.size())
-            {
-                m_channel_names.push_back(name.value());
-            }
-            else if (m_channel_names.size() > 0)
-            {
-                m_channel_names.push_back(name.value_or(""));
-            }
-
             m_channels.push_back(std::move(_channel));
         }
 
@@ -1171,7 +1132,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \param channelname The name of the channel to search for.
         /// \return The index of the channel if found.
-        /// \throws std::invalid_argument if the channel is not available.
+        /// \throws std::out_of_range if the channel is not available.
         size_t channel_index(const std::string_view channelname) const
         {
             for (size_t i = 0; i < m_channel_names.size(); ++i)
@@ -1181,7 +1142,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     return i;
                 }
             }
-            throw std::invalid_argument(std::format("Unknown channelname '{}' encountered", channelname));
+            throw std::out_of_range(std::format("Unknown channel name '{}'", channelname));
         }
 
         ///@}
@@ -1435,6 +1396,40 @@ NAMESPACE_COMPRESSED_IMAGE
                         "compressed::image::get_decompressed: expected {} buffers (one per channel), got {}",
                         m_channels.size(),
                         count
+                    )
+                );
+            }
+        }
+
+        /// \throws std::invalid_argument if `channel` does not fit this image: another width or height, or another
+        ///         block or chunk size than the image's channels, which all share them.
+        void validate_channel(const NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel, const std::string_view name) const
+        {
+            if (channel.width() != m_width || channel.height() != m_height)
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "Cannot add channel '{}': it is {}x{} pixels, the image {}x{}.",
+                        name,
+                        channel.width(),
+                        channel.height(),
+                        m_width,
+                        m_height
+                    )
+                );
+            }
+            if (!m_channels.empty() && (channel.block_bytes() != m_channels.front().block_bytes() ||
+                channel.chunk_bytes() != m_channels.front().chunk_bytes()))
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "Cannot add channel '{}': its block / chunk size of {:L} / {:L} bytes differs from the image's"
+                        " {:L} / {:L}, which every channel shares.",
+                        name,
+                        channel.block_bytes(),
+                        channel.chunk_bytes(),
+                        m_channels.front().block_bytes(),
+                        m_channels.front().chunk_bytes()
                     )
                 );
             }

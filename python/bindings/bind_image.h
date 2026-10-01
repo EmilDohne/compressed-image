@@ -263,11 +263,30 @@ Remove the channel by name or index.
                 }
                 else
                 {
-                    return self->channel(std::get<std::string>(key));
+                    // A name that is not there is a KeyError, like a dict; a bad index stays an IndexError.
+                    try
+                    {
+                        return self->channel(std::get<std::string>(key));
+                    }
+                    catch (const std::out_of_range&)
+                    {
+                        throw py::key_error(std::get<std::string>(key));
+                    }
                 }
 
 			}, py::arg("key"), R"doc(
 Retrieve a channel by name or index.
+
+:raises KeyError: for an unknown channel name.
+:raises IndexError: for an index out of range.
+            )doc")
+
+            .def("__contains__", [](const std::shared_ptr<compressed_py::dynamic_image>& self, const std::string& name)
+            {
+                const auto names = self->channel_names();
+                return std::ranges::find(names, name) != names.end();
+            }, py::arg("name"), R"doc(
+Whether the image has a channel of this name.
             )doc")
 
             .def("__len__", [](std::shared_ptr<compressed_py::dynamic_image>& self)
@@ -316,7 +335,7 @@ valid or a IndexError is raised.
                 py::arg("names"),
                 R"doc(
 Retrieve a subset of channels by their names, returned in the requested order. The names must all be valid or a
-ValueError is raised.
+IndexError is raised.
 
 :param names: The names of the channels to retrieve.
 :returns: The requested channels. These alias the image and may be modified in-place.
@@ -377,7 +396,7 @@ array is ready.
             .def("channel_index", &compressed_py::dynamic_image::channel_index,
                 py::arg("channelname"),
                 R"doc(
-Return the index of a channel by its name, raising a ValueError if the name is not valid.
+Return the index of a channel by its name, raising an IndexError if the name is not valid.
             )doc")
 
             .def("write", &compressed_py::dynamic_image::write, py::arg("filepath"),

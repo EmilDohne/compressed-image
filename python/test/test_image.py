@@ -420,3 +420,16 @@ def test_read_as_float64_matches_float32():
         assert np.array_equal(double_channel, float_channel.astype(np.float64))
     with pytest.raises(ValueError):
         compressed.Image.read(np.float32, img_path, channel_names=["R"], channel_indices=[0])
+
+
+def test_typed_errors(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        compressed.Image.read(np.float32, tmp_path / "missing.exr")
+    img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
+    image = compressed.Image.read(np.float16, img_path, channel_names=["R", "G"])
+    assert "R" in image
+    assert "Z" not in image
+    with pytest.raises(KeyError):
+        image["Z"]
+    with pytest.raises(IndexError):
+        image[5]

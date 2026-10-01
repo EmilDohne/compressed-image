@@ -10,6 +10,7 @@
 #include <ranges>
 #include <filesystem>
 #include <format>
+#include <system_error>
 
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
@@ -34,13 +35,24 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Open `filepath` for reading with OpenImageIO.
         ///
-        /// \throws std::invalid_argument if it cannot be opened.
+        /// \throws std::filesystem::filesystem_error if it does not exist.
+        /// \throws std::runtime_error if OpenImageIO cannot open it.
         inline std::unique_ptr<OIIO::ImageInput> open_input(const std::filesystem::path& filepath)
         {
+            if (!std::filesystem::exists(filepath))
+            {
+                throw std::filesystem::filesystem_error(
+                    "The image file does not exist",
+                    filepath,
+                    std::make_error_code(std::errc::no_such_file_or_directory)
+                );
+            }
             auto input_ptr = OIIO::ImageInput::open(utf8_path(filepath));
             if (!input_ptr)
             {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", utf8_path(filepath)));
+                throw std::runtime_error(
+                    std::format("Unable to open '{}': {}", utf8_path(filepath), OIIO::geterror())
+                );
             }
             return input_ptr;
         }

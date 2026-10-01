@@ -102,7 +102,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 			size_t num_scanlines = chunk_size / sizeof(T) / width;
 			if (num_scanlines == 0)
 			{
-				throw std::runtime_error(
+				throw std::invalid_argument(
 					std::format(
 						"Unable to align chunk size to scanlines as the size of a scanline exceeds the chunk size."
 						" Got a scanline size of {:L} x {:L} (sizeof(T)) while the max size of the chunks is {:L}"
@@ -127,7 +127,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 			size_t scanline_size = sizeof(T) * width;
 			if (scanline_size > chunk_size) 
 			{
-				throw std::runtime_error(
+				throw std::invalid_argument(
 					std::format(
 					"Scanline size ({:L}) exceeds chunk size ({:L}).", 
 						scanline_size, chunk_size
@@ -143,7 +143,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
 			if (aligned_scanlines == 0) 
 			{
-				throw std::runtime_error(
+				throw std::invalid_argument(
 					std::format(
 					"Chunk size ({:L}) is too small to fit even one tile ({} scanlines, {} bytes per scanline).",
 					chunk_size, tile_height, scanline_size

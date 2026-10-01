@@ -1225,3 +1225,31 @@ TEST_CASE("read takes channel names or indices, and the postprocess sees file ch
     CHECK(image.channel_names() == std::vector<std::string>{"R", "A"});
     CHECK(seen == std::set<size_t>{0, 3});
 }
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Errors are typed: missing files, unknown subimages and names, channels that do not fit")
+{
+    const auto images = std::filesystem::current_path() / "images";
+    CHECK_THROWS_AS(compressed::image<float>::read(images / "missing.exr"), std::filesystem::filesystem_error);
+    CHECK_THROWS_AS(
+        compressed::image<float>::read(images / "multilayer_1920x1080.exr", {.subimage = 9}),
+        std::out_of_range
+    );
+
+    const std::vector<float> data(64 * 16, 1.0f);
+    const std::vector<std::span<const float>> one = {data};
+    compressed::image<float> named(one, 64, 16, {"R"});
+    CHECK_THROWS_AS(named.channel("X"), std::out_of_range);
+    // Names are all or nothing.
+    CHECK_THROWS_AS(named.add_channel(std::span<const float>(data), 64, 16), std::invalid_argument);
+    compressed::image<float> unnamed(one, 64, 16);
+    CHECK_THROWS_AS(unnamed.add_channel(std::span<const float>(data), 64, 16, "G"), std::invalid_argument);
+    // Every channel shares the image's chunk size.
+    CHECK_THROWS_AS(
+        named.add_channel(std::span<const float>(data), 64, 16, "G", {.chunk_bytes = 64 * sizeof(float) * 4}),
+        std::invalid_argument
+    );
+    CHECK(named.num_channels() == 1);
+}
