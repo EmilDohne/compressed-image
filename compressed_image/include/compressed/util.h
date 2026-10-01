@@ -2,7 +2,6 @@
 
 #include <vector>
 #include <span>
-#include <iostream>
 #include <format>
 
 #include "macros.h"
@@ -81,16 +80,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 					)
 				);
 			}
-		}
-
-		inline uint8_t ensure_compression_level(size_t compression_level)
-		{
-			if (compression_level > 9)
-			{
-				std::cout << "Blosc2 only supports compression levels from 0-9, truncating value to this" << std::endl;
-				compression_level = 9;
-			}
-			return static_cast<uint8_t>(compression_level);
 		}
 
 		/// Align the given chunk size to be a multiple of `width`. This simplifies

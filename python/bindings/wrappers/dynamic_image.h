@@ -75,15 +75,17 @@ namespace compressed_py
 
 		static std::shared_ptr<dynamic_image> read(
 			const py::object& dtype_,
-			std::filesystem::path filepath,
-			int subimage,
+			const std::filesystem::path& filepath,
+			int subimage = 0,
+			std::optional<std::vector<std::string>> channel_names = std::nullopt,
+			std::optional<std::vector<int>> channel_indices = std::nullopt,
 			std::optional<compressed::enums::codec> codec = std::nullopt,
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
 			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
-			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
+			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated
 			// numpy.dtype
 			auto dtype = py::dtype::from_args(dtype_);
 			return dispatch_by_dtype(dtype, [&](auto tag) -> std::shared_ptr<dynamic_image>
@@ -91,74 +93,16 @@ namespace compressed_py
 					using T = decltype(tag);
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
 
-					auto image_ptr = std::make_shared<compressed::image<T>>(
-						compressed::image<T>::read(filepath, subimage, codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes)
+					auto image = compressed::image<T>::read(
+						filepath,
+						{
+							.subimage = subimage,
+							.channel_names = channel_names.value_or(std::vector<std::string>{}),
+							.channel_indices = channel_indices.value_or(std::vector<int>{})
+						},
+						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
 					);
-					return std::make_shared<dynamic_image>(std::move(image_ptr));
-				});
-		}
-
-		static std::shared_ptr<dynamic_image> read(
-			const py::object& dtype_,
-			std::filesystem::path filepath,
-			int subimage,
-			std::vector<int> channel_indices,
-			std::optional<compressed::enums::codec> codec = std::nullopt,
-			std::optional<uint8_t> level = std::nullopt,
-			std::optional<size_t> block_bytes = std::nullopt,
-			std::optional<size_t> chunk_bytes = std::nullopt
-		)
-		{
-			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
-			// numpy.dtype
-			auto dtype = py::dtype::from_args(dtype_);
-			return dispatch_by_dtype(dtype, [&](auto tag) -> std::shared_ptr<dynamic_image>
-				{
-					using T = decltype(tag);
-					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
-
-					// Initialize the OIIO primitives
-					auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
-					if (!input_ptr)
-					{
-						throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
-					}
-
-					auto image = compressed::image<T>::read(std::move(input_ptr), channel_indices, subimage, codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes);
-					auto image_ptr = std::make_shared<compressed::image<T>>(std::move(image));
-					return std::make_shared<dynamic_image>(variant_t<compressed::image>(image_ptr));
-				});
-		}
-
-		static std::shared_ptr<dynamic_image> read(
-			const py::object& dtype_,
-			std::filesystem::path filepath,
-			int subimage,
-			std::vector<std::string> channel_names,
-			std::optional<compressed::enums::codec> codec = std::nullopt,
-			std::optional<uint8_t> level = std::nullopt,
-			std::optional<size_t> block_bytes = std::nullopt,
-			std::optional<size_t> chunk_bytes = std::nullopt
-		)
-		{
-			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
-			// numpy.dtype
-			auto dtype = py::dtype::from_args(dtype_);
-			return dispatch_by_dtype(dtype, [&](auto tag) -> std::shared_ptr<dynamic_image>
-				{
-					using T = decltype(tag);
-					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
-
-					// Initialize the OIIO primitives
-					auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
-					if (!input_ptr)
-					{
-						throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
-					}
-
-					auto image = compressed::image<T>::read(std::move(input_ptr), channel_names, subimage, codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes);
-					auto image_ptr = std::make_shared<compressed::image<T>>(std::move(image));
-					return std::make_shared<dynamic_image>(variant_t<compressed::image>(image_ptr));
+					return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
 				});
 		}
 
@@ -167,7 +111,8 @@ namespace compressed_py
 			py::bytes data,
 			std::string format,
 			int subimage = 0,
-			std::vector<std::string> channel_names = {},
+			std::optional<std::vector<std::string>> channel_names = std::nullopt,
+			std::optional<std::vector<int>> channel_indices = std::nullopt,
 			std::optional<compressed::enums::codec> codec = std::nullopt,
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
@@ -187,20 +132,22 @@ namespace compressed_py
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read_from_memory");
 
 					auto image = compressed::image<T>::read_from_memory(
-						buffer, format, channel_names, subimage,
-						codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes);
-					auto image_ptr = std::make_shared<compressed::image<T>>(std::move(image));
-					return std::make_shared<dynamic_image>(image_ptr);
+						buffer,
+						format,
+						{
+							.subimage = subimage,
+							.channel_names = channel_names.value_or(std::vector<std::string>{}),
+							.channel_indices = channel_indices.value_or(std::vector<int>{})
+						},
+						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
+					);
+					return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
 				});
 		}
 
 		static py::dtype dtype_from_file(const std::filesystem::path& filepath)
 		{
-			auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
-			if (!input_ptr)
-			{
-				throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
-			}
+			auto input_ptr = compressed::detail::open_input(filepath);
 
 			return from_type_desc(input_ptr->spec().format);
 		}
@@ -209,11 +156,7 @@ namespace compressed_py
 		// used 
 		static std::vector<py::dtype> dtypes_from_file(const std::filesystem::path& filepath)
 		{
-			auto input_ptr = OIIO::ImageInput::open(compressed::detail::utf8_path(filepath));
-			if (!input_ptr)
-			{
-				throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
-			}
+			auto input_ptr = compressed::detail::open_input(filepath);
 
 			if (input_ptr->spec().channelformats.size() > 0 && input_ptr->spec().nchannels > 0)
 			{

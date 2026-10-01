@@ -35,17 +35,6 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
-        /// `get_codec_defaults` of the codec that actually runs: a gpu codec without a usable gpu falls back to its
-        /// cpu equivalent (see channel's constructor), and the defaults have to be those of that fallback.
-        inline codec_defaults runtime_codec_defaults(enums::codec codec)
-        {
-            if (enums::is_gpu_codec(codec) && !cuda::is_available())
-            {
-                codec = enums::s_gpu_codec_fallback.at(codec);
-            }
-            return get_codec_defaults(codec);
-        }
-
         /// The codec that actually runs: a gpu codec without a usable gpu falls back to its cpu equivalent (with a
         /// warning), so that the gpu codecs are safe to select on any machine.
         inline enums::codec effective_codec(const enums::codec codec)

@@ -408,3 +408,15 @@ class TestImageBoundaries:
         assert np.allclose(read_back[0].get_decompressed(), 0.5)
         read_named = compressed.Image.read(np.float32, str(path), subimage=0, channel_names=["R"])
         assert read_named.num_channels == 1
+
+
+def test_read_as_float64_matches_float32():
+    # OpenImageIO converts on read, so float64 must hold the float32 values exactly (it used to read raw bytes).
+    img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
+    as_double = compressed.Image.read(np.float64, img_path, channel_names=["R", "G"])
+    as_float = compressed.Image.read(np.float32, img_path, channel_names=["R", "G"])
+    for double_channel, float_channel in zip(as_double.get_decompressed(), as_float.get_decompressed()):
+        assert double_channel.dtype == np.float64
+        assert np.array_equal(double_channel, float_channel.astype(np.float64))
+    with pytest.raises(ValueError):
+        compressed.Image.read(np.float32, img_path, channel_names=["R"], channel_indices=[0])

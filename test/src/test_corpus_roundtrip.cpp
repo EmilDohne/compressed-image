@@ -50,7 +50,7 @@ namespace
             {
                 continue;
             }
-            auto decompressed = compressed::image<T>::read(path, 0, codec).get_decompressed();
+            auto decompressed = compressed::image<T>::read(path, {}, {.codec = codec}).get_decompressed();
             REQUIRE(decompressed.size() == expected.size());
             for (size_t c = 0; c < expected.size(); ++c)
             {

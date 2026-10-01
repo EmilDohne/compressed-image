@@ -53,7 +53,7 @@ compressed::params bench_params(const compressed::enums::codec codec)
 template <typename T>
 compressed::image<T> read_compressed(const std::filesystem::path& image_path, compressed::enums::codec codec)
 {
-    return compressed::image<T>::read(image_path, 0, codec, s_clevel, s_block_size, s_chunk_size);
+    return compressed::image<T>::read(image_path, {}, bench_params(codec));
 }
 
 // ============================================================================

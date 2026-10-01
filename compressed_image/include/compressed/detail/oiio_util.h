@@ -9,6 +9,7 @@
 #include <vector>
 #include <ranges>
 #include <filesystem>
+#include <format>
 
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
@@ -29,6 +30,19 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             const auto utf8 = path.u8string();
             return std::string(utf8.begin(), utf8.end());
+        }
+
+        /// Open `filepath` for reading with OpenImageIO.
+        ///
+        /// \throws std::invalid_argument if it cannot be opened.
+        inline std::unique_ptr<OIIO::ImageInput> open_input(const std::filesystem::path& filepath)
+        {
+            auto input_ptr = OIIO::ImageInput::open(utf8_path(filepath));
+            if (!input_ptr)
+            {
+                throw std::invalid_argument(std::format("File {} does not exist on disk", utf8_path(filepath)));
+            }
+            return input_ptr;
         }
 
         /// \brief Create a mapping of contiguous begin-end pairs from the passed channel names

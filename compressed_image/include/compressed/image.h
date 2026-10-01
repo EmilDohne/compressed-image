@@ -12,6 +12,8 @@
 #include <tuple>
 #include <filesystem>
 #include <chrono>
+#include <functional>
+#include <iostream>
 
 #include <blosc2.h>
 #include <nlohmann/json.hpp>
@@ -36,6 +38,25 @@
 namespace
 NAMESPACE_COMPRESSED_IMAGE
 {
+    /// What `image<T>::read` reads; how it compresses is a separate `params`.
+    template <typename T>
+    struct read_options
+    {
+        /// The subimage (part) of a multi-part file.
+        int subimage = 0;
+        /// The channels to read, in any order; the image keeps them in the file's order. Empty reads every channel.
+        /// Exclusive with `channel_indices`.
+        std::vector<std::string> channel_names;
+        /// The channels to read by their index in the file. Exclusive with `channel_names`.
+        std::vector<int> channel_indices;
+        /// If set, called on every band of every channel after it is read and before it is compressed (e.g. a colour
+        /// conversion), as `postprocess(channel index in the file, the band's pixels)`. A band is whole scanlines of
+        /// one channel: one chunk row with a cpu codec, about 32 MB across the channels read together with a gpu
+        /// codec. It runs on worker threads, at most two calls at once on different bands, so it must be thread-safe;
+        /// an exception it throws propagates out of `read`.
+        std::function<void(size_t, std::span<T>)> postprocess;
+    };
+
     /// Compressed Image representation with easy access to different channels. Internally functions very similar to an NDArray
     /// with the important distinction that the number of dimensions is fixed to be 3-Dimensional (width, height, channels).
     /// They are laid out in scanline order with each channel being its own distinct object which may have any size.
@@ -53,6 +74,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///@{
 
         using value_type = T;
+        using read_options = NAMESPACE_COMPRESSED_IMAGE::read_options<T>;
         ///@}
 
         /// \name Construction and reading
@@ -268,562 +290,267 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \name Construction and reading
         ///@{
 
-        /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
+        /// \brief Read an image file with OpenImageIO, compressing it while it is read.
         ///
         /// Requires CompressedImage to have been compiled with OpenImageIO support.
         ///
-        /// This function reads an image file in chunks and compresses it on the fly leading to much
-        /// lower memory usage at near-identical performance to raw OpenImageIO reads. On an image
-        /// that is well compressible this can easily achieve a compression ratio of 5-10x.
+        /// The file is read in bands that are compressed on the fly, so this takes a fraction of the memory of a plain
+        /// OpenImageIO read at about the same speed. On an image that is well compressible this can easily achieve a
+        /// compression ratio of 5-10x.
         ///
-        /// The type does not have to match that of the underlying image as OpenImageIO will take
-        /// care of converting the files into the specified format. It is perfectly valid to read
-        /// a floating point image as e.g. uint16_t etc.
+        /// The type does not have to match that of the underlying image as OpenImageIO will take care of converting the
+        /// files into the specified format. It is perfectly valid to read a floating point image as e.g. uint16_t etc.
         ///
         /// Example:
         /// \code{.cpp}
-        /// std::filesystem::path filepath = "image.exr";
-        /// auto img = compressed::image<uint8_t>::read(filepath, 0, compressed::enums::codec::lz4, 5);
+        /// auto beauty = compressed::image<float>::read("beauty.exr");
+        ///
+        /// // Only the RGB channels, adding 1 to every value before it is compressed, with the gpu zstd codec.
+        /// auto rgb = compressed::image<float>::read(
+        ///     "beauty.exr",
+        ///     {
+        ///         .channel_names = {"R", "G", "B"},
+        ///         .postprocess = [](size_t, std::span<float> band)
+        ///         {
+        ///             std::ranges::for_each(band, [](float& value) { value += 1.0f; });
+        ///         }
+        ///     },
+        ///     {.codec = compressed::enums::codec::zstd_gpu}
+        /// );
         /// \endcode
         ///
         /// \param filepath The file path of the image to read.
-        /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
-        /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
+        /// \param options What to read: the subimage, the channels and an optional postprocess.
+        /// \param compression How to compress; the codec defaults to `lz4`.
         /// \return A compressed image instance.
+        ///
+        /// \throws std::invalid_argument if the file cannot be opened, the subimage does not exist or the options or
+        ///         compression parameters are invalid.
+        /// \throws std::out_of_range if a requested channel does not exist.
         static image read(
-            std::filesystem::path filepath,
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
+            const std::filesystem::path& filepath,
+            const read_options& options = {},
+            const params& compression = {}
         )
         {
-            // Initialize the OIIO primitives
-            auto input_ptr = OIIO::ImageInput::open(detail::utf8_path(filepath));
+            return image<T>::read(detail::open_input(filepath), options, compression);
+        }
+
+        /// \brief Read an image from an already opened OpenImageIO input, compressing it while it is read.
+        ///
+        /// See the path overload; this one lets you open the input yourself (e.g. with a configuration or IOProxy).
+        ///
+        /// \param input_ptr The opened OIIO input pointer.
+        /// \param options What to read: the subimage, the channels and an optional postprocess.
+        /// \param compression How to compress; the codec defaults to `lz4`.
+        /// \return A compressed image instance.
+        ///
+        /// \throws std::invalid_argument if the input is null, the subimage does not exist or the options or compression
+        ///         parameters are invalid.
+        /// \throws std::out_of_range if a requested channel does not exist.
+        static image read(
+            std::unique_ptr<OIIO::ImageInput> input_ptr,
+            const read_options& options = {},
+            const params& compression = {}
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            static_assert(
+                enums::get_type_desc<T>() != OIIO::TypeDesc::UNKNOWN,
+                "OpenImageIO cannot read into this element type"
+            );
             if (!input_ptr)
             {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", detail::utf8_path(filepath)));
+                throw std::invalid_argument("compressed::image::read: the image input is null.");
             }
+            if (!options.channel_names.empty() && !options.channel_indices.empty())
+            {
+                throw std::invalid_argument(
+                    "compressed::image::read: pass either channel_names or channel_indices, not both."
+                );
+            }
+            // Resolved once up front: every band below is compressed with the codec that actually runs.
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4);
 
-            // Ensure we seek to the right subimage before retrieving the spec as it is subimage dependent.
-            auto res = input_ptr->seek_subimage(subimage, 0);
-            if (!res)
+            // Seek to the right subimage before getting the spec.
+            if (!input_ptr->seek_subimage(options.subimage, 0))
             {
                 throw std::invalid_argument(
                     std::format(
-                        "File '{}' does not have a subimage {}, cannot seek to it",
-                        detail::utf8_path(filepath),
-                        subimage
+                        "File does not have a subimage {}, cannot seek to it",
+                        options.subimage
                     )
                 );
             }
             const OIIO::ImageSpec& spec = input_ptr->spec();
 
-            return image<T>::read(
-                std::move(input_ptr),
-                spec.channelnames,
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
-            );
-        }
-
-        /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
-        ///
-        /// Requires CompressedImage to have been compiled with OpenImageIO support.
-        ///
-        /// This function reads an image file in chunks and compresses it on the fly leading to much
-        /// lower memory usage at near-identical performance to raw OpenImageIO reads. On an image
-        /// that is well compressible this can easily achieve a compression ratio of 5-10x.
-        ///
-        /// The type does not have to match that of the underlying image as OpenImageIO will take
-        /// care of converting the files into the specified format. It is perfectly valid to read
-        /// a floating point image as e.g. uint16_t etc.
-        ///
-        /// This overload allows you to specify a custom invocable function which is executed after a chunk has been read
-        /// and before it is compressed. If you have some common operations like color management or a filter which you
-        /// wish to apply this would go in here.
-        /// Specifying these right away in the read is much more efficient than iterating over the image again later and
-        /// applying these.
-        ///
-        /// The function passed should have no notion of coordinates or similar, it should simply assume to receive a block
-        /// of data (that is part of an image) as well as the channel index we are currently operating over.
-        ///
-        /// Example:
-        /// \code{.cpp}
-        /// std::filesystem::path filepath = "image.exr";
-        ///
-        /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
-        ///
-        /// auto postprocess = [](size_t channel_idx, std::span<T> chunk)
-        ///		{
-        ///			if (channel_idx > 2)
-        ///			{
-        ///				return;
-        ///			}
-        ///
-        ///			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
-        ///			{
-        ///				value += 1;
-        ///			});
-        ///		};
-        ///
-        /// auto img = compressed::image<uint8_t>::read(
-        ///		filepath,
-        ///		postprocess,
-        ///		0, // subimage
-        ///		compressed::enums::codec::lz4, // compression_codec
-        ///		5 // compression_level
-        /// );
-        /// \endcode
-        ///
-        /// \param filepath The file path of the image to read.
-        /// \param postprocess A postprocessing function to run after read but before re-compression. This function should
-        ///					   take a `size_t` and a `std::span<T>` where the `size_t` is the channel index we are currently
-        ///					   iterating over (e.g. 3 for the alpha channel) and the `std::span<T>` is a chunk within that
-        ///					   channel, where this chunk is and what coordinates it represents is not passed along.
-        /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
-        /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \return A compressed image instance.
-        template <typename PostProcess>
-            requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>
-        static image read(
-            std::filesystem::path filepath,
-            PostProcess&& postprocess,
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            // Initialize the OIIO primitives
-            auto input_ptr = OIIO::ImageInput::open(detail::utf8_path(filepath));
-            if (!input_ptr)
+            std::vector<std::string> channel_names = options.channel_names;
+            for (const int index : options.channel_indices)
             {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", detail::utf8_path(filepath)));
+                channel_names.push_back(spec.channelnames.at(index));
+            }
+            if (channel_names.empty())
+            {
+                channel_names = spec.channelnames;
             }
 
-            // Ensure we seek to the right subimage before retrieving the spec as it is subimage dependent.
-            auto res = input_ptr->seek_subimage(subimage, 0);
-            if (!res)
+            // Align the chunk size to the scanlines and tiles (if applicable), this makes our life considerably
+            // easier and allows us to not deal with partial scanlines.
+            size_t chunk_size_aligned = 0;
+            if (spec.tile_height != 0)
             {
-                throw std::invalid_argument(
-                    std::format(
-                        "File '{}' does not have a subimage {}, cannot seek to it",
-                        detail::utf8_path(filepath),
-                        subimage
-                    )
+                chunk_size_aligned = util::align_chunk_to_tile_bytes<T>(
+                    spec.width,
+                    spec.tile_height,
+                    resolved.chunk_bytes
                 );
             }
-            const OIIO::ImageSpec& spec = input_ptr->spec();
-
-            return image<T>::read(
-                std::move(input_ptr),
-                std::forward<PostProcess>(postprocess),
-                spec.channelnames,
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
-            );
-        }
-
-        /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
-        ///
-        /// Requires CompressedImage to have been compiled with OpenImageIO support.
-        ///
-        /// This function reads an image file in chunks and compresses it on the fly leading to much
-        /// lower memory usage at near-identical performance to raw OpenImageIO reads. On an image
-        /// that is well compressible this can easily achieve a compression ratio of 5-10x.
-        ///
-        /// The type does not have to match that of the underlying image as OpenImageIO will take
-        /// care of converting the files into the specified format. It is perfectly valid to read
-        /// a floating point image as e.g. uint16_t etc.
-        ///
-        /// This overload allows you to only extract the channels specified which is useful if you have e.g.
-        /// a multilayer file but only wish to extract the RGBA components.
-        ///
-        /// We will internally take care of optimizing the calls to the OpenImageIO API for maximum read throughput.
-        ///
-        /// Example:
-        /// \code{.cpp}
-        /// std::filesystem::path filepath = "image.exr";
-        ///
-        /// auto input_ptr = OIIO::ImageInput::open(filepath);
-        /// if (!input_ptr)
-        /// {
-        /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
-        /// }
-        ///
-        /// auto img = compressed::image<uint8_t>::read(std::move(input_ptr), {0, 1, 2, 3});
-        /// \endcode
-        ///
-        /// \param input_ptr The opened OIIO input pointer.
-        /// \param channelindices The channels you wish to extract. These may be specified in any order. We throw a
-        ///						  std::out_of_range if one of the passed channels does not exist. It is perfectly valid
-        ///						  to e.g. call this with {3, 1, 2} when the underlying channel structure may be
-        ///						  RGBA. Sorting these back into their underlying channel structure is done on read.
-        /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
-        /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \return A compressed image instance.
-        static image read(
-            std::unique_ptr<OIIO::ImageInput> input_ptr,
-            std::vector<int> channelindices,
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            std::vector<std::string> channelnames{};
-
-            // Ensure we seek to the right subimage before retrieving the spec as it is subimage dependent.
-            auto res = input_ptr->seek_subimage(subimage, 0);
-            if (!res)
+            else
             {
-                throw std::invalid_argument(
-                    std::format(
-                        "File does not have a subimage {}, cannot seek to it",
-                        subimage
-                    )
-                );
+                chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(spec.width, resolved.chunk_bytes);
             }
-            const auto& spec = input_ptr->spec();
+            // A chunk never needs to be larger than the (tile-row padded) image itself; without this clamp small images
+            // still allocate (and on gpu, pin) full-size ring buffers for every channel and slot.
+            const size_t image_rows = spec.tile_height != 0
+                                          ? (static_cast<size_t>(spec.height) + spec.tile_height - 1) / spec.tile_height
+                                          * spec.tile_height
+                                          : static_cast<size_t>(spec.height);
+            chunk_size_aligned = std::min(chunk_size_aligned, image_rows * spec.width * sizeof(T));
 
-            for (int i : channelindices)
+            // Get a std::vector containing a begin-end pair for all contiguous channels in our channel names.
+            // So if we pass 'R', 'B' and 'A' in a rgba image we would get the following
+            // { {0 - 1}, {2 - 4} }
+            // This allows us to both maximize performance by handling as many channels in one go as we can while also
+            // minimizing memory footprint by only ever allocating as much as we need for the max amount of contiguous
+            // channels we can encounter.
+            std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> channels;
+            auto channel_ranges_contiguous = detail::get_contiguous_channels(input_ptr, channel_names);
+            size_t max_num_channels = 0;
+            for (const auto& [chbegin, chend] : channel_ranges_contiguous)
             {
-                channelnames.push_back(spec.channelnames.at(i));
+                if (static_cast<size_t>(chend) - chbegin > max_num_channels)
+                {
+                    max_num_channels = static_cast<size_t>(chend) - chbegin;
+                }
             }
 
-            return image<T>::read(
-                std::move(input_ptr),
-                std::move(channelnames),
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
+            // Set up the Ring Buffer (Double Buffering)
+            // -----------------------------------------------------------------------------------
+            // Start at the minimum number of slots; read_contiguous_channels_impl grows it up to
+            // the codec-dependent max on demand. Capacity is reserved up front so that growth (emplace_back)
+            // never reallocates the vector -- in-flight compression tasks capture `&slot` by pointer
+            // and a reallocation would dangle them.
+            const size_t max_chunk_size = chunk_size_aligned * max_num_channels;
+            const size_t total_chunk_rows = (image_rows * spec.width * sizeof(T) + chunk_size_aligned - 1) /
+                chunk_size_aligned;
+            const size_t chunks_per_band = band_chunk_rows(resolved.codec, max_chunk_size, total_chunk_rows);
+            const size_t band_size_aligned = chunk_size_aligned * chunks_per_band;
+            ring_buffer_t ring_buffer;
+            ring_buffer.reserve(max_ring_slots(resolved.codec));
+            ring_buffer.resize(s_ring_min_slots);
+            ring_buffer_slot::resize(
+                ring_buffer,
+                max_num_channels,
+                max_chunk_size,
+                band_size_aligned
             );
-        }
 
-        /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
-        ///
-        /// Requires CompressedImage to have been compiled with OpenImageIO support.
-        ///
-        /// This function reads an image file in chunks and compresses it on the fly leading to much
-        /// lower memory usage at near-identical performance to raw OpenImageIO reads. On an image
-        /// that is well compressible this can easily achieve a compression ratio of 5-10x.
-        ///
-        /// The type does not have to match that of the underlying image as OpenImageIO will take
-        /// care of converting the files into the specified format. It is perfectly valid to read
-        /// a floating point image as e.g. uint16_t etc.
-        ///
-        /// This overload allows you to only extract the channels specified which is useful if you have e.g.
-        /// a multilayer file but only wish to extract the RGBA components.
-        ///
-        /// We will internally take care of optimizing the calls to the OpenImageIO API for maximum read throughput.
-        ///
-        /// This function allows you to specify a custom invocable function which is executed after a chunk has been read
-        /// and before it is compressed. If you have some common operations like color management or a filter which you
-        /// wish to apply this would go in here.
-        /// Specifying these right away in the read is much more efficient than iterating over the image again later and
-        /// applying these.
-        ///
-        /// The function passed should have no notion of coordinates or similar, it should simply assume to receive a block
-        /// of data (that is part of an image) as well as the channel index we are currently operating over.
-        ///
-        /// Example:
-        /// \code{.cpp}
-        /// std::filesystem::path filepath = "image.exr";
-        ///
-        /// auto input_ptr = OIIO::ImageInput::open(filepath);
-        /// if (!input_ptr)
-        /// {
-        /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
-        /// }
-        ///
-        /// auto postprocess = [](size_t channel_idx, std::span<T> chunk)
-        ///		{
-        ///			if (channel_idx > 2)
-        ///			{
-        ///				return;
-        ///			}
-        ///
-        ///			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
-        ///			{
-        ///				value += 1;
-        ///			});
-        ///		};
-        ///
-        /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
-        /// auto img = compressed::image<uint8_t>::read(
-        ///		std::move(input_ptr),
-        ///		postprocess,
-        ///		{ 0, 1, 2, 3}, // only read the RGBA channels
-        ///		0, // subimage
-        ///		compressed::enums::codec::lz4,
-        ///		5
-        /// );
-        /// \endcode
-        ///
-        /// \param input_ptr The opened OIIO input pointer.
-        /// \param postprocess A postprocessing function to run after read but before re-compression. This function should
-        ///					   take a `size_t` and a `std::span<T>` where the `size_t` is the channel index we are currently
-        ///					   iterating over (e.g. 3 for the alpha channel) and the `std::span<T>` is a chunk within that
-        ///					   channel, where this chunk is and what coordinates it represents is not passed along.
-        /// \param channelindices The channels you wish to extract. These may be specified in any order. We throw a
-        ///						  std::out_of_range if one of the passed channels does not exist. It is perfectly valid
-        ///						  to e.g. call this with {3, 1, 2} when the underlying channel structure may be
-        ///						  RGBA. Sorting these back into their underlying channel structure is done on read.
-        /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
-        /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \return A compressed image instance.
-        template <typename PostProcess>
-            requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>
-        static image read(
-            std::unique_ptr<OIIO::ImageInput> input_ptr,
-            PostProcess&& postprocess,
-            std::vector<int> channelindices,
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            std::vector<std::string> channelnames{};
+            // Read and compress the channel pairs in chunks
+            // -----------------------------------------------------------------------------------
+            // -----------------------------------------------------------------------------------
 
-            // Ensure we seek to the right subimage before retrieving the spec as it is subimage dependent.
-            auto res = input_ptr->seek_subimage(subimage, 0);
-            if (!res)
+            // The channel names the image is constructed with, in the file's order: the user may pass them in any
+            // order, such as 'A', 'G', 'R'.
+            std::vector<std::string> new_channelnames{};
+
+            // Keeps the process-wide scratch pool alive for the whole read, so the bands reuse its buffers.
+            [[maybe_unused]] const auto scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
+
+            // Iterate all the pair and extract them, refitting the buffers as needed.
+            // This is where the actual work of reading start.
+            for (auto [chbegin, chend] : channel_ranges_contiguous)
             {
-                throw std::invalid_argument(
-                    std::format(
-                        "File does not have a subimage {}, cannot seek to it",
-                        subimage
-                    )
-                );
-            }
-            const auto& spec = input_ptr->spec();
+                // Calculate some preliminary data for computing how many scanlines to extract in one go.
+                int nchannels = chend - chbegin;
+                const size_t bytes_per_scanline = static_cast<size_t>(spec.width) * nchannels * sizeof(T);
+                const size_t chunk_size_all = chunk_size_aligned * nchannels;
+                const size_t scanlines_per_chunk = chunk_size_all / bytes_per_scanline;
+                std::vector<detail::schunk<T>> schunks;
+                for ([[maybe_unused]] auto _ : std::views::iota(0, nchannels))
+                {
+                    auto schunk = detail::schunk<T>(resolved.block_bytes, chunk_size_aligned);
+                    size_t total_chunks = (spec.height + scanlines_per_chunk - 1) / scanlines_per_chunk;
+                    schunk.resize(total_chunks);
 
-            for (int i : channelindices)
-            {
-                channelnames.push_back(spec.channelnames.at(i));
+                    schunks.push_back(std::move(schunk));
+                }
+
+                // Pass the managed ring buffer into our streaming implementation
+                if (spec.tile_height != 0)
+                {
+                    image<T>::template read_contiguous_channels_impl<true>(
+                        input_ptr,
+                        options.subimage,
+                        chbegin,
+                        chend,
+                        resolved,
+                        ring_buffer,
+                        max_num_channels,
+                        max_chunk_size,
+                        band_size_aligned,
+                        scanlines_per_chunk,
+                        chunks_per_band,
+                        schunks,
+                        options.postprocess
+                    );
+                }
+                else
+                {
+                    image<T>::template read_contiguous_channels_impl<false>(
+                        input_ptr,
+                        options.subimage,
+                        chbegin,
+                        chend,
+                        resolved,
+                        ring_buffer,
+                        max_num_channels,
+                        max_chunk_size,
+                        band_size_aligned,
+                        scanlines_per_chunk,
+                        chunks_per_band,
+                        schunks,
+                        options.postprocess
+                    );
+                }
+
+                for (const auto channel_idx : std::views::iota(0, nchannels))
+                {
+                    _COMPRESSED_PROFILE_SCOPE("generate channels");
+                    channels.push_back(
+                        NAMESPACE_COMPRESSED_IMAGE::channel<T>(
+                            std::move(schunks[channel_idx]),
+                            spec.width,
+                            spec.height,
+                            resolved.as_params()
+                        )
+                    );
+                }
+
+                for (auto channel_idx : std::views::iota(chbegin, chend))
+                {
+                    new_channelnames.push_back(spec.channelnames.at(channel_idx));
+                }
             }
 
-            return image<T>::read(
-                std::move(input_ptr),
-                std::forward<PostProcess>(postprocess),
-                std::move(channelnames),
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
+            auto img = NAMESPACE_COMPRESSED_IMAGE::image<T>(
+                std::move(channels),
+                spec.width,
+                spec.height,
+                new_channelnames
             );
+            img.metadata(NAMESPACE_COMPRESSED_IMAGE::image<T>::read_oiio_metadata(spec));
+            return img;
         }
-
-
-        /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
-        ///
-        /// Requires CompressedImage to have been compiled with OpenImageIO support.
-        ///
-        /// This function reads an image file in chunks and compresses it on the fly leading to much
-        /// lower memory usage at near-identical performance to raw OpenImageIO reads. On an image
-        /// that is well compressible this can easily achieve a compression ratio of 5-10x.
-        ///
-        /// The type does not have to match that of the underlying image as OpenImageIO will take
-        /// care of converting the files into the specified format. It is perfectly valid to read
-        /// a floating point image as e.g. uint16_t etc.
-        ///
-        /// This overload allows you to only extract the channels specified which is useful if you have e.g.
-        /// a multilayer file but only wish to extract the RGBA components.
-        ///
-        /// We will internally take care of optimizing the calls to the OpenImageIO API for maximum read throughput.
-        ///
-        /// Example:
-        /// \code{.cpp}
-        /// std::filesystem::path filepath = "image.exr";
-        ///
-        /// auto input_ptr = OIIO::ImageInput::open(filepath);
-        /// if (!input_ptr)
-        /// {
-        /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
-        /// }
-        ///
-        /// auto img = compressed::image<uint8_t>::read(std::move(input_ptr), {"R", "G", "B", "A"});
-        /// \endcode
-        ///
-        /// \param input_ptr The opened OIIO input pointer.
-        /// \param channelnames The channels you wish to extract. These may be specified in any order. We throw a
-        ///						std::out_of_range if one of the passed channels does not exist. It is perfectly valid
-        ///						to e.g. call this with {"G", "R", "A"} when the underlying channel structure may be
-        ///						RGBA. Sorting these back into their underlying channel structure is done on read.
-        /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
-        /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \return A compressed image instance.
-        static image read(
-            std::unique_ptr<OIIO::ImageInput> input_ptr,
-            std::vector<std::string> channelnames,
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            return image<T>::read_impl(
-                std::move(input_ptr),
-                std::move(channelnames),
-                std::nullopt,
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
-            );
-        }
-
-
-        /// \brief Reads a compressed image from a file using OpenImageIO and compresses it during reading.
-        ///
-        /// Requires CompressedImage to have been compiled with OpenImageIO support.
-        ///
-        /// This function reads an image file in chunks and compresses it on the fly leading to much
-        /// lower memory usage at near-identical performance to raw OpenImageIO reads. On an image
-        /// that is well compressible this can easily achieve a compression ratio of 5-10x.
-        ///
-        /// The type does not have to match that of the underlying image as OpenImageIO will take
-        /// care of converting the files into the specified format. It is perfectly valid to read
-        /// a floating point image as e.g. uint16_t etc.
-        ///
-        /// This overload allows you to only extract the channels specified which is useful if you have e.g.
-        /// a multilayer file but only wish to extract the RGBA components.
-        ///
-        /// We will internally take care of optimizing the calls to the OpenImageIO API for maximum read throughput.
-        ///
-        /// This function allows you to specify a custom invocable function which is executed after a chunk has been read
-        /// and before it is compressed. If you have some common operations like color management or a filter which you
-        /// wish to apply this would go in here.
-        /// Specifying these right away in the read is much more efficient than iterating over the image again later and
-        /// applying these.
-        ///
-        /// The function passed should have no notion of coordinates or similar, it should simply assume to receive a block
-        /// of data (that is part of an image) as well as the channel index we are currently operating over.
-        ///
-        ///
-        /// Example:
-        /// \code{.cpp}
-        /// std::filesystem::path filepath = "image.exr";
-        ///
-        /// auto input_ptr = OIIO::ImageInput::open(filepath);
-        /// if (!input_ptr)
-        /// {
-        /// 	throw std::runtime_error(std::format("file {} does not exist on disk", filepath.string()));
-        /// }
-        ///
-        /// auto postprocess = [](size_t channel_idx, std::span<T> chunk)
-        ///		{
-        ///			if (channel_idx > 2)
-        ///			{
-        ///				return;
-        ///			}
-        ///
-        ///			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
-        ///			{
-        ///				value += 1;
-        ///			});
-        ///		};
-        ///
-        /// // Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
-        /// auto img = compressed::image<uint8_t>::read(
-        ///		std::move(input_ptr),
-        ///		postprocess,
-        ///		{ 0, 1, 2, 3}, // only read the RGBA channels
-        ///		0, // subimage
-        ///		compressed::enums::codec::lz4,
-        ///		5
-        /// );
-        /// \endcode
-        ///
-        /// \param input_ptr The opened OIIO input pointer.
-        /// \param postprocess A postprocessing function to run after read but before re-compression. This function should
-        ///					   take a `size_t` and a `std::span<T>` where the `size_t` is the channel index we are currently
-        ///					   iterating over (e.g. 3 for the alpha channel) and the `std::span<T>` is a chunk within that
-        ///					   channel, where this chunk is and what coordinates it represents is not passed along.
-        /// \param channelnames The channels you wish to extract. These may be specified in any order. We throw a
-        ///						std::out_of_range if one of the passed channels does not exist. It is perfectly valid
-        ///						to e.g. call this with {"G", "R", "A"} when the underlying channel structure may be
-        ///						RGBA. Sorting these back into their underlying channel structure is done on read.
-        /// \param subimage The subimage to extract the channels from (default: 0). Only relevant for multi-part images.
-        /// \param compression_codec The compression codec to use (default: LZ4).
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \return A compressed image instance.
-        template <typename PostProcess>
-            requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>
-        static image read(
-            std::unique_ptr<OIIO::ImageInput> input_ptr,
-            PostProcess&& postprocess,
-            std::vector<std::string> channelnames,
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            return image<T>::read_impl(
-                std::move(input_ptr),
-                std::move(channelnames),
-                std::forward<PostProcess>(postprocess),
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
-            );
-        }
-
 
         /// \brief Read a compressed image from an in-memory encoded image buffer via OpenImageIO.
         ///
@@ -831,24 +558,16 @@ NAMESPACE_COMPRESSED_IMAGE
         /// containing a full encoded image (e.g. the bytes of an `.exr`/`.png` file) and an OpenImageIO
         /// IOProxy is used to decode it without touching the filesystem. See GitHub issue #7.
         ///
-        /// \param buffer   The encoded image bytes.
-        /// \param format   Format/extension hint used to select the OpenImageIO reader, e.g. "exr", "png".
-        /// \param channelnames Channels to read; empty reads every channel of the subimage.
-        /// \param subimage The subimage to read.
-        /// \param compression_codec The codec used for compression, default is `codec::lz4`.
-        /// \param compression_level The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default.
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default. Must be a multiple of sizeof(T).
-        /// \throws std::runtime_error / std::invalid_argument if the buffer cannot be decoded.
+        /// \param buffer      The encoded image bytes.
+        /// \param format      Format/extension hint used to select the OpenImageIO reader, e.g. "exr", "png".
+        /// \param options     What to read: the subimage, the channels and an optional postprocess.
+        /// \param compression How to compress; the codec defaults to `lz4`.
+        /// \throws std::runtime_error if the buffer cannot be decoded, otherwise as `read`.
         static image read_from_memory(
             std::span<const std::byte> buffer,
             const std::string& format,
-            std::vector<std::string> channelnames = {},
-            int subimage = 0,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
+            const read_options& options = {},
+            const params& compression = {}
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -872,26 +591,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::format("Unable to decode in-memory image (format hint '{}'): {}",
                                 format, OIIO::geterror()));
             }
-
-            if (channelnames.empty())
-            {
-                if (!input_ptr->seek_subimage(subimage, 0))
-                {
-                    throw std::invalid_argument(
-                        std::format("In-memory image has no subimage {}", subimage));
-                }
-                channelnames = input_ptr->spec().channelnames;
-            }
-
-            return image<T>::read(
-                std::move(input_ptr),
-                std::move(channelnames),
-                subimage,
-                compression_codec,
-                compression_level,
-                block_size,
-                chunk_size
-            );
+            return image<T>::read(std::move(input_ptr), options, compression);
         }
 
         ///@}
@@ -911,16 +611,9 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::invalid_argument if the file does not exist on disk.
         ///
         /// \return The metadata encoded as json. This does not recursively parse jsons!
-        static json_ordered read_oiio_metadata(std::filesystem::path filepath)
+        static json_ordered read_oiio_metadata(const std::filesystem::path& filepath)
         {
-            // Initialize the OIIO primitives
-            auto input_ptr = OIIO::ImageInput::open(detail::utf8_path(filepath));
-            if (!input_ptr)
-            {
-                throw std::invalid_argument(std::format("File {} does not exist on disk", detail::utf8_path(filepath)));
-            }
-
-            return detail::param_value::to_json(input_ptr->spec().extra_attribs);
+            return detail::param_value::to_json(detail::open_input(filepath)->spec().extra_attribs);
         }
 
         ///@}
@@ -942,8 +635,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// (handled by the internal `detail::param_value` helpers).
         ///
         /// \param filepath The destination path; its extension selects the output format.
-        /// \throws std::runtime_error if the image has no channels, the dtype is unsupported by
-        ///         OpenImageIO, or the file cannot be created/written.
+        /// \throws std::runtime_error if the image has no channels or the file cannot be created/written.
         void write(const std::filesystem::path& filepath) const
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -954,13 +646,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::format("Unable to write image to '{}': the image has no channels.", detail::utf8_path(filepath)));
             }
 
-            const OIIO::TypeDesc type = enums::get_type_desc<T>();
-            if (type == OIIO::TypeDesc::UNKNOWN)
-            {
-                throw std::runtime_error(
-                    std::format("Unable to write image to '{}': the element type is not supported by OpenImageIO.",
-                                detail::utf8_path(filepath)));
-            }
+            constexpr OIIO::TypeDesc type = enums::get_type_desc<T>();
+            static_assert(type != OIIO::TypeDesc::UNKNOWN, "OpenImageIO cannot write this element type");
 
             // Validate that all channels share one chunk layout (throws with a clear message if not);
             // this guarantees chunk index `ci` covers the same pixel range in every channel below.
@@ -1871,264 +1558,6 @@ NAMESPACE_COMPRESSED_IMAGE
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 
-
-        /// \brief Read implementation for all the call to image<T>::read().
-        ///
-        /// This function takes care of reading data from the input pointer and propagating it to read_contiguous_channels_impl.
-        ///
-        /// \param input_ptr The pointer to read the data from
-        /// \param channelnames The channels to read from the file, non-existant channels throw std::out_of_range
-        /// \param postprocess An optional postprocessing step to apply to the chunks before they get compressed.
-        /// \param subimage The subimage within the file to read.
-        /// \param compression_codec The compression codec to apply
-        /// \param compression_level The compression level to compress with
-        /// \param block_size The block size to apply to the compressed data
-        /// \param chunk_size The chunk size to apply to the compressed data
-        ///
-        /// \returns The decoded image.
-        template <typename PostProcess = std::nullopt_t>
-            requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>> || std::is_same_v<
-                std::remove_cvref_t<PostProcess>, std::nullopt_t>
-        static image read_impl(
-            std::unique_ptr<OIIO::ImageInput> input_ptr,
-            std::vector<std::string> channelnames,
-            PostProcess&& postprocess,
-            int subimage,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            // Resolved once up front: every band below is compressed with the codec that actually runs.
-            compression_codec = detail::effective_codec(compression_codec);
-            const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
-            auto comp_level_adjusted = util::ensure_compression_level(
-                compression_level.value_or(defaults.level));
-            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
-
-            // Seek to the right subimage before getting the spec.
-            auto res = input_ptr->seek_subimage(subimage, 0);
-            if (!res)
-            {
-                throw std::invalid_argument(
-                    std::format(
-                        "File does not have a subimage {}, cannot seek to it",
-                        subimage
-                    )
-                );
-            }
-            const OIIO::ImageSpec& spec = input_ptr->spec();
-
-            // Align the chunk size to the scanlines and tiles (if applicable), this makes our life considerably
-            // easier and allows us to not deal with partial scanlines.
-            size_t chunk_size_aligned = 0;
-            if (spec.tile_height != 0)
-            {
-                chunk_size_aligned = util::align_chunk_to_tile_bytes<T>(spec.width, spec.tile_height, chunk_bytes);
-            }
-            else
-            {
-                chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(spec.width, chunk_bytes);
-            }
-            // A chunk never needs to be larger than the (tile-row padded) image itself; without this clamp small images
-            // still allocate (and on gpu, pin) full-size ring buffers for every channel and slot.
-            const size_t image_rows = spec.tile_height != 0
-                                          ? (static_cast<size_t>(spec.height) + spec.tile_height - 1) / spec.tile_height
-                                          * spec.tile_height
-                                          : static_cast<size_t>(spec.height);
-            chunk_size_aligned = std::min(chunk_size_aligned, image_rows * spec.width * sizeof(T));
-
-            // Get a std::vector containing a begin-end pair for all contiguous channels in our channelnames.
-            // So if we pass 'R', 'B' and 'A' in a rgba image we would get the following
-            // { {0 - 1}, {2 - 4} }
-            // This allows us to both maximize performance by handling as many channels in one go as we can while also
-            // minimizing memory footprint by only ever allocating as much as we need for the max amount of contiguous
-            // channels we can encounter.
-            std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> channels;
-            auto channel_ranges_contiguous = detail::get_contiguous_channels(input_ptr, channelnames);
-            size_t max_num_channels = 0;
-            for (const auto& [chbegin, chend] : channel_ranges_contiguous)
-            {
-                if (static_cast<size_t>(chend) - chbegin > max_num_channels)
-                {
-                    max_num_channels = static_cast<size_t>(chend) - chbegin;
-                }
-            }
-
-            // Set up the Ring Buffer (Double Buffering)
-            // -----------------------------------------------------------------------------------
-            // Start at the minimum number of slots; read_contiguous_channels_impl grows it up to
-            // the codec-dependent max on demand. Capacity is reserved up front so that growth (emplace_back)
-            // never reallocates the vector -- in-flight compression tasks capture `&slot` by pointer
-            // and a reallocation would dangle them.
-            const size_t max_chunk_size = chunk_size_aligned * max_num_channels;
-            const size_t total_chunk_rows = (image_rows * spec.width * sizeof(T) + chunk_size_aligned - 1) /
-                chunk_size_aligned;
-            const size_t chunks_per_band = band_chunk_rows(compression_codec, max_chunk_size, total_chunk_rows);
-            const size_t band_size_aligned = chunk_size_aligned * chunks_per_band;
-            ring_buffer_t ring_buffer;
-            ring_buffer.reserve(max_ring_slots(compression_codec));
-            ring_buffer.resize(s_ring_min_slots);
-            ring_buffer_slot::resize(
-                ring_buffer,
-                max_num_channels,
-                max_chunk_size,
-                band_size_aligned
-            );
-
-            // Read and compress the channel pairs in chunks
-            // -----------------------------------------------------------------------------------
-            // -----------------------------------------------------------------------------------
-
-            // This will be the channelnames we will construct the image with. This is to avoid cases where the user
-            // passes the channel names in a different order than they appear in such as 'A', 'G', 'R'. This should
-            // still create the channel names as expected in correct order.
-            std::vector<std::string> new_channelnames{};
-
-            // Initialize a scratch buffer for compression/decompression.
-            auto scratch_buffer = detail::scratch_pool_registry::get_or_create_for_channel();
-
-            // Iterate all the pair and extract them, refitting the buffers as needed.
-            // This is where the actual work of reading start.
-            for (auto [chbegin, chend] : channel_ranges_contiguous)
-            {
-                // Calculate some preliminary data for computing how many scanlines to extract in one go.
-                int nchannels = chend - chbegin;
-                const size_t bytes_per_scanline = static_cast<size_t>(spec.width) * nchannels * sizeof(T);
-                const size_t chunk_size_all = chunk_size_aligned * nchannels;
-                const size_t scanlines_per_chunk = chunk_size_all / bytes_per_scanline;
-                std::vector<detail::schunk<T>> schunks;
-                for ([[maybe_unused]] auto _ : std::views::iota(0, nchannels))
-                {
-                    auto schunk = detail::schunk<T>(block_bytes, chunk_size_aligned);
-                    size_t total_chunks = (spec.height + scanlines_per_chunk - 1) / scanlines_per_chunk;
-                    schunk.resize(total_chunks);
-
-                    schunks.push_back(std::move(schunk));
-                }
-
-                // Pass the managed ring buffer into our streaming implementation
-                if constexpr (std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>)
-                {
-                    if (spec.tile_height != 0)
-                    {
-                        image<T>::template read_contiguous_channels_impl<true>(
-                            input_ptr,
-                            subimage,
-                            chbegin,
-                            chend,
-                            compression_codec,
-                            comp_level_adjusted,
-                            block_bytes,
-                            ring_buffer,
-                            max_num_channels,
-                            max_chunk_size,
-                            band_size_aligned,
-                            scanlines_per_chunk,
-                            chunks_per_band,
-                            schunks,
-                            std::forward<PostProcess>(postprocess)
-                        );
-                    }
-                    else
-                    {
-                        image<T>::template read_contiguous_channels_impl<false>(
-                            input_ptr,
-                            subimage,
-                            chbegin,
-                            chend,
-                            compression_codec,
-                            comp_level_adjusted,
-                            block_bytes,
-                            ring_buffer,
-                            max_num_channels,
-                            max_chunk_size,
-                            band_size_aligned,
-                            scanlines_per_chunk,
-                            chunks_per_band,
-                            schunks,
-                            std::forward<PostProcess>(postprocess)
-                        );
-                    }
-                }
-                else
-                {
-                    if (spec.tile_height != 0)
-                    {
-                        image<T>::template read_contiguous_channels_impl<true>(
-                            input_ptr,
-                            subimage,
-                            chbegin,
-                            chend,
-                            compression_codec,
-                            comp_level_adjusted,
-                            block_bytes,
-                            ring_buffer,
-                            max_num_channels,
-                            max_chunk_size,
-                            band_size_aligned,
-                            scanlines_per_chunk,
-                            chunks_per_band,
-                            schunks,
-                            std::nullopt
-                        );
-                    }
-                    else
-                    {
-                        image<T>::template read_contiguous_channels_impl<false>(
-                            input_ptr,
-                            subimage,
-                            chbegin,
-                            chend,
-                            compression_codec,
-                            comp_level_adjusted,
-                            block_bytes,
-                            ring_buffer,
-                            max_num_channels,
-                            max_chunk_size,
-                            band_size_aligned,
-                            scanlines_per_chunk,
-                            chunks_per_band,
-                            schunks,
-                            std::nullopt
-                        );
-                    }
-                }
-
-                for (const auto channel_idx : std::views::iota(0, nchannels))
-                {
-                    _COMPRESSED_PROFILE_SCOPE("generate channels");
-                    channels.push_back(
-                        NAMESPACE_COMPRESSED_IMAGE::channel<T>(
-                            std::move(schunks[channel_idx]),
-                            spec.width,
-                            spec.height,
-                            {.codec = compression_codec, .level = comp_level_adjusted}
-                        )
-                    );
-                }
-
-                for (auto channel_idx : std::views::iota(chbegin, chend))
-                {
-                    new_channelnames.push_back(spec.channelnames.at(channel_idx));
-                }
-            }
-
-            auto img = NAMESPACE_COMPRESSED_IMAGE::image<T>(
-                std::move(channels),
-                spec.width,
-                spec.height,
-                new_channelnames
-            );
-            img.metadata(NAMESPACE_COMPRESSED_IMAGE::image<T>::read_oiio_metadata(spec));
-            return std::move(img);
-        }
-
-
         /// \brief Read a contiguous channel sequence from the passed input pointer
         ///
         /// When reading with OpenImageIO it is a lot more efficient to parse as many channels as possible in one go
@@ -2141,41 +1570,23 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param subimage The subimage to read
         /// \param chbegin The start channel to read
         /// \param chend The end channel to read
-        /// \param compression_codec The compression codec to apply
-
-        /// \param compression_level The compression level to compress with
-
-        /// \param block_size The block size to apply to the compressed data
-
+        /// \param resolved The codec, level, block size and gpu device to compress with
         /// \param ring_buffer The double-buffering ring used to stage interleaved and deinterleaved scanlines.
-
         /// \param max_num_channels The largest number of channels any ring buffer slot must hold.
-
         /// \param max_chunk_size The largest chunk size (in elements) any ring buffer slot must hold.
-
         /// \param band_size_aligned The bytes per channel of one band (chunks_per_band aligned chunks): what a ring
         ///        buffer slot holds per channel.
-
         /// \param scanlines_per_chunk The number of scanlines that fit into one chunk (exactly).
-
         /// \param chunks_per_band How many chunk rows one band (one read and one compression task) spans.
-
         /// \param schunks The schunks for compression, must be exactly nchannels amount
-
-        /// \param postprocess An optional postprocessing step applied to each chunk before it is compressed.
-        ///
-        /// \throws std::invalid_argument if any of the above conditions is not met.
-        template <bool read_tiles, typename PostProcess = std::nullopt_t>
-            requires std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>> || std::is_same_v<
-                std::remove_cvref_t<PostProcess>, std::nullopt_t>
+        /// \param postprocess If set, applied to each band of each channel before it is compressed.
+        template <bool read_tiles>
         static void read_contiguous_channels_impl(
             std::unique_ptr<OIIO::ImageInput>& input_ptr,
             const int subimage,
             const int chbegin,
             const int chend,
-            const enums::codec compression_codec,
-            const size_t compression_level,
-            const size_t block_size,
+            const detail::resolved_params& resolved,
             ring_buffer_t& ring_buffer,
             size_t max_num_channels,
             size_t max_chunk_size,
@@ -2183,7 +1594,7 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t scanlines_per_chunk,
             size_t chunks_per_band,
             std::vector<detail::schunk<T>>& schunks,
-            PostProcess&& postprocess
+            const std::function<void(size_t, std::span<T>)>& postprocess
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -2346,7 +1757,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 // compressors: if we blocked longer waiting for a free slot than this read took, more
                 // in-flight slots let I/O and compression overlap further. Reserved capacity means the
                 // emplace never reallocates, so `slot` and any in-flight `&slot` captures stay valid.
-                if (ring_buffer.size() < max_ring_slots(compression_codec) && read_gap > read_duration / 2)
+                if (ring_buffer.size() < max_ring_slots(resolved.codec) && read_gap > read_duration / 2)
                 {
                     std::vector<ring_buffer_slot> grown(1);
                     ring_buffer_slot::resize(
@@ -2368,16 +1779,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 const size_t channel_width = static_cast<size_t>(spec.width);
                 const size_t chunk_elements = scanlines_per_chunk * channel_width;
                 const size_t band_chunks = (read_elements + chunk_elements - 1) / chunk_elements;
-                // The caller's device; worker threads start on device 0, so it must be captured here.
-                const int gpu_device = enums::is_gpu_codec(compression_codec) ? cuda::current_device() : 0;
 
                 // 4. STAGE 2 (COMPUTE): Delegate processing & compression of the freshly read chunk to a background task.
                 // Main thread loops back immediately to read chunk k+1 into the alternate buffer slot.
                 slot.processing_future = thread_pool.submit_task(
                     [
-                        &slot, nchannels, read_elements, compression_codec, compression_level,
-                        block_size, chbegin, channel_width, gpu_device, chunk_elements, band_chunks,
-                        &schunks, &postprocess, current_chunk_id
+                        &slot, nchannels, read_elements, &resolved, chbegin, channel_width, chunk_elements,
+                        band_chunks, &schunks, &postprocess, current_chunk_id
                     ]()
                     {
                         std::vector<std::span<T>> channel_spans;
@@ -2388,21 +1796,22 @@ NAMESPACE_COMPRESSED_IMAGE
                                 slot.deinterleaved_buffer[channel_idx].data(),
                                 read_elements
                             );
-                            if constexpr (std::invocable<std::remove_reference_t<PostProcess>, size_t, std::span<T>>)
+                            if (postprocess)
                             {
                                 postprocess(chbegin + channel_idx, channel_span);
                             }
                             channel_spans.push_back(channel_span);
                         }
 
-                        if (enums::is_gpu_codec(compression_codec))
+                        if (enums::is_gpu_codec(resolved.codec))
                         {
                             // All channels of the band in batched nvcomp calls: one scratch buffer and one sync per
                             // call instead of per channel, and enough blocks to actually fill the gpu.
+                            // Worker threads start on device 0, so the device is the resolved one, not the current.
                             const auto context = cuda::make_compression_context<T>(
-                                compression_codec,
-                                gpu_device,
-                                block_size,
+                                resolved.codec,
+                                resolved.gpu_device,
+                                resolved.block_bytes,
                                 channel_width
                             );
                             // Every chunk of every channel in the band, channel-major.
@@ -2418,7 +1827,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 }
                             }
                             std::vector<cuda::compressed_chunk<T>> chunks;
-                            auto compressor = cuda::make_compressor<T>(compression_codec);
+                            auto compressor = cuda::make_compressor<T>(resolved.codec);
                             std::visit(
                                 [&](auto& _compressor)
                                 {
@@ -2447,11 +1856,11 @@ NAMESPACE_COMPRESSED_IMAGE
                         // every time. The threads are split across the ring slots that compress concurrently
                         // instead of every slot claiming the whole machine.
                         auto context = detail::create_compression_context<T>(
-                            compression_codec,
+                            resolved.codec,
                             std::max<size_t>(
-                                1, std::thread::hardware_concurrency() / max_ring_slots(compression_codec)),
-                            compression_level,
-                            block_size,
+                                1, std::thread::hardware_concurrency() / max_ring_slots(resolved.codec)),
+                            resolved.level,
+                            resolved.block_bytes,
                             0,
                             channel_width
                         );

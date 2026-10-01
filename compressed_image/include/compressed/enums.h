@@ -137,6 +137,10 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return OIIO::TypeDesc::FLOAT;
             }
+            else if constexpr (std::is_same_v<T, double>)
+            {
+                return OIIO::TypeDesc::DOUBLE;
+            }
             else if constexpr (std::is_same_v<T, half>)
             {
                 return OIIO::TypeDesc::HALF;

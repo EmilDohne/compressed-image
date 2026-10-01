@@ -80,31 +80,25 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                    
                    These defaults are tuned for good performance on a wide range of systems.
             )doc")
-            .def_static("read",
-                py::overload_cast<
-                    const py::object&,
-                    std::filesystem::path,
-                    int,
-                    std::optional<compressed::enums::codec>,
-                    std::optional<uint8_t>,
-                    std::optional<size_t>,
-                    std::optional<size_t>>(&compressed_py::dynamic_image::read),
+            .def_static("read", &compressed_py::dynamic_image::read,
                 py::arg("dtype"),
-                py::arg("filepath"), 
-                py::arg("subimage"),
+                py::arg("filepath"),
                 py::kw_only(),
+                py::arg("subimage") = 0,
+                py::arg("channel_names") = py::none(),
+                py::arg("channel_indices") = py::none(),
                 py::arg("codec") = py::none(),
                 py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
-This method is much more memory efficient and faster than doing this step yourself (reading 
+This method is much more memory efficient and faster than doing this step yourself (reading
 and then passing read data to compressed_image.Image) as it reads in chunks and compressed on
 the fly.
 
-All the channels at the given subimage are read, if multiple subimages are to be read it is
-recommended to split this into several compressed_image.Image for the above mentioned reasons.
+If multiple subimages are to be read it is recommended to split this into several compressed_image.Image for the
+above mentioned reasons.
 
 This method automatically populates the metadata that can be accessed through `self.get_metadata()`
 with the image metadata.
@@ -116,7 +110,10 @@ with the image metadata.
 :param subimage: The subimage within the image to read. Only relevant for a couple of formats such
                  as tiff or exr. If you need to find out how to read the subimage information from
                  an image please refer to the docs for OpneImageIO.
-:param codec: Compression codec, defaults to lz4 which is a good compromise 
+:param channel_names: The names of the channels to read, in any order (the image keeps the file's order). None
+                      (default) reads every channel. Exclusive with `channel_indices`.
+:param channel_indices: The indices of the channels to read. Exclusive with `channel_names`.
+:param codec: Compression codec, defaults to lz4 which is a good compromise
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
 :param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
@@ -128,128 +125,10 @@ with the image metadata.
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
-                   
+
                    - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
                    - **Large enough** to saturate available cores when divided by `block_bytes`.
-                   
-                   These defaults are tuned for good performance on a wide range of systems.
-            )doc")
 
-            .def_static("read",
-                py::overload_cast<
-                    const py::object&,
-                    std::filesystem::path,
-                    int,
-                    std::vector<int>,
-                    std::optional<compressed::enums::codec>,
-                    std::optional<uint8_t>,
-                    std::optional<size_t>,
-                    std::optional<size_t>>(&compressed_py::dynamic_image::read),
-                py::arg("dtype"),
-                py::arg("filepath"), 
-                py::arg("subimage"), 
-                py::arg("channel_indices"),
-                py::kw_only(),
-                py::arg("codec") = py::none(),
-                py::arg("level") = py::none(),
-                py::arg("block_bytes") = py::none(),
-                py::arg("chunk_bytes") = py::none(),
-                R"doc(
-Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
-This method is much more memory efficient and faster than doing this step yourself (reading 
-and then passing read data to compressed_image.Image) as it reads in chunks and compressed on
-the fly.
-
-The channels specified by `channel_indices` are read from `subimage`, if multiple subimages are to be read it is
-recommended to split this into several compressed_image.Image for the above mentioned reasons.
-
-This method automatically populates the metadata that can be accessed through `self.get_metadata()`
-with the image metadata.
-
-:param dtype: The data type to read as, this doesn't have to correspond to the data type of the
-              image as we will convert to the data on read. If you wish to find out the data type
-              of an image without having to read it you can use the Image.dtype_from_file method.
-:param filepath: The path to the image file, this must be in a format supported by OpenImageIO.
-:param subimage: The subimage within the image to read. Only relevant for a couple of formats such
-                 as tiff or exr. If you need to find out how to read the subimage information from
-                 an image please refer to the docs for OpneImageIO.
-:param channel_indices: The indices of the channels to read. These must be valid for the passed image
-                        and subimage as otherwise we will throw an exception.
-:param codec: Compression codec, defaults to lz4 which is a good compromise 
-                          between compression ratio and speed usually achieving between 5-10x
-                          compression ratios.
-:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
-                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
-                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
-                   to the user of the API, the lowest level that can be accessed is `chunks`.
-:param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
-                   tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
-
-                   This value should be:
-                   
-                   - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_bytes`.
-                   
-                   These defaults are tuned for good performance on a wide range of systems.
-            )doc")
-
-            .def_static("read",
-                py::overload_cast<
-                    const py::object&,
-                    std::filesystem::path,
-                    int,
-                    std::vector<std::string>,
-                    std::optional<compressed::enums::codec>,
-                    std::optional<uint8_t>,
-                    std::optional<size_t>,
-                    std::optional<size_t>>(&compressed_py::dynamic_image::read),
-                py::arg("dtype"),
-                py::arg("filepath"), 
-                py::arg("subimage"), 
-                py::arg("channel_names"),
-                py::kw_only(),
-                py::arg("codec") = py::none(),
-                py::arg("level") = py::none(),
-                py::arg("block_bytes") = py::none(),
-                py::arg("chunk_bytes") = py::none(),
-                R"doc(
-Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
-This method is much more memory efficient and faster than doing this step yourself (reading 
-and then passing read data to compressed_image.Image) as it reads in chunks and compressed on
-the fly.
-
-The channels specified by `channel_names` are read from `subimage`, if multiple subimages are to be read it is
-recommended to split this into several compressed_image.Image for the above mentioned reasons.
-
-This method automatically populates the metadata that can be accessed through `self.get_metadata()`
-with the image metadata.
-
-:param dtype: The data type to read as, this doesn't have to correspond to the data type of the
-              image as we will convert to the data on read. If you wish to find out the data type
-              of an image without having to read it you can use the Image.dtype_from_file method.
-:param filepath: The path to the image file, this must be in a format supported by OpenImageIO.
-:param subimage: The subimage within the image to read. Only relevant for a couple of formats such
-                 as tiff or exr. If you need to find out how to read the subimage information from
-                 an image please refer to the docs for OpneImageIO.
-:param channel_names: The names of the channels to read. These must be valid for the passed image
-                      and subimage as otherwise we will throw an exception.
-:param codec: Compression codec, defaults to lz4 which is a good compromise 
-                          between compression ratio and speed usually achieving between 5-10x
-                          compression ratios.
-:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
-                          codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
-                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
-                   to the user of the API, the lowest level that can be accessed is `chunks`.
-:param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
-                   tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
-
-                   This value should be:
-                   
-                   - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_bytes`.
-                   
                    These defaults are tuned for good performance on a wide range of systems.
             )doc")
 
@@ -257,9 +136,10 @@ with the image metadata.
                 py::arg("dtype"),
                 py::arg("data"),
                 py::arg("format"),
-                py::arg("subimage") = 0,
-                py::arg("channel_names") = std::vector<std::string>{},
                 py::kw_only(),
+                py::arg("subimage") = 0,
+                py::arg("channel_names") = py::none(),
+                py::arg("channel_indices") = py::none(),
                 py::arg("codec") = py::none(),
                 py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
@@ -272,7 +152,8 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param data: The encoded image bytes.
 :param format: Format/extension hint used to pick the OpenImageIO reader, e.g. "exr" or "png".
 :param subimage: The subimage within the image to read.
-:param channel_names: Channels to read; an empty list (default) reads every channel of the subimage.
+:param channel_names: Channels to read; None (default) reads every channel of the subimage.
+:param channel_indices: The indices of the channels to read. Exclusive with `channel_names`.
 :param codec: Compression codec (default: lz4).
 :param level: Compression level (default: None, the codec's tuned default).
 :param block_bytes: Block size for compression (None: the codec's tuned default).
