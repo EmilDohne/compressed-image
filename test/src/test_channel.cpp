@@ -302,6 +302,18 @@ TEST_CASE("Lazy channels keep the exact bits of their fill value")
 
 // -----------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------
+TEST_CASE("get_chunk reads the lazy chunks of a gpu-codec channel")
+{
+    // Lazy chunks are cpu chunks whatever the codec, so get_chunk must dispatch on the chunk, not the codec.
+    auto channel = compressed::channel<float>::full(64, 64, 1.5f, compressed::enums::codec::zstd_gpu);
+    std::vector<float> chunk(channel.chunk_elems(0));
+    channel.get_chunk(std::span<float>(chunk), 0);
+    CHECK(std::ranges::all_of(chunk, [](const float value) { return value == 1.5f; }));
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
 TEST_CASE("Invalid block sizes, chunk sizes and gpu devices are rejected")
 {
     constexpr size_t width = 64;

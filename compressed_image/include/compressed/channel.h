@@ -794,7 +794,8 @@ NAMESPACE_COMPRESSED_IMAGE
             std::visit(
                 [&](const auto& schunk)
                 {
-                    if (enums::is_gpu_codec(m_codec))
+                    // By chunk, not codec: the lazy chunks of a gpu channel are cpu chunks.
+                    if (schunk.is_gpu_chunk(chunk_idx))
                     {
                         schunk.chunk(buffer, chunk_idx);
                     }
