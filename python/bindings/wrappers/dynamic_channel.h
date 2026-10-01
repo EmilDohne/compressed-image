@@ -85,14 +85,17 @@ namespace compressed_py
 					static_assert(np_bitdepth<T>, "Unsupported type passed to full");
 
 					py::array_t<T> typed_array = data.cast<py::array_t<T>>();
+					const auto view = py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height);
 
-					auto channel = std::make_shared<compressed::channel<T>>(
-						py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height),
+					// Compress without the GIL. Declared after the converted arrays, so it is destroyed first: the GIL is back
+					// before their references are dropped, unwinding included.
+					py::gil_scoped_release release;
+					base_variant_class::m_ClassVariant = std::make_shared<compressed::channel<T>>(
+						view,
 						width,
 						height,
 						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
 					);
-					base_variant_class::m_ClassVariant = channel;
 				});
 		}
 
@@ -430,6 +433,7 @@ namespace compressed_py
 			return dispatch_by_typestr(cuda.typestr, [&](auto tag) -> std::shared_ptr<dynamic_channel>
 				{
 					using T = decltype(tag);
+					py::gil_scoped_release release;
 					auto channel = std::make_shared<compressed::channel<T>>(
 						cuda.template span<const T>(),
 						w,

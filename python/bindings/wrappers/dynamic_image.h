@@ -92,6 +92,10 @@ namespace compressed_py
 						data_span.push_back(py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height));
 					}
 
+					// Compress without the GIL. Declared after the converted arrays, so it is destroyed first: the GIL is back
+					// before their references are dropped, unwinding included.
+					py::gil_scoped_release release;
+
 					auto image = std::make_shared<compressed::image<T>>(
 						data_span,
 						width,
@@ -123,6 +127,7 @@ namespace compressed_py
 					using T = decltype(tag);
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
 
+					py::gil_scoped_release release;
 					auto image = compressed::image<T>::read(
 						filepath,
 						{
@@ -161,6 +166,7 @@ namespace compressed_py
 					using T = decltype(tag);
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read_from_memory");
 
+					py::gil_scoped_release release;
 					auto image = compressed::image<T>::read_from_memory(
 						buffer,
 						format,
@@ -312,6 +318,7 @@ namespace compressed_py
 
 		void write(const std::filesystem::path& filepath) const
 		{
+			py::gil_scoped_release release;
 			std::visit([&](auto&& img_ptr)
 				{
 					img_ptr->write(filepath);
