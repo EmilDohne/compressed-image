@@ -243,7 +243,7 @@ NAMESPACE_COMPRESSED_IMAGE
     } // namespace detail
 
     template <typename T>
-    struct channel : public std::ranges::view_interface<channel<T>>
+    struct channel
     {
         /// \name Types
         ///@{
@@ -1036,16 +1036,6 @@ NAMESPACE_COMPRESSED_IMAGE
                 },
                 *m_schunk
             );
-        }
-        ///@}
-
-        /// \name Comparison
-        ///@{
-
-        /// Equality operators, compares pointers to check for equality
-        bool operator==(const channel<T>& other) const noexcept
-        {
-            return this == &other;
         }
         ///@}
 

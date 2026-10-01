@@ -755,9 +755,9 @@ TEST_CASE("Zip image channels parametrized")
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
-            CHECK(r == image.channel(0));
-            CHECK(g == image.channel(1));
-            CHECK(b == image.channel(2));
+            CHECK(&r == &image.channel(0));
+            CHECK(&g == &image.channel(1));
+            CHECK(&b == &image.channel(2));
 
             for (auto [r_chunk, g_chunk, b_chunk] : compressed::ranges::zip(r, g, b))
             {
@@ -793,9 +793,9 @@ TEST_CASE("Zip image channels equal to chunk size parametrized")
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
-            CHECK(r == image.channel(0));
-            CHECK(g == image.channel(1));
-            CHECK(b == image.channel(2));
+            CHECK(&r == &image.channel(0));
+            CHECK(&g == &image.channel(1));
+            CHECK(&b == &image.channel(2));
 
             for (auto [r_chunk, g_chunk, b_chunk] : compressed::ranges::zip(r, g, b))
             {
@@ -831,9 +831,9 @@ TEST_CASE("Zip image channels larger to chunk size parametrized")
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
-            CHECK(r == image.channel(0));
-            CHECK(g == image.channel(1));
-            CHECK(b == image.channel(2));
+            CHECK(&r == &image.channel(0));
+            CHECK(&g == &image.channel(1));
+            CHECK(&b == &image.channel(2));
 
             for (auto [r_chunk, g_chunk, b_chunk] : compressed::ranges::zip(r, g, b))
             {
@@ -867,9 +867,9 @@ TEST_CASE("Zip modify image channels parametrized")
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
-            CHECK(r == image.channel(0));
-            CHECK(g == image.channel(1));
-            CHECK(b == image.channel(2));
+            CHECK(&r == &image.channel(0));
+            CHECK(&g == &image.channel(1));
+            CHECK(&b == &image.channel(2));
 
             for (auto [r_chunk, g_chunk, b_chunk] : compressed::ranges::zip(r, g, b))
             {
@@ -915,9 +915,9 @@ TEST_CASE("Zip modify image channels equal to chunk size parametrized")
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
-            CHECK(r == image.channel(0));
-            CHECK(g == image.channel(1));
-            CHECK(b == image.channel(2));
+            CHECK(&r == &image.channel(0));
+            CHECK(&g == &image.channel(1));
+            CHECK(&b == &image.channel(2));
 
             for (auto [r_chunk, g_chunk, b_chunk] : compressed::ranges::zip(r, g, b))
             {
@@ -963,9 +963,9 @@ TEST_CASE("Zip modify image channels larger to chunk size parametrized")
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
-            CHECK(r == image.channel(0));
-            CHECK(g == image.channel(1));
-            CHECK(b == image.channel(2));
+            CHECK(&r == &image.channel(0));
+            CHECK(&g == &image.channel(1));
+            CHECK(&b == &image.channel(2));
 
             for (auto [r_chunk, g_chunk, b_chunk] : compressed::ranges::zip(r, g, b))
             {
@@ -1252,4 +1252,22 @@ TEST_CASE("Errors are typed: missing files, unknown subimages and names, channel
         std::invalid_argument
     );
     CHECK(named.num_channels() == 1);
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Images and channels are owning containers, not views")
+{
+    static_assert(!std::ranges::view<compressed::image<float>>);
+    static_assert(!std::ranges::view<compressed::channel<float>>);
+
+    const compressed::image<float> empty;
+    CHECK(empty.width() == 0);
+    CHECK(empty.height() == 0);
+
+    const std::vector<float> data(64 * 16, 2.0f);
+    const compressed::image<float> image(std::vector<std::span<const float>>{data}, 64, 16, {"R"});
+    CHECK(&image.channel(0) == &image.channel("R"));
+    CHECK(image.channel(0).get_decompressed() == data);
 }

@@ -68,7 +68,7 @@ NAMESPACE_COMPRESSED_IMAGE
     /// super-chunk -> chunk -> block. Where having the block size fit into L1 cache and the Chunk size into L3 cache is desirable
     /// as each block can be handled by a single cpu core while the chunk fits well within shared L3 memory.
     template <typename T>
-    struct image : public std::ranges::view_interface<image<T>>
+    struct image
     {
         /// \name Types
         ///@{
@@ -978,6 +978,18 @@ NAMESPACE_COMPRESSED_IMAGE
             return m_channels[index];
         }
 
+        /// \copydoc channel(size_t)
+        const NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel(size_t index) const
+        {
+            return m_channels.at(index);
+        }
+
+        /// \copydoc channel(const std::string_view)
+        const NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel(const std::string_view name) const
+        {
+            return m_channels[channel_index(name)];
+        }
+
         /// Retrieves references to multiple channels by name and returns them as a tuple.
         ///
         /// Can be used with structured bindings to quickly get the specified channels from an image.
@@ -1016,7 +1028,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param channel_indices The indices of the channels to get
         /// \return A tuple containing references to the requested channels.
         template <typename... Args>
-            requires (std::conjunction_v<std::is_convertible<size_t, Args>...>)
+            requires (std::conjunction_v<std::is_convertible<Args, size_t>...>)
         auto channels(Args... channel_indices)
         {
             return std::tie(this->channel(std::forward<Args>(channel_indices))...);
@@ -1541,10 +1553,10 @@ NAMESPACE_COMPRESSED_IMAGE
         std::vector<std::string> m_channel_names{};
 
         /// The width of the image file
-        size_t m_width = 1;
+        size_t m_width = 0;
 
         /// The height of the image file
-        size_t m_height = 1;
+        size_t m_height = 0;
 
     private:
         // Implementations for the read() functions.

@@ -21,7 +21,7 @@ TEST_CASE("Get coordinates in base-chunk")
         10,
         5,
         0,
-        compressed::s_default_chunk_bytes
+        data.size()
     );
 
     CHECK(span_container.x(9) == 9);
@@ -56,7 +56,7 @@ TEST_CASE("Iter over chunk")
         50,
         1,
         0,
-        compressed::s_default_chunk_bytes
+        data.size()
     );
 
     size_t count = 0;

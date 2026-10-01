@@ -1,7 +1,6 @@
 #pragma once
 
 #include "compressed/macros.h"
-#include "compressed/constants.h"
 
 #include <span>
 
@@ -82,7 +81,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
 		private:
 			std::span<T> m_Data{};  ///< The span of data representing this chunk.
-			size_t m_ChunkSize = s_default_chunk_bytes; ///< The chunk size of all but the last chunks.
+			size_t m_ChunkSize = 0; ///< The number of elements of all but the last chunks.
 			size_t m_Width = 1;     ///< The full image width.
 			size_t m_Height = 1;    ///< The full image height.
 			size_t m_ChunkIndex = 0;///< The index of this chunk in the image sequence.
