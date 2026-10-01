@@ -108,14 +108,14 @@ we can just store a single value for all chunks outside of this mask area.
 
                 // Setting this to a span which does not have the size compressed::channel<T>::chunk_elems(index)
                 // would raise an exception here.
-                lazy_channel.set_chunk(chunk_span, i);
+                lazy_channel.set_chunk(i, chunk_span);
             }
         }
 
     .. note::
 
         Even though you may provide your own chunk size, we internally ensure that this is always a multiple of sizeof(T)
-        so you can always safely convert from ``chunk_size`` -> ``chunk_elems``.
+        so you can always safely convert from ``chunk_bytes`` -> ``chunk_elems``.
 
 
 .. tab:: python
@@ -142,9 +142,9 @@ we can just store a single value for all chunks outside of this mask area.
 Memory layout
 ****************
 
-``compressed::channel<T>`` are internally stored as chunks of scanline data, with each chunk representing n scanlines
-(this may also include partial scanlines, although in most cases it will be aligned to scanlines). If we visualize this,
-a chunk could therefore look like this:
+``compressed::channel<T>`` are internally stored as chunks of scanline data, with each chunk representing n whole
+scanlines (the chunk size is aligned down to whole scanlines). If we visualize this, a chunk could therefore look like
+this:
 
 .. image:: ../images/chunked_image.jpg
 
@@ -152,14 +152,13 @@ As either the chunk size grows, or the image shrinks, the chunk will take up mor
 This is important to know as unlike e.g. tiled images this means that if you wish to access a vertical slice in an image,
 this will result in you having to decompress the entire image.
 
-The chunk size is additionally capped such that if you have a channel that takes up less bytes than ``chunk_size``,
-the chunk size will be adjusted to be == width * height * sizeof(T). Therefore there is no need to modify the chunk size
-if you plan on only compressing smaller images.
+When reading a file, the chunk size is additionally capped such that if the image takes up less bytes than
+``chunk_bytes``, the chunk size will be adjusted to be == width * height * sizeof(T).
 
 Block size
 ============
 
-You may notice the constructor of channels taking a ``block_size`` parameter. This parameter controls the size of blocks
+You may notice the ``block_bytes`` field of ``compressed::params``. This parameter controls the size of blocks
 within chunks. The compressed data is stored in 3 levels with the ``blocks`` being the lowest level. It goes channels >
 chunks > blocks. 
 

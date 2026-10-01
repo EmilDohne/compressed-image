@@ -6,7 +6,7 @@ build-backend = "scikit_build_core.build"
 # The name is rewritten by tools/wheel_variant.py for the gpu wheels (compressed-image-cu12 /
 # -cu13); this file always sits at the cpu-only base name in git.
 name = "compressed-image"
-version = "1.0.1"
+version = "2.0.0"
 description = "Fast and memory-efficient, compressed in-memory image storage for C++ and Python."
 authors = [{name = "Emil Dohne", email="emildohne@gmail.com"}]
 maintainers = [{name = "Emil Dohne", email="emildohne@gmail.com"}]

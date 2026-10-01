@@ -131,7 +131,7 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 		import numpy as np
 		import compressed_image as cimg
 
-		image = cimg.Image.read(np.uint8, "/some/file/path", 0)
+		image = cimg.Image.read(np.uint8, "/some/file/path")
 		channel_r: cimg.Channel = image[0]
 
 		# Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data

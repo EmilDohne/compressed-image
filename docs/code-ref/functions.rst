@@ -30,8 +30,8 @@ are what the ``read``/``write`` implementations use internally.
 Querying gpu availability
 **************************
 
-The gpu codecs fall back to their cpu equivalents when no nvidia gpu or CUDA runtime is present, so calling
-them is always safe. The flip side is that a misconfigured machine looks exactly like a working one apart from
+The gpu codecs fall back to their cpu equivalents (with a logged warning) when no nvidia gpu or CUDA runtime is
+present, so calling them is always safe.The flip side is that a misconfigured machine looks exactly like a working one apart from
 the throughput, so these functions exist to make that state inspectable -- see :ref:`best_practices` for when
 that matters.
 
@@ -95,6 +95,18 @@ queries below are the same information in pieces.
 
     .. doxygenfunction:: compressed::cuda::library_paths
 
+    .. rubric:: Tuning
+
+    How many batches are in flight per device and how large the batches and pinned staging buffers are. The defaults
+    were tuned on one RTX 5080; lower them to trade speed for VRAM.
+
+    .. doxygenstruct:: compressed::cuda::gpu_settings
+        :members:
+
+    .. doxygenfunction:: compressed::cuda::get_gpu_settings
+
+    .. doxygenfunction:: compressed::cuda::set_gpu_settings
+
 .. tab:: python
 
     The python bindings group these into a ``compressed_image.cuda`` submodule.
@@ -117,8 +129,7 @@ Codec introspection
 Chunk and block sizing
 ***********************
 
-The utilities used to validate and align the ``chunk_size`` / ``block_size`` arguments accepted by the
-container constructors. ``align_chunk_to_scanlines_*`` is what makes a chunk hold a whole number of
+The utilities used to validate and align the ``chunk_bytes`` / ``block_bytes`` of ``compressed::params``.``align_chunk_to_scanlines_*`` is what makes a chunk hold a whole number of
 scanlines, which is why chunk sizes are rarely exactly the value you pass in.
 
 .. doxygennamespace:: compressed::util
@@ -155,24 +166,45 @@ memory back.
 
     .. autofunction:: compressed_image.scratch_pool_cached_buffers
 
-Default sizes
-**************
+Compression parameters
+***********************
 
-Every ``compression_level`` / ``block_size`` / ``chunk_size`` parameter across the api is optional
-(``std::nullopt`` in c++, ``None`` in python) and then resolves to the codec's tuned default. Explicit values
-always win.
+Every constructor, factory and ``read`` that compresses takes a trailing ``compressed::params`` (keyword-only
+arguments in python): the codec, level, block size, chunk size and gpu device. Every field is optional
+(``std::nullopt`` in c++, ``None`` in python) and then resolves to the codec's tuned default; explicit values
+always win. ``read`` takes what to read as a ``compressed::read_options`` before it.
+
+.. code-block:: cpp
+
+    auto image = compressed::image<float>::read(
+        "beauty.exr",
+        {.channel_names = {"R", "G", "B"}},
+        {.codec = compressed::enums::codec::zstd_gpu}
+    );
+    auto mask = compressed::channel<uint8_t>::zeros(1920, 1080, {.codec = compressed::enums::codec::lz4});
+
+.. doxygenstruct:: compressed::params
+    :members:
+
+.. doxygenstruct:: compressed::read_options
+    :members:
 
 .. doxygenfunction:: compressed::get_codec_defaults
 
 .. doxygenstruct:: compressed::codec_defaults
     :members:
 
-.. doxygenvariable:: compressed::s_default_chunksize
+.. doxygenvariable:: compressed::s_default_chunk_bytes
 
-.. doxygenvariable:: compressed::s_default_blocksize
+.. doxygenvariable:: compressed::s_default_block_bytes
 
 Exceptions
 ***********
+
+Errors use the standard exception types: bad arguments throw ``std::invalid_argument`` (python ``ValueError``); an
+unknown channel index, channel name or subimage ``std::out_of_range`` (``IndexError``, and ``image["name"]`` raises
+``KeyError``); a missing file ``std::filesystem::filesystem_error`` (``FileNotFoundError``); and codec or I/O failures
+``std::runtime_error`` (``RuntimeError``). The library never prints errors to stdout.
 
 Thrown when the CUDA or nvcomp shared libraries are present but cannot be loaded or resolved. Catch these if
 you want to distinguish "no gpu on this machine" (which is not an error -- the codecs fall back silently)

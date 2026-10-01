@@ -66,28 +66,30 @@ class Codec:
 class Channel:
 
     def __init__(
-        self, 
-        data: numpy.ndarray, 
-        width: typing.SupportsInt, 
-        height: typing.SupportsInt, 
-        compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ) -> None:
+        self,
+        data: numpy.ndarray,
+        width: typing.SupportsInt,
+        height: typing.SupportsInt,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> None:
         ...
 
     @staticmethod
     def full(
-        dtype: numpy.typing.DTypeLike, 
-        fill_value: typing.SupportsFloat | typing.SupportsInt, 
-        width: typing.SupportsInt, 
-        height: typing.SupportsInt, 
-        compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ) -> Channel:
+        dtype: numpy.typing.DTypeLike,
+        width: typing.SupportsInt,
+        height: typing.SupportsInt,
+        fill_value: typing.SupportsFloat | typing.SupportsInt,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> Channel:
         ...
 
     @staticmethod
@@ -96,14 +98,15 @@ class Channel:
 
     @staticmethod
     def zeros(
-        dtype: numpy.typing.DTypeLike, 
-        width: typing.SupportsInt, 
-        height: typing.SupportsInt, 
-        compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ) -> Channel:
+        dtype: numpy.typing.DTypeLike,
+        width: typing.SupportsInt,
+        height: typing.SupportsInt,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> Channel:
         ...
 
     @staticmethod
@@ -114,12 +117,12 @@ class Channel:
         ...
 
     @property
-    def dtype(self) -> numpy.typing.DTypeLike:
+    def dtype(self) -> numpy.dtype:
         ...
 
     @property
     def shape(self) -> tuple[int, int]:
-        ...   
+        ...
 
     @property
     def width(self) -> int:
@@ -129,19 +132,19 @@ class Channel:
     def height(self) -> int:
         ...
 
-    def block_size(self) -> int:
+    def block_bytes(self) -> int:
         ...
-        
+
     @typing.overload
-    def chunk_size(self) -> int:
+    def chunk_bytes(self) -> int:
+        ...
+
+    @typing.overload
+    def chunk_bytes(self, chunk_index: typing.SupportsInt) -> int:
         ...
 
     @typing.overload
     def chunk_elems(self) -> int:
-        ...
-
-    @typing.overload
-    def chunk_size(self, chunk_index: typing.SupportsInt) -> int:
         ...
 
     @typing.overload
@@ -151,10 +154,13 @@ class Channel:
     def compressed_bytes(self) -> int:
         ...
 
-    def compression(self) -> Codec:
+    def uncompressed_bytes(self) -> int:
         ...
 
-    def compression_level(self) -> int:
+    def codec(self) -> Codec:
+        ...
+
+    def level(self) -> int:
         ...
 
     @typing.overload
@@ -162,7 +168,10 @@ class Channel:
         ...
 
     @typing.overload
-    def get_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray) -> numpy.ndarray:
+    def get_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray) -> None:
+        ...
+
+    def set_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray) -> None:
         ...
 
     def get_decompressed(self) -> numpy.ndarray:
@@ -173,10 +182,11 @@ class Channel:
         array: typing.Any,
         width: typing.SupportsInt | None = None,
         height: typing.SupportsInt | None = None,
-        compression_codec: Codec = ...,
-        compression_level: typing.SupportsInt | None = None,
-        block_size: typing.SupportsInt | None = None,
-        chunk_size: typing.SupportsInt | None = None,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
     ) -> Channel:
         """Compress a channel from a CUDA array (any __cuda_array_interface__ object: CuPy, PyTorch, Numba)."""
         ...
@@ -188,12 +198,6 @@ class Channel:
     def num_chunks(self) -> int:
         ...
 
-    def set_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray, ) -> None:
-        ...
-
-    def uncompressed_size(self) -> int:
-        ...
-        
     def update_nthreads(self, nthreads: typing.SupportsInt) -> None:
         ...
 
@@ -204,58 +208,33 @@ class Channel:
 class Image:
 
     def __init__(
-        self, 
-        dtype: numpy.typing.DTypeLike, 
-        channels: collections.abc.Sequence[numpy.ndarray], 
-        width: typing.SupportsInt, 
-        height: typing.SupportsInt, 
-        channel_names: collections.abc.Sequence[str] = [], 
-        compression_codec: Codec = Codec.lz4,
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ):
-       ...
-
-    @staticmethod
-    @typing.overload
-    def read(
-        dtype: numpy.typing.DTypeLike, 
-        filepath: str | os.PathLike[str], 
-        subimage: typing.SupportsInt, 
-        compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ) -> Image:
+        self,
+        dtype: numpy.typing.DTypeLike,
+        channels: collections.abc.Sequence[numpy.ndarray],
+        width: typing.SupportsInt,
+        height: typing.SupportsInt,
+        channel_names: collections.abc.Sequence[str] = ...,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> None:
         ...
 
     @staticmethod
-    @typing.overload
     def read(
-        dtype: numpy.typing.DTypeLike, 
-        filepath: str | os.PathLike[str], 
-        subimage: typing.SupportsInt, 
-        channel_indices: collections.abc.Sequence[typing.SupportsInt], 
-        compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ) -> Image:
-        ...
-
-    @staticmethod
-    @typing.overload
-    def read(
-        dtype: numpy.typing.DTypeLike, 
-        filepath: str | os.PathLike[str], 
-        subimage: typing.SupportsInt, 
-        channel_names: collections.abc.Sequence[str], 
-        compression_codec: Codec = Codec.lz4, 
-        compression_level: typing.SupportsInt | None = None, 
-        block_size: typing.SupportsInt | None = None, 
-        chunk_size: typing.SupportsInt | None = None
-        ) -> Image:
+        dtype: numpy.typing.DTypeLike,
+        filepath: str | os.PathLike[str],
+        *,
+        subimage: typing.SupportsInt = 0,
+        channel_names: collections.abc.Sequence[str] | None = None,
+        channel_indices: collections.abc.Sequence[typing.SupportsInt] | None = None,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> Image:
         ...
 
     @staticmethod
@@ -263,13 +242,15 @@ class Image:
         dtype: numpy.typing.DTypeLike,
         data: bytes,
         format: str,
+        *,
         subimage: typing.SupportsInt = 0,
-        channel_names: collections.abc.Sequence[str] = [],
-        compression_codec: Codec = Codec.lz4,
-        compression_level: typing.SupportsInt | None = None,
-        block_size: typing.SupportsInt | None = None,
-        chunk_size: typing.SupportsInt | None = None
-        ) -> Image:
+        channel_names: collections.abc.Sequence[str] | None = None,
+        channel_indices: collections.abc.Sequence[typing.SupportsInt] | None = None,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> Image:
         ...
 
     @staticmethod
@@ -286,25 +267,35 @@ class Image:
         data: numpy.ndarray,
         width: typing.SupportsInt,
         height: typing.SupportsInt,
-        name: typing.Optional[str] = None,
-        compression_codec: Codec = Codec.lz4,
-        compression_level: typing.SupportsInt | None = None,
-        block_size: typing.SupportsInt | None = None,
-        chunk_size: typing.SupportsInt | None = None
-        ) -> None:
+        name: str | None = None,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
+    ) -> None:
         ...
 
     @typing.overload
-    def add_channel(self, channel: Channel, name: typing.Optional[str] = None) -> None:
+    def add_channel(self, channel: Channel, name: str | None = None) -> None:
         ...
 
-    def remove_channel(self, name_or_index: typing.Union[str, int]) -> None:
+    def remove_channel(self, name_or_index: str | int) -> None:
         ...
 
-    def __getitem__(self, key: typing.Union[str, int]) -> Channel:
+    def extract_channel(self, name_or_index: str | int) -> Channel:
+        ...
+
+    def __getitem__(self, key: str | int) -> Channel:
+        ...
+
+    def __contains__(self, name: str) -> bool:
         ...
 
     def __len__(self) -> int:
+        ...
+
+    def __iter__(self) -> collections.abc.Iterator[Channel]:
         ...
 
     @typing.overload
@@ -327,12 +318,12 @@ class Image:
     def channels(self, names: collections.abc.Sequence[str]) -> list[Channel]:
         ...
 
-    def extract_channel(self, name_or_index: typing.Union[str, int]) -> Channel:
+    def channel_index(self, channelname: str) -> int:
         ...
 
     @property
-    def shape(self) -> int:
-        ...  
+    def shape(self) -> tuple[int, int, int]:
+        ...
 
     @property
     def width(self) -> int:
@@ -347,44 +338,42 @@ class Image:
         ...
 
     @property
-    def dtype(self) -> numpy.typing.DTypeLike:
+    def dtype(self) -> numpy.dtype:
         ...
 
-    def get_channel_names(self) -> typing.List[str]:
+    def get_channel_names(self) -> list[str]:
         ...
 
-    def set_channel_names(self, names: typing.List[str]):
+    def set_channel_names(self, names: collections.abc.Sequence[str]) -> None:
         ...
 
     def get_metadata(self) -> dict:
         ...
-    
+
     def set_metadata(self, metadata: dict) -> None:
         ...
 
-    def chunk_size(self) -> int:
+    def chunk_bytes(self) -> int:
         ...
 
-    def block_size(self) -> int:
+    def block_bytes(self) -> int:
         ...
 
     def compression_ratio(self) -> float:
         ...
-        
-    def get_channel_index(self, channelname: str) -> int:
-        ...
-        
+
     def get_decompressed(self) -> list[numpy.ndarray]:
         ...
 
     @staticmethod
     def from_cuda(
         arrays: collections.abc.Sequence[typing.Any],
-        channel_names: collections.abc.Sequence[str] = [],
-        compression_codec: Codec = ...,
-        compression_level: typing.SupportsInt | None = None,
-        block_size: typing.SupportsInt | None = None,
-        chunk_size: typing.SupportsInt | None = None,
+        channel_names: collections.abc.Sequence[str] = ...,
+        *,
+        codec: Codec | None = None,
+        level: typing.SupportsInt | None = None,
+        block_bytes: typing.SupportsInt | None = None,
+        chunk_bytes: typing.SupportsInt | None = None,
     ) -> Image:
         """Construct an image from CUDA arrays, one 2D (height, width) __cuda_array_interface__ object per channel."""
         ...
@@ -400,9 +389,6 @@ class Image:
         ...
 
     def update_nthreads(self, nthreads: typing.SupportsInt) -> None:
-        ...
-
-    def __iter__(self) -> collections.abc.Iterator[Channel]:
         ...
 
     def __repr__(self) -> str:

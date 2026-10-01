@@ -96,7 +96,7 @@ std::vector<uint8_t> channel_r_decompressed = channel_r.get_decompressed();
 import numpy as np
 import compressed_image as compressed
 
-image = compressed.Image.read(np.float16, "/some/file/path", subimage=0)
+image = compressed.Image.read(np.float16, "/some/file/path")
 channel_r: compressed.Channel = image[0]
 
 # Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data

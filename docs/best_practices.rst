@@ -27,7 +27,7 @@ into a single run.
 use postprocesses on read (cpp)
 ********************************
 
-When reading files from disk the cpp api provides the ``postprocess`` argument allowing you to modify data before it is 
+When reading files from disk the cpp api provides ``read_options::postprocess`` allowing you to modify data before it is 
 compressed. This allows you to inject some processing that modifies the image which is much more efficient than
 later decompressing the image.
 

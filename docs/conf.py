@@ -49,7 +49,7 @@ if read_the_docs_build:
 project = 'CompressedImage'
 copyright = '2025, Emil Dohne'
 author = 'Emil Dohne'
-release = '2025'
+release = '2.0.0'
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration

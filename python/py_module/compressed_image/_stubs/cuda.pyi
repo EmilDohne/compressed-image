@@ -33,6 +33,9 @@ __all__ = [
     'filters_available',
     'library_paths',
     'report',
+    'GpuSettings',
+    'get_gpu_settings',
+    'set_gpu_settings',
 ]
 
 
@@ -200,4 +203,30 @@ def library_paths() -> dict[str, str | None]:
 
 def report() -> str:
     """A printable summary of everything in this module, for bug reports."""
+    ...
+
+
+class GpuSettings:
+    """Tuning of the gpu path, see get_gpu_settings / set_gpu_settings."""
+
+    lanes: int
+    """Batches in flight per device, 1-4."""
+    compress_batch_bytes: int | None
+    """Input bytes per batched compress call; None: per codec (16-128 MB)."""
+    decompress_batch_bytes: int
+    """Output bytes per batched decompress call."""
+    staging_bytes: int
+    """Bytes of each of the two pinned host staging slots per device and lane; fixed once they exist."""
+
+    def __init__(self) -> None:
+        ...
+
+
+def get_gpu_settings() -> GpuSettings:
+    """The current gpu settings (a copy); each batched call reads them once when it starts."""
+    ...
+
+
+def set_gpu_settings(settings: GpuSettings) -> None:
+    """Change the gpu settings for the calls that start afterwards; raises ValueError for invalid values."""
     ...
