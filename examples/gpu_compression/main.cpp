@@ -48,7 +48,7 @@ auto main() -> int
 		compressed::enums::codec::zstd_gpu
 	);
 
-	std::cout << "Uncompressed: " << channel.uncompressed_size() * sizeof(uint16_t) << " bytes\n";
+	std::cout << "Uncompressed: " << channel.uncompressed_bytes() << " bytes\n";
 	std::cout << "Compressed:   " << channel.compressed_bytes() << " bytes\n";
 
 	// Round-tripping is lossless regardless of which codec (or which back-end) was used.

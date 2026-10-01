@@ -276,7 +276,7 @@ NAMESPACE_COMPRESSED_IMAGE
             ///
             /// \throws std::out_of_range if the index is not valid
             virtual void set_chunk(blosc2::context_ptr& compression_ctx,
-                                   std::span<T> uncompressed,
+                                   std::span<const T> uncompressed,
                                    size_t index,
                                    bool validate_chunk_sizes = true) = 0;
 
@@ -292,7 +292,7 @@ NAMESPACE_COMPRESSED_IMAGE
             ///
             /// \throws std::out_of_range if the index is not valid
             virtual void set_chunk(cuda::nvcomp_context compression_ctx,
-                                   std::span<T> uncompressed,
+                                   std::span<const T> uncompressed,
                                    size_t index,
                                    bool validate_chunk_sizes = true) = 0;
 
@@ -309,7 +309,7 @@ NAMESPACE_COMPRESSED_IMAGE
             ///
             /// \throws std::out_of_range if the index is not valid
             virtual void set_chunk(compression_context_var compression_ctx,
-                                   std::span<T> uncompressed,
+                                   std::span<const T> uncompressed,
                                    size_t index,
                                    bool validate_chunk_sizes = true) = 0;
 
@@ -335,7 +335,7 @@ NAMESPACE_COMPRESSED_IMAGE
             ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
             ///                             to ensure `validate_chunk_sizes` is called at the end.
             virtual void append_chunk(blosc2::context_ptr& compression_ctx,
-                                      std::span<T> uncompressed,
+                                      std::span<const T> uncompressed,
                                       std::span<std::byte> compression_buff,
                                       bool validate_chunk_sizes = true) = 0;
 
@@ -348,7 +348,7 @@ NAMESPACE_COMPRESSED_IMAGE
             ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
             ///                             to ensure `validate_chunk_sizes` is called at the end.
             virtual void append_chunk(compression_context_var compression_ctx,
-                                      std::span<T> uncompressed,
+                                      std::span<const T> uncompressed,
                                       bool validate_chunk_sizes = true) = 0;
 
 
@@ -508,8 +508,8 @@ NAMESPACE_COMPRESSED_IMAGE
             std::vector<std::variant<_cpu_container_type, _gpu_container_type>> m_chunks{};
             /// The maximum size a chunk is constrained to, in bytes. This will dictate the size of all chunks from
             ///  0 - (this->m_chunks.size() - 1). The last chunk may be any other size smaller than or equal to this value.
-            size_t m_chunk_size = s_default_chunksize;
-            size_t m_block_size = s_default_blocksize;
+            size_t m_chunk_size = s_default_chunk_bytes;
+            size_t m_block_size = s_default_block_bytes;
 
             /// Validate the chunk index throwing a std::out_of_range if the index is not valid.
             void validate_chunk_index(size_t index) const

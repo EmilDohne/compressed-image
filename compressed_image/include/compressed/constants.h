@@ -11,17 +11,17 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     /// Fallback chunk size (4MB) for internal placeholders and codecs without a tuned entry. The public API defaults
     /// come from `get_codec_defaults`.
-    constexpr static inline size_t s_default_chunksize = 4'194'304;
+    constexpr static inline size_t s_default_chunk_bytes = 4'194'304;
     /// Fallback block size (32KB) for internal placeholders and codecs without a tuned entry. The public API defaults
     /// come from `get_codec_defaults`.
-    constexpr static inline size_t s_default_blocksize = 32'768;
+    constexpr static inline size_t s_default_block_bytes = 32'768;
 
     /// Block size, chunk size and compression level used when the caller does not pass one.
     struct codec_defaults
     {
-        size_t block_size;
-        size_t chunk_size;
-        uint8_t compression_level;
+        size_t block_bytes;
+        size_t chunk_bytes;
+        uint8_t level;
     };
 
     /// Per-codec defaults measured in the E3 sweep (RTX 5080 / 32 threads); explicit arguments always win.
@@ -45,6 +45,6 @@ NAMESPACE_COMPRESSED_IMAGE
         case enums::codec::lz4hc:
         case enums::codec::blosclz: return {32 * KB, 16 * MB, 9};
         }
-        return {s_default_blocksize, s_default_chunksize, 9};
+        return {s_default_block_bytes, s_default_chunk_bytes, 9};
     }
 } // NAMESPACE_COMPRESSED_IMAGE

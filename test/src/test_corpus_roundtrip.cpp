@@ -88,7 +88,7 @@ namespace
         // Enough elements for multiple nvcomp blocks, cycling through the edge values with some smooth data
         // mixed in so the delta stages see both jumps and runs.
         const auto bits = edge_case_bits<Bits>();
-        std::vector<T> input(3 * compressed::s_default_blocksize / sizeof(T) + 17);
+        std::vector<T> input(3 * compressed::s_default_block_bytes / sizeof(T) + 17);
         for (size_t i = 0; i < input.size(); ++i)
         {
             const Bits b = (i % 3 == 0) ? static_cast<Bits>(i) : bits[i % bits.size()];
@@ -102,7 +102,7 @@ namespace
              })
         {
             INFO("codec ", compressed::enums::to_string(codec));
-            auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_blocksize);
+            auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes);
             auto compressor_var = compressed::cuda::make_compressor<T>(codec);
             std::visit(
                 [&](auto& compressor)
@@ -164,7 +164,7 @@ namespace
         using U = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;
         // Random bits (every sign / NaN / INT_MIN residual) interleaved with runs and smooth ramps; the odd
         // length leaves a tail that bitshuffle must pass through.
-        std::vector<T> input(2 * compressed::s_default_blocksize / sizeof(T) + 45);
+        std::vector<T> input(2 * compressed::s_default_block_bytes / sizeof(T) + 45);
         uint64_t state = 0x9E3779B97F4A7C15ull;
         for (size_t i = 0; i < input.size(); ++i)
         {
@@ -188,7 +188,7 @@ namespace
         const auto codec = compressed::enums::codec::zstd_gpu;
         // A scanline width that is no multiple of the med strip or the hilbert tile, and a partial last row.
         constexpr size_t row_stride = 200;
-        auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_blocksize, row_stride);
+        auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, row_stride);
         auto compressor_var = compressed::cuda::make_compressor<T>(codec);
         for (const auto& filters : pipelines)
         {
@@ -283,7 +283,7 @@ namespace
         }
 
         const auto codec = compressed::enums::codec::zstd_gpu;
-        auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_blocksize, row_stride);
+        auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, row_stride);
         auto compressor_var = compressed::cuda::make_compressor<T>(codec);
         std::visit(
             [&](auto& compressor)

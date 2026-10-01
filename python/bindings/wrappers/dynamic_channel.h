@@ -199,11 +199,11 @@ namespace compressed_py
 		}
 
 		/// Returns the size in elements of the uncompressed data.
-		size_t uncompressed_size() const
+		size_t uncompressed_bytes() const
 		{
 			return std::visit([](auto&& ch_ptr)
 				{
-					return ch_ptr->uncompressed_size();
+					return ch_ptr->uncompressed_bytes();
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -219,21 +219,21 @@ namespace compressed_py
 		}
 
 		/// Returns the block size used for compression.
-		size_t block_size() const
+		size_t block_bytes() const
 		{
 			return std::visit([](auto&& ch_ptr)
 				{
-					return ch_ptr->block_size();
+					return ch_ptr->block_bytes();
 				}, base_variant_class::m_ClassVariant
 			);
 		}
 
 		/// Returns the chunk size used for compression.
-		size_t chunk_size() const
+		size_t chunk_bytes() const
 		{
 			return std::visit([](auto&& ch_ptr)
 				{
-					return ch_ptr->chunk_size();
+					return ch_ptr->chunk_bytes();
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -249,11 +249,11 @@ namespace compressed_py
 
 		/// Returns the size of a specific chunk by index.
 		/// \param chunk_index Index of the chunk to query.
-		size_t chunk_size(size_t chunk_index) const
+		size_t chunk_bytes(size_t chunk_index) const
 		{
 			return std::visit([&](auto&& ch_ptr)
 				{
-					return ch_ptr->chunk_size(chunk_index);
+					return ch_ptr->chunk_bytes(chunk_index);
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -300,7 +300,7 @@ namespace compressed_py
 					auto buf = static_cast<T*>(array.mutable_data());
 					std::span<T> buffer(buf, ch_ptr->chunk_elems(chunk_idx));
 
-					ch_ptr->get_chunk(buffer, chunk_idx);
+					ch_ptr->get_chunk(chunk_idx, buffer);
 
 				}, base_variant_class::m_ClassVariant);
 		}
@@ -313,7 +313,7 @@ namespace compressed_py
 				{
 					using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
 					compressed::util::default_init_vector<T> buffer(this->chunk_elems(chunk_idx));
-					ch_ptr->get_chunk(std::span<T>(buffer), chunk_idx);
+					ch_ptr->get_chunk(chunk_idx, std::span<T>(buffer));
 
 					// Use the size, ptr overload of array_t. Since array_t is an extension of py::array we can
 					// implicitly cast back down.
@@ -352,7 +352,7 @@ namespace compressed_py
 
 					std::span<T> buffer(static_cast<T*>(info.ptr), info.size);
 
-					ch_ptr->set_chunk(buffer, chunk_idx);
+					ch_ptr->set_chunk(chunk_idx, buffer);
 				}, base_variant_class::m_ClassVariant);
 		}
 
@@ -466,20 +466,20 @@ namespace compressed_py
 			);
 		}
 
-		compressed::enums::codec compression() const noexcept
+		compressed::enums::codec codec() const noexcept
 		{
 			return std::visit([](auto&& ch_ptr)
 				{
-					return ch_ptr->compression();
+					return ch_ptr->codec();
 				}, base_variant_class::m_ClassVariant
 			);
 		}
 
-		size_t compression_level() const noexcept
+		size_t level() const noexcept
 		{
 			return std::visit([](auto&& ch_ptr)
 				{
-					return ch_ptr->compression_level();
+					return ch_ptr->level();
 				}, base_variant_class::m_ClassVariant
 			);
 		}

@@ -28,8 +28,8 @@ TEST_CASE("Read compressed file smaller than one chunk")
                 0,
                 codec,
                 9,
-                compressed::s_default_blocksize,
-                compressed::s_default_chunksize * 2
+                compressed::s_default_block_bytes,
+                compressed::s_default_chunk_bytes * 2
             );
             auto image_data = image.get_decompressed();
             auto image_ref = test_util::read_oiio<uint8_t>(path);
@@ -55,8 +55,8 @@ TEST_CASE("Read compressed tiled file and extract channels")
                 0,
                 codec,
                 9,
-                compressed::s_default_blocksize,
-                compressed::s_default_chunksize * 2
+                compressed::s_default_block_bytes,
+                compressed::s_default_chunk_bytes * 2
             );
             auto image_data = image.get_decompressed();
             auto image_ref = test_util::read_oiio<uint8_t>(path);
@@ -83,8 +83,8 @@ TEST_CASE("Read compressed multipart file and extract channels")
                     subimage,
                     codec,
                     9,
-                    compressed::s_default_blocksize,
-                    compressed::s_default_chunksize * 2
+                    compressed::s_default_block_bytes,
+                    compressed::s_default_chunk_bytes * 2
                 );
                 auto image_data = image.get_decompressed();
                 auto image_ref = test_util::read_oiio<uint8_t>(path, subimage);
@@ -120,7 +120,7 @@ TEST_CASE("Read compressed file and extract channels")
             // Since we extracted the channels, the number of channels should be zero with the channelnames
             // also being empty
             CHECK(image.num_channels() == 0);
-            CHECK(image.channelnames() == std::vector<std::string>{});
+            CHECK(image.channel_names() == std::vector<std::string>{});
 
             test_util::compare_images(decompressed, image_ref, name);
         }
@@ -140,9 +140,9 @@ TEST_CASE("Read compressed file get attributes")
     CHECK(image.width() == 2048);
     CHECK(image.height() == 2048);
     CHECK(image.num_channels() == 3);
-    CHECK(image.channelnames() == std::vector<std::string>{"R", "G", "B"});
+    CHECK(image.channel_names() == std::vector<std::string>{"R", "G", "B"});
     CHECK(image.metadata().size() > 0);
-    CHECK(image.chunk_size() == compressed::s_default_chunksize);
+    CHECK(image.chunk_bytes() == compressed::s_default_chunk_bytes);
 }
 
 
@@ -182,8 +182,8 @@ TEST_CASE("Read compressed file larger than one chunk")
                 0,
                 codec,
                 9,
-                compressed::s_default_blocksize,
-                compressed::s_default_chunksize / 2
+                compressed::s_default_block_bytes,
+                compressed::s_default_chunk_bytes / 2
             );
             auto image_data = image.get_decompressed();
             auto image_ref = test_util::read_oiio<float>(path);
@@ -215,12 +215,12 @@ TEST_CASE("Read compressed file, subset of channel indices")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{"R", "G", "B", "A"});
+                    CHECK(image.channel_names() == std::vector<std::string>{"R", "G", "B", "A"});
                 }
 
             );
@@ -249,12 +249,12 @@ TEST_CASE("Read compressed file, non contiguous channel indices")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
+                    CHECK(image.channel_names() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
                 }
             );
         }
@@ -282,14 +282,14 @@ TEST_CASE("Read compressed file, non contiguous channel indices, out of order")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     // Despite us specifying "VRayCryptomatte00.R" first, since it appears later in the channels this should
                     // have the same ordering as the file
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
+                    CHECK(image.channel_names() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
                 }
             );
         }
@@ -320,8 +320,8 @@ TEST_CASE(
                 0,
                 compressed::enums::codec::lz4,
                 9,
-                compressed::s_default_blocksize,
-                compressed::s_default_chunksize / 2
+                compressed::s_default_block_bytes,
+                compressed::s_default_chunk_bytes / 2
             );
         }
 
@@ -349,12 +349,12 @@ TEST_CASE("Read compressed file, subset of channel names")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{"R", "G", "B", "A"});
+                    CHECK(image.channel_names() == std::vector<std::string>{"R", "G", "B", "A"});
                 }
 
             );
@@ -383,12 +383,12 @@ TEST_CASE("Read compressed file, non contiguous channel names")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
+                    CHECK(image.channel_names() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
                 }
             );
         }
@@ -416,14 +416,14 @@ TEST_CASE("Read compressed file, non contiguous channel names, out of order")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     // Despite us specifying "VRayCryptomatte00.R" first, since it appears later in the channels this should
                     // have the same ordering as the file
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
+                    CHECK(image.channel_names() == std::vector<std::string>{ "R", "B", "A", "VRayCryptomatte00.R"});
                 }
             );
         }
@@ -454,8 +454,8 @@ TEST_CASE(
                 0,
                 compressed::enums::codec::lz4,
                 9,
-                compressed::s_default_blocksize,
-                compressed::s_default_chunksize / 2
+                compressed::s_default_block_bytes,
+                compressed::s_default_chunk_bytes / 2
             );
         }
     );
@@ -489,12 +489,12 @@ TEST_CASE("Read compressed file with postprocess, subset of channel names")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     CHECK(image.num_channels() == 4);
-                    CHECK(image.channelnames() == std::vector<std::string>{"R", "G", "B", "A"});
+                    CHECK(image.channel_names() == std::vector<std::string>{"R", "G", "B", "A"});
 
                     // Check that our postprocess worked
                     auto decompressed = image.get_decompressed();
@@ -537,13 +537,13 @@ TEST_CASE("Read compressed file with postprocess, non contiguous channel names")
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     CHECK(image.num_channels() == 4);
                     CHECK(
-                        image.channelnames() == std::vector<std::string>{ "R",
+                        image.channel_names() == std::vector<std::string>{ "R",
                         "B",
                         "A",
                         "VRayCryptomatte00.R"}
@@ -589,15 +589,15 @@ TEST_CASE("Read compressed file with postprocess, non contiguous channel names, 
                         0,
                         codec,
                         9,
-                        compressed::s_default_blocksize,
-                        compressed::s_default_chunksize / 2
+                        compressed::s_default_block_bytes,
+                        compressed::s_default_chunk_bytes / 2
                     );
 
                     // Despite us specifying "VRayCryptomatte00.R" first, since it appears later in the channels this should
                     // have the same ordering as the file
                     CHECK(image.num_channels() == 4);
                     CHECK(
-                        image.channelnames() == std::vector<std::string>{ "R",
+                        image.channel_names() == std::vector<std::string>{ "R",
                         "B",
                         "A",
                         "VRayCryptomatte00.R"}
@@ -647,8 +647,8 @@ TEST_CASE(
                 0,
                 compressed::enums::codec::lz4,
                 9,
-                compressed::s_default_blocksize,
-                compressed::s_default_chunksize / 2
+                compressed::s_default_block_bytes,
+                compressed::s_default_chunk_bytes / 2
             );
         }
     );
@@ -998,14 +998,14 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
         const auto expected = compressed::get_codec_defaults(codec);
 
         compressed::channel<uint16_t> channel(std::span<const uint16_t>(data), width, height, codec);
-        CHECK(channel.block_size() == expected.block_size);
-        CHECK(channel.chunk_size() == expected.chunk_size);
-        CHECK(channel.compression_level() == expected.compression_level);
+        CHECK(channel.block_bytes() == expected.block_bytes);
+        CHECK(channel.chunk_bytes() == expected.chunk_bytes);
+        CHECK(channel.level() == expected.level);
 
         auto zeros = compressed::channel<uint16_t>::zeros(width, height, codec);
-        CHECK(zeros.block_size() == expected.block_size);
-        CHECK(zeros.chunk_size() == expected.chunk_size);
-        CHECK(zeros.compression_level() == expected.compression_level);
+        CHECK(zeros.block_bytes() == expected.block_bytes);
+        CHECK(zeros.chunk_bytes() == expected.chunk_bytes);
+        CHECK(zeros.level() == expected.level);
 
         compressed::image<uint16_t> image(
             std::vector<std::span<const uint16_t>>{data, data},
@@ -1014,27 +1014,27 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
             {"R", "G"},
             codec
         );
-        CHECK(image.block_size() == expected.block_size);
-        CHECK(image.chunk_size() == expected.chunk_size);
-        CHECK(image.channel(0).compression_level() == expected.compression_level);
+        CHECK(image.block_bytes() == expected.block_bytes);
+        CHECK(image.chunk_bytes() == expected.chunk_bytes);
+        CHECK(image.channel(0).level() == expected.level);
 
         // A channel added with another codec keeps the image's block/chunk size, its level follows its codec.
         image.add_channel(std::span<const uint16_t>(data), width, height, "B", compressed::enums::codec::zstd);
-        CHECK(image.block_size() == expected.block_size);
-        CHECK(image.chunk_size() == expected.chunk_size);
-        CHECK(image.channel(2).compression_level() == 4);
+        CHECK(image.block_bytes() == expected.block_bytes);
+        CHECK(image.chunk_bytes() == expected.chunk_bytes);
+        CHECK(image.channel(2).level() == 4);
         CHECK(image.get_decompressed().at(2) == data);
 
         compressed::channel<uint16_t> explicit_channel(
             std::span<const uint16_t>(data), width, height, codec, uint8_t{2}, 16 * 1024, 512 * 1024
         );
-        CHECK(explicit_channel.block_size() == 16 * 1024);
-        CHECK(explicit_channel.chunk_size() == 512 * 1024);
-        CHECK(explicit_channel.compression_level() == 2);
+        CHECK(explicit_channel.block_bytes() == 16 * 1024);
+        CHECK(explicit_channel.chunk_bytes() == 512 * 1024);
+        CHECK(explicit_channel.level() == 2);
     }
 
-    CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).compression_level == 4);
-    CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).chunk_size == 16 * 1024 * 1024);
+    CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).level == 4);
+    CHECK(compressed::get_codec_defaults(compressed::enums::codec::zstd).chunk_bytes == 16 * 1024 * 1024);
 }
 
 
@@ -1050,12 +1050,12 @@ TEST_CASE("Removing and extracting channels of an unnamed image")
         data.emplace_back(width * height, value);
     }
     compressed::image<uint8_t> image(data, width, height);
-    REQUIRE(image.channelnames().empty());
+    REQUIRE(image.channel_names().empty());
 
     image.remove_channel(0);
     auto extracted = image.extract_channel(1);
     CHECK(image.num_channels() == 1);
-    CHECK(image.channelnames().empty());
+    CHECK(image.channel_names().empty());
     CHECK(extracted.get_decompressed() == data[2]);
     CHECK(image.channel(0).get_decompressed() == data[1]);
     CHECK_THROWS_AS(image.remove_channel(1), std::out_of_range);
@@ -1126,7 +1126,7 @@ TEST_CASE("Gpu codecs work with or without a gpu")
         const auto expected = compressed::cuda::is_available() ? codec : compressed::enums::s_gpu_codec_fallback.at(codec);
 
         auto image = compressed::image<float>::read(path, 0, codec);
-        CHECK(image.channel(0).compression() == expected);
+        CHECK(image.channel(0).codec() == expected);
         const auto decompressed = image.get_decompressed();
         REQUIRE(decompressed.size() == reference.size());
         for (size_t idx = 0; idx < reference.size(); ++idx)
@@ -1135,9 +1135,9 @@ TEST_CASE("Gpu codecs work with or without a gpu")
         }
 
         auto lazy = compressed::channel<float>::zeros(64, 64, codec);
-        CHECK(lazy.compression() == expected);
+        CHECK(lazy.codec() == expected);
         std::vector<float> chunk(lazy.chunk_elems(0), 1.0f);
-        lazy.set_chunk(std::span<float>(chunk), 0);
+        lazy.set_chunk(0, std::span<const float>(chunk));
         CHECK(lazy.get_decompressed() == std::vector<float>(64 * 64, 1.0f));
     }
 }

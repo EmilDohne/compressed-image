@@ -59,14 +59,14 @@ class TestCompressedChannelParametrized:
         )
 
         assert channel.num_chunks() == height
-        assert channel.chunk_size() == width * np.dtype(dtype).itemsize
+        assert channel.chunk_bytes() == width * np.dtype(dtype).itemsize
         assert channel.height == height
         assert channel.width == width
         assert channel.shape == (height, width)
 
-        assert channel.uncompressed_size() == width * height
-        assert channel.compression() == compressed.Codec.blosclz
-        assert channel.compression_level() == 2
+        assert channel.uncompressed_bytes() == width * height * np.dtype(dtype).itemsize
+        assert channel.codec() == compressed.Codec.blosclz
+        assert channel.level() == 2
 
     def test_full(self, width: int, height: int, dtype: npt.DTypeLike):
         channel = compressed.Channel.full(
@@ -82,9 +82,9 @@ class TestCompressedChannelParametrized:
         assert channel.width == width
         assert channel.shape == (height, width)
 
-        assert channel.uncompressed_size() == width * height
-        assert channel.compression() == compressed.Codec.blosclz
-        assert channel.compression_level() == 2
+        assert channel.uncompressed_bytes() == width * height * np.dtype(dtype).itemsize
+        assert channel.codec() == compressed.Codec.blosclz
+        assert channel.level() == 2
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
@@ -106,9 +106,9 @@ class TestCompressedChannelParametrized:
         assert channel.width == width
         assert channel.shape == (height, width)
 
-        assert channel.uncompressed_size() == width * height
-        assert channel.compression() == compressed.Codec.blosclz
-        assert channel.compression_level() == 2
+        assert channel.uncompressed_bytes() == width * height * np.dtype(dtype).itemsize
+        assert channel.codec() == compressed.Codec.blosclz
+        assert channel.level() == 2
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
@@ -134,9 +134,9 @@ class TestCompressedChannelParametrized:
         assert channel.width == channel_compare.width
         assert channel.shape == channel_compare.shape
 
-        assert channel.uncompressed_size() == channel_compare.uncompressed_size()
-        assert channel.compression() == channel_compare.compression()
-        assert channel.compression_level() == channel_compare.compression_level()
+        assert channel.uncompressed_bytes() == channel_compare.uncompressed_bytes()
+        assert channel.codec() == channel_compare.codec()
+        assert channel.level() == channel_compare.level()
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
@@ -159,9 +159,9 @@ class TestCompressedChannelParametrized:
         assert channel.width == channel_compare.width
         assert channel.shape == channel_compare.shape
 
-        assert channel.uncompressed_size() == channel_compare.uncompressed_size()
-        assert channel.compression() == channel_compare.compression()
-        assert channel.compression_level() == channel_compare.compression_level()
+        assert channel.uncompressed_bytes() == channel_compare.uncompressed_bytes()
+        assert channel.codec() == channel_compare.codec()
+        assert channel.level() == channel_compare.level()
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
@@ -180,7 +180,7 @@ class TestCompressedChannelParametrized:
         )
 
         chunk_0 = channel.get_chunk(0)
-        assert channel.chunk_size() == width * np.dtype(dtype).itemsize
+        assert channel.chunk_bytes() == width * np.dtype(dtype).itemsize
         assert chunk_0.dtype == dtype
         assert chunk_0.shape == (width,)
         assert np.array_equal(chunk_0, np.zeros_like(chunk_0, dtype))
@@ -242,22 +242,22 @@ def test_codec_defaults():
     data = np.arange(1024 * 64, dtype=np.uint16).reshape(64, 1024)
 
     channel = compressed.Channel(data, 1024, 64, compressed.Codec.zstd)
-    assert channel.compression_level() == 4
-    assert channel.block_size() == 32 * 1024
-    assert channel.chunk_size() == 16 * 1024 * 1024
+    assert channel.level() == 4
+    assert channel.block_bytes() == 32 * 1024
+    assert channel.chunk_bytes() == 16 * 1024 * 1024
 
     channel = compressed.Channel(data, 1024, 64, compressed.Codec.zstd, 2, 16 * 1024, 512 * 1024)
-    assert channel.compression_level() == 2
-    assert channel.block_size() == 16 * 1024
-    assert channel.chunk_size() == 512 * 1024
+    assert channel.level() == 2
+    assert channel.block_bytes() == 16 * 1024
+    assert channel.chunk_bytes() == 512 * 1024
 
     image = compressed.Image(np.uint16, [data], 1024, 64, ["R"], compressed.Codec.lz4)
-    assert image.block_size() == 64 * 1024
-    assert image.chunk_size() == 16 * 1024 * 1024
+    assert image.block_bytes() == 64 * 1024
+    assert image.chunk_bytes() == 16 * 1024 * 1024
     # An added channel keeps the image's block/chunk size, its level follows its own codec.
     image.add_channel(data, 1024, 64, "G", compressed.Codec.zstd)
-    assert image.chunk_size() == 16 * 1024 * 1024
-    assert image.channels()[1].compression_level() == 4
+    assert image.chunk_bytes() == 16 * 1024 * 1024
+    assert image.channels()[1].level() == 4
 
 
 def test_strided_chunk_buffers_are_rejected():

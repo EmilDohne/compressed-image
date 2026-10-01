@@ -184,20 +184,20 @@ class TestCompressedImageParametrized:
         img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
         image = compressed.Image.read(dtype, img_path, subimage = 0)
 
-        image_chunk_size = image.chunk_size()
+        image_chunk_size = image.chunk_bytes()
 
         for channel in image.channels():
-            assert channel.chunk_size() == image_chunk_size
+            assert channel.chunk_bytes() == image_chunk_size
 
     def test_channel_num(self, dtype: npt.DTypeLike):
         img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
         image = compressed.Image.read(np.float16, img_path, subimage = 0, channel_names = ["R", "G", "B", "A"])
 
         assert image.num_channels == 4
-        assert image.get_channel_index("R") == 0
-        assert image.get_channel_index("G") == 1
-        assert image.get_channel_index("B") == 2
-        assert image.get_channel_index("A") == 3
+        assert image.channel_index("R") == 0
+        assert image.channel_index("G") == 1
+        assert image.channel_index("B") == 2
+        assert image.channel_index("A") == 3
         assert len(image) == 4
 
     @pytest.mark.parametrize("width, height", [

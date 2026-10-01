@@ -46,7 +46,7 @@ operations.
                 py::arg("height"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Initialize a compressed channel from a numpy array with the given compression settings. This numpy array
@@ -70,7 +70,7 @@ Typically you do not need to modify any of the defaults for `compression_codec`,
                 py::arg("height"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Create a new lazy-channel initialized with the fill value. This is very efficient
@@ -93,7 +93,7 @@ done so via `set_chunk`
                 py::arg("height"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Create a new channel filled with zeros. This is very efficient
@@ -150,20 +150,20 @@ it the primitive for duplicating a channel or adding it to another image via `Im
                         R"doc(
 :return: Size of the compressed data in bytes.
             )doc")
-                    .def("uncompressed_size", &compressed_py::dynamic_channel::uncompressed_size,
+                    .def("uncompressed_bytes", &compressed_py::dynamic_channel::uncompressed_bytes,
                         R"doc(
-:return: Number of elements in the uncompressed array.
+:return: Size of the uncompressed data in bytes.
             )doc")
                     .def("num_chunks", &compressed_py::dynamic_channel::num_chunks,
                         R"doc(
 :return: Number of chunks in the compressed channel.
             )doc")
-                    .def("block_size", &compressed_py::dynamic_channel::block_size,
+                    .def("block_bytes", &compressed_py::dynamic_channel::block_bytes,
                         R"doc(
-:return: Block size used for compression.
+:return: Block size (bytes) used for compression.
             )doc")
-                    .def("chunk_size",
-                        py::overload_cast<>(&compressed_py::dynamic_channel::chunk_size, py::const_),
+                    .def("chunk_bytes",
+                        py::overload_cast<>(&compressed_py::dynamic_channel::chunk_bytes, py::const_),
                         R"doc(
 :return: Chunk size (bytes) used for compression.
             )doc")
@@ -172,8 +172,8 @@ it the primitive for duplicating a channel or adding it to another image via `Im
 					R"doc(
 :return: Number of elements in a single chunk
             )doc")
-                    .def("chunk_size",
-                        py::overload_cast<size_t>(&compressed_py::dynamic_channel::chunk_size, py::const_),
+                    .def("chunk_bytes",
+                        py::overload_cast<size_t>(&compressed_py::dynamic_channel::chunk_bytes, py::const_),
                         py::arg("chunk_index"),
                         R"doc(
 :param chunk_index: Index of the chunk.
@@ -193,8 +193,8 @@ it the primitive for duplicating a channel or adding it to another image via `Im
 Get the decompressed data for a chunk. This represents a sub-part of the image which may be aligned to 
 scanlines, but it doesn't have to be. To compute the starting coordinate of a chunk you should query
 
-start_x = chunk_index * channel.chunk_size() % channel.width()
-start_y = chunk_index * channel.chunk_size() // channel.width()
+start_x = chunk_index * channel.chunk_elems() % channel.width()
+start_y = chunk_index * channel.chunk_elems() // channel.width()
 
 from there you can compute the full extents of the chunk.
 
@@ -209,8 +209,8 @@ from there you can compute the full extents of the chunk.
 Get the decompressed data for a chunk. This represents a sub-part of the image which may be aligned to 
 scanlines, but it doesn't have to be. To compute the starting coordinate of a chunk you should query
 
-start_x = chunk_index * channel.chunk_size() % channel.width()
-start_y = chunk_index * channel.chunk_size() // channel.width()
+start_x = chunk_index * channel.chunk_elems() % channel.width()
+start_y = chunk_index * channel.chunk_elems() // channel.width()
 
 from there you can compute the full extents of the chunk.
 
@@ -237,7 +237,7 @@ except the last one, so we can reuse the same buffer again.
                     .def("set_chunk", &compressed_py::dynamic_channel::set_chunk,
                         py::arg("chunk_index"), py::arg("array"),
                         R"doc(
-Replace a chunk's contents with a new array. This array must match the size `channel.chunk_size(chunk_index)`.
+Replace a chunk's contents with a new array. This array must hold exactly `channel.chunk_elems(chunk_index)` elements.
 
 :param chunk_index: Index of the chunk to update. Must be less than self.num_chunks
 :param array: 1D numpy array to set onto the chunk.
@@ -252,7 +252,7 @@ Replace a chunk's contents with a new array. This array must match the size `cha
                         py::arg("height") = py::none(),
                         py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
                         py::arg("compression_level") = py::none(),
-                        py::arg("block_size") = py::none(),
+                        py::arg("block_bytes") = py::none(),
                         py::arg("chunk_size") = py::none(),
                         R"doc(
 Compress a channel straight from GPU memory, e.g. a CuPy array or a PyTorch cuda tensor (any object implementing
@@ -288,11 +288,11 @@ the number of threads for the rest of the compressed_image library.
 
 :param nthreads: Number of threads to use.
             )doc")
-                    .def("compression", &compressed_py::dynamic_channel::compression,
+                    .def("codec", &compressed_py::dynamic_channel::codec,
                         R"doc(
 :return: The compression codec used.
             )doc")
-                    .def("compression_level", &compressed_py::dynamic_channel::compression_level,
+                    .def("level", &compressed_py::dynamic_channel::level,
                         R"doc(
 :return: The compression level used.
             )doc")
@@ -302,7 +302,7 @@ the number of threads for the rest of the compressed_image library.
                             "<compressed_image.Channel dtype={} height={} width={} codec={}>",
                             py::str(self->dtype()).cast<std::string>(),
                             self->height(), self->width(),
-                            compressed::enums::to_string(self->compression()));
+                            compressed::enums::to_string(self->codec()));
                     });
     }
 

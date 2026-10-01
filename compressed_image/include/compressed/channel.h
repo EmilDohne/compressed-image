@@ -84,6 +84,43 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
         }
+
+        /// \brief Create a cpu or gpu compression context for `codec`.
+        ///
+        /// \param codec The compression codec, the type of context to initialize is inferred from this.
+        /// \param num_threads The compression/decompression threads. Only used when the codec is cpu-based
+        /// \param compression_level The compression level. Only used when the codec is cpu-based
+        /// \param block_size The block size for the compressed data.
+        /// \param gpu_device The GPU device to use for compression/decompression. Only used when the codec is gpu-based
+        /// \param row_stride The scanline stride passed to the gpu filter pipeline. 0 leaves it unset.
+        template <typename T>
+        compression_context_var create_compression_context(
+            const enums::codec codec,
+            const size_t num_threads,
+            const size_t compression_level,
+            const size_t block_size,
+            const int gpu_device,
+            const size_t row_stride = 0
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            if (enums::is_gpu_codec(codec))
+            {
+                return gpu_compression_context{
+                    .ctx = cuda::make_compression_context<T>(codec, gpu_device, block_size, row_stride)
+                };
+            }
+            return cpu_compression_context{
+                .compression_ctx = blosc2::create_compression_context<T>(
+                    num_threads,
+                    codec,
+                    static_cast<uint8_t>(compression_level),
+                    block_size
+                ),
+                .decompression_ctx = blosc2::create_decompression_context(num_threads),
+                .nthreads = num_threads
+            };
+        }
     } // namespace detail
 
     template <typename T>
@@ -172,7 +209,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
             m_schunk = std::make_shared<schunk_var<T>>(
-                detail::lazy_schunk<T>(0, 1, s_default_blocksize, s_default_chunksize)
+                detail::lazy_schunk<T>(0, 1, s_default_block_bytes, s_default_chunk_bytes)
             );
         };
 
@@ -210,9 +247,9 @@ NAMESPACE_COMPRESSED_IMAGE
             m_codec = compression_codec;
             m_num_threads = std::thread::hardware_concurrency() / 2;
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            m_compression_level = util::ensure_compression_level(compression_level.value_or(defaults.compression_level));
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            m_compression_level = util::ensure_compression_level(compression_level.value_or(defaults.level));
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             if (data.size() != width * height)
             {
                 throw std::runtime_error(
@@ -248,7 +285,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const int gpu_device_index = enums::is_gpu_codec(m_codec)
                                              ? gpu_device.value_or(cuda::current_device())
                                              : 0;
-            auto compression_ctx = this->create_compression_context(
+            auto compression_ctx = detail::create_compression_context<T>(
                 m_codec,
                 m_num_threads,
                 m_compression_level,
@@ -297,9 +334,9 @@ NAMESPACE_COMPRESSED_IMAGE
             m_codec = detail::effective_codec(compression_codec);
             m_num_threads = std::thread::hardware_concurrency() / 2;
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            m_compression_level = util::ensure_compression_level(compression_level.value_or(defaults.compression_level));
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            m_compression_level = util::ensure_compression_level(compression_level.value_or(defaults.level));
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             cuda::validate_device_span(data, width * height, "compressed::channel");
             detail::validate_sizes(m_codec, block_bytes, chunk_bytes);
 
@@ -348,7 +385,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
             cuda::cuda_api::instance().memcpy_async(host.data(), data.data(), data.size_bytes(), cudaMemcpyDeviceToHost, copy_stream);
             cuda::cuda_api::instance().stream_synchronize(copy_stream);
-            auto compression_ctx = this->create_compression_context(
+            auto compression_ctx = detail::create_compression_context<T>(
                 m_codec,
                 m_num_threads,
                 m_compression_level,
@@ -380,7 +417,7 @@ NAMESPACE_COMPRESSED_IMAGE
             m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
             m_codec = compression_codec;
             m_compression_level = util::ensure_compression_level(
-                compression_level.value_or(detail::runtime_codec_defaults(compression_codec).compression_level)
+                compression_level.value_or(detail::runtime_codec_defaults(compression_codec).level)
             );
 
             if (std::holds_alternative<detail::schunk<T>>(schunk))
@@ -463,10 +500,10 @@ NAMESPACE_COMPRESSED_IMAGE
             return channel<T>::zeros(
                 other.width(),
                 other.height(),
-                other.compression(),
-                other.compression_level(),
-                other.block_size(),
-                other.chunk_size()
+                other.codec(),
+                other.level(),
+                other.block_bytes(),
+                other.chunk_bytes()
             );
         }
 
@@ -498,8 +535,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // Lazy chunks hold no compressed data yet, so they can take the fallback codec without a gpu.
             const auto codec = detail::effective_codec(compression_codec);
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             detail::validate_sizes(codec, block_bytes, chunk_bytes);
             const size_t chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
             const size_t num_elements = width * height;
@@ -524,10 +561,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 other.width(),
                 other.height(),
                 fill_value,
-                other.compression(),
-                other.compression_level(),
-                other.block_size(),
-                other.chunk_size()
+                other.codec(),
+                other.level(),
+                other.block_bytes(),
+                other.chunk_bytes()
             );
         }
         ///@}
@@ -613,7 +650,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Retrieve the compression codec used.
         ///
         /// \return The compression codec.
-        enums::codec compression() const noexcept
+        enums::codec codec() const noexcept
         {
             return m_codec;
         }
@@ -621,7 +658,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Retrieve the compression level used.
         ///
         /// \return The compression level (typically from 1-9).
-        uint8_t compression_level() const noexcept
+        uint8_t level() const noexcept
         {
             return m_compression_level;
         }
@@ -655,8 +692,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Retrieve the uncompressed data size.
         ///
-        /// \return The size of the uncompressed data in elements.
-        size_t uncompressed_size() const
+        /// \return The size of the uncompressed data in bytes.
+        size_t uncompressed_bytes() const
         {
             if (!m_schunk)
             {
@@ -667,11 +704,11 @@ NAMESPACE_COMPRESSED_IMAGE
 
             if (std::holds_alternative<detail::schunk<T>>(*m_schunk))
             {
-                return std::get<detail::schunk<T>>(*m_schunk).size();
+                return std::get<detail::schunk<T>>(*m_schunk).size() * sizeof(T);
             }
             else if (std::holds_alternative<detail::lazy_schunk<T>>(*m_schunk))
             {
-                return std::get<detail::lazy_schunk<T>>(*m_schunk).size();
+                return std::get<detail::lazy_schunk<T>>(*m_schunk).size() * sizeof(T);
             }
             return {};
         }
@@ -698,7 +735,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// that this is not the value you initially set.
         ///
         /// \return The block size (in bytes).
-        size_t block_size() const
+        size_t block_bytes() const
         {
             assert(m_schunk != nullptr);
             return std::visit(
@@ -716,7 +753,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// capture it you should use the override with a size_t
         ///
         /// \return The chunk size (in bytes).
-        size_t chunk_size() const noexcept
+        size_t chunk_bytes() const noexcept
         {
             assert(m_schunk != nullptr);
             return std::visit(
@@ -733,7 +770,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \return The chunk size expressed in elements of `T` rather than in bytes.
         size_t chunk_elems() const
         {
-            auto chunk_size = this->chunk_size();
+            auto chunk_size = this->chunk_bytes();
             assert(chunk_size % sizeof(T) == 0);
             return chunk_size / sizeof(T);
         }
@@ -743,7 +780,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \return The chunk size (in bytes) at index `chunk_index`.
         ///
         /// \throws std::out_of_range if the chunk index is invalid
-        size_t chunk_size(size_t chunk_index) const
+        size_t chunk_bytes(size_t chunk_index) const
         {
             assert(m_schunk != nullptr);
             return std::visit(
@@ -762,7 +799,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::out_of_range if the chunk index is invalid
         size_t chunk_elems(size_t chunk_index) const
         {
-            auto chunk_size = this->chunk_size(chunk_index);
+            auto chunk_size = this->chunk_bytes(chunk_index);
             assert(chunk_size % sizeof(T) == 0);
             return chunk_size / sizeof(T);
         }
@@ -777,12 +814,12 @@ NAMESPACE_COMPRESSED_IMAGE
         /// This function retrieves the chunk at the given index from the internal `schunk`,
         /// decompresses it using the current decompression context, and stores the result in `buffer`.
         ///
+        /// \param chunk_idx The index of the chunk to retrieve.
         /// \param buffer A span representing the destination buffer to store the decompressed data.
         ///               Must be large enough to hold one chunk of decompressed data.
-        /// \param chunk_idx The index of the chunk to retrieve.
         ///
         /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
-        void get_chunk(std::span<T> buffer, size_t chunk_idx) const
+        void get_chunk(size_t chunk_idx, std::span<T> buffer) const
         {
             if (!m_schunk)
             {
@@ -817,11 +854,11 @@ NAMESPACE_COMPRESSED_IMAGE
         /// This function compresses the data in the provided buffer using the current compression
         /// context and writes it into the internal `schunk` at the given index.
         ///
-        /// \param buffer A span representing the source data to be compressed and stored.
         /// \param chunk_idx The index of the chunk to overwrite or set with the compressed data.
+        /// \param buffer A span representing the source data to be compressed and stored.
         ///
         /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
-        void set_chunk(std::span<T> buffer, size_t chunk_idx)
+        void set_chunk(size_t chunk_idx, std::span<const T> buffer)
         {
             if (!m_schunk)
             {
@@ -848,11 +885,11 @@ NAMESPACE_COMPRESSED_IMAGE
 
                     if (enums::is_gpu_codec(m_codec))
                     {
-                        auto compression_context = this->create_compression_context(
+                        auto compression_context = detail::create_compression_context<T>(
                             m_codec,
                             m_num_threads,
                             m_compression_level,
-                            this->block_size(),
+                            this->block_bytes(),
                             cuda::current_device(),
                             m_width
                         );
@@ -865,11 +902,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                     else
                     {
-                        auto compression_context = this->create_compression_context(
+                        auto compression_context = detail::create_compression_context<T>(
                             m_codec,
                             m_num_threads,
                             m_compression_level,
-                            this->block_size(),
+                            this->block_bytes(),
                             0
                         );
 
@@ -977,11 +1014,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     if (enums::is_gpu_codec(m_codec))
                     {
-                        auto compression_context = this->create_compression_context(
+                        auto compression_context = detail::create_compression_context<T>(
                             m_codec,
                             m_num_threads,
                             m_compression_level,
-                            this->block_size(),
+                            this->block_bytes(),
                             cuda::current_device(),
                             m_width
                         );
@@ -1021,49 +1058,6 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             return *m_schunk;
         }
-
-        /// \brief Create a compression context for the given codec.
-        ///
-        /// This will initialize either a gpu or cpu compressor/decompressor, returning it. This is primarily
-        /// for internal API usage.
-        ///
-        /// \param codec The compression codec, the type of context to initialize is inferred from this.
-        /// \param num_threads The compression/decompression threads. Only used when the codec is cpu-based
-        /// \param compression_level The compression level. Only used when the codec is cpu-based
-        /// \param block_size The block size for the compressed data.
-        /// \param gpu_device The GPU device to use for compression/decompression. Only used when the codec is gpu-based
-        /// \param row_stride The scanline stride passed to the gpu filter pipeline. 0 leaves it unset.
-        static compression_context_var create_compression_context(
-            const enums::codec codec,
-            const size_t num_threads,
-            const size_t compression_level,
-            const size_t block_size,
-            const int gpu_device,
-            const size_t row_stride = 0
-        )
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            if (enums::is_gpu_codec(codec))
-            {
-                return gpu_compression_context{
-                    .ctx = cuda::make_compression_context<T>(codec, gpu_device, block_size, row_stride)
-
-                };
-            }
-            else
-            {
-                return cpu_compression_context{
-                    .compression_ctx = blosc2::create_compression_context<T>(
-                        num_threads,
-                        codec,
-                        static_cast<uint8_t>(compression_level),
-                        block_size
-                    ),
-                    .decompression_ctx = blosc2::create_decompression_context(num_threads),
-                    .nthreads = num_threads
-                };
-            }
-        }
         ///@}
 
     private
@@ -1087,8 +1081,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 m_codec,
                 m_compression_level,
                 m_num_threads,
-                this->block_size(),
-                this->chunk_size()
+                this->block_bytes(),
+                this->chunk_bytes()
             );
         }
 
@@ -1205,7 +1199,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 [](const auto& filter) { return filter.type == cuda::enums::filter::hilbert; }
             );
             constexpr size_t tile = cuda::filter::hilbert::s_tile;
-            const size_t rows = this->chunk_size() / (m_width * sizeof(T));
+            const size_t rows = this->chunk_bytes() / (m_width * sizeof(T));
             if (!hilbert || (m_width >= tile && rows >= tile))
             {
                 return;
@@ -1296,7 +1290,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// (16 threads on a 0.5 MB lz4 chunk measured +67%, while 2 MB zstd chunks got 37% faster).
         size_t decompression_threads() const
         {
-            return this->chunk_size() >= (size_t{1} << 20) ? std::max<size_t>(1, m_num_threads) : size_t{1};
+            return this->chunk_bytes() >= (size_t{1} << 20) ? std::max<size_t>(1, m_num_threads) : size_t{1};
         }
 
         /// The storage for the internal data, stored contiguously in a compressed data format

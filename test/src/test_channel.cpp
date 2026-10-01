@@ -53,7 +53,7 @@ TEST_CASE("Empty channel creation")
 
     auto channel = compressed::channel<uint8_t>(std::span<uint8_t>(vec), 0, 0);
 
-    CHECK(channel.uncompressed_size() == 0);
+    CHECK(channel.uncompressed_bytes() == 0);
     CHECK(channel.width() == 0);
     CHECK(channel.height() == 0);
 
@@ -108,8 +108,8 @@ TEST_CASE(
 
     CHECK(channel.width() == 10);
     CHECK(channel.height() == 5);
-    CHECK(channel.compression() == compressed::enums::codec::blosclz);
-    CHECK(channel.uncompressed_size() == 50);
+    CHECK(channel.codec() == compressed::enums::codec::blosclz);
+    CHECK(channel.uncompressed_bytes() == 50);
     CHECK(channel.num_chunks() == 1);
 }
 
@@ -283,7 +283,7 @@ namespace
             REQUIRE(std::bit_cast<Bits>(value) == expected);
         }
         std::vector<T> chunk(channel.chunk_elems(0));
-        channel.get_chunk(std::span<T>(chunk), 0);
+        channel.get_chunk(0, std::span<T>(chunk));
         CHECK(std::bit_cast<Bits>(chunk.front()) == expected);
     }
 }
@@ -307,7 +307,7 @@ TEST_CASE("get_chunk reads the lazy chunks of a gpu-codec channel")
     // Lazy chunks are cpu chunks whatever the codec, so get_chunk must dispatch on the chunk, not the codec.
     auto channel = compressed::channel<float>::full(64, 64, 1.5f, compressed::enums::codec::zstd_gpu);
     std::vector<float> chunk(channel.chunk_elems(0));
-    channel.get_chunk(std::span<float>(chunk), 0);
+    channel.get_chunk(0, std::span<float>(chunk));
     CHECK(std::ranges::all_of(chunk, [](const float value) { return value == 1.5f; }));
 }
 

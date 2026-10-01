@@ -81,7 +81,7 @@ NAMESPACE_COMPRESSED_IMAGE
             /// The block size used for compression. All blocks will have this size except for the last one which may
             /// be smaller. The input is split into this many blocks. If the requested block size exceeds what the
             /// compressor allows, it is internally reduced. A typical recommended value is 65536 (2^16).
-            size_t block_size = s_default_blocksize;
+            size_t block_size = s_default_block_bytes;
 
             /// The compression codec to be used. Must be one of the GPU codecs to be valid.
             NAMESPACE_COMPRESSED_IMAGE::enums::codec codec{};

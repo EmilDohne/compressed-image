@@ -99,10 +99,10 @@ NAMESPACE_COMPRESSED_IMAGE
             m_height = height;
             m_channel_names = channel_names.size() == channels.size() ? channel_names : std::vector<std::string>{};
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             const auto level = static_cast<uint8_t>(util::ensure_compression_level(
-                compression_level.value_or(defaults.compression_level)));
+                compression_level.value_or(defaults.level)));
             detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             for (const auto& channel : channels)
             {
@@ -202,10 +202,10 @@ NAMESPACE_COMPRESSED_IMAGE
             m_height = height;
             m_channel_names = channel_names;
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             auto comp_level_adjusted = util::ensure_compression_level(
-                compression_level.value_or(defaults.compression_level));
+                compression_level.value_or(defaults.level));
 
             detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             if (channel_names.size() != channels.size() && channel_names.size() != 0)
@@ -379,10 +379,10 @@ NAMESPACE_COMPRESSED_IMAGE
             m_height = height;
             m_channel_names = channel_names;
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             auto comp_level_adjusted = util::ensure_compression_level(
-                compression_level.value_or(defaults.compression_level));
+                compression_level.value_or(defaults.level));
 
             detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
             if (channel_names.size() != channels.size() && channel_names.size() != 0)
@@ -1217,7 +1217,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             // Validate that all channels share one chunk layout (throws with a clear message if not);
             // this guarantees chunk index `ci` covers the same pixel range in every channel below.
-            (void)this->chunk_size();
+            (void)this->chunk_bytes();
 
             auto out = OIIO::ImageOutput::create(detail::utf8_path(filepath));
             if (!out)
@@ -1260,7 +1260,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 for (int c = 0; c < nchannels; ++c)
                 {
                     per_channel[static_cast<size_t>(c)].resize(elems);
-                    m_channels[static_cast<size_t>(c)].get_chunk(std::span<T>(per_channel[static_cast<size_t>(c)]), ci);
+                    m_channels[static_cast<size_t>(c)].get_chunk(ci, std::span<T>(per_channel[static_cast<size_t>(c)]));
                 }
 
                 const size_t base = band.size();
@@ -1389,8 +1389,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // taking its (possibly different) codec's defaults.
             if (!m_channels.empty())
             {
-                block_size = block_size.value_or(this->block_size());
-                chunk_size = chunk_size.value_or(this->chunk_size());
+                block_size = block_size.value_or(this->block_bytes());
+                chunk_size = chunk_size.value_or(this->chunk_bytes());
             }
             if (width != this->width())
             {
@@ -1496,7 +1496,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::out_of_range if the channel name is invalid.
         NAMESPACE_COMPRESSED_IMAGE::channel<T> extract_channel(const std::string_view name)
         {
-            size_t index = get_channel_offset(name);
+            size_t index = channel_index(name);
             return extract_channel(index);
         }
 
@@ -1575,7 +1575,7 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t total_uncompressed = 0;
             for (const auto& channel : m_channels)
             {
-                total_uncompressed += channel.uncompressed_size() * sizeof(T);
+                total_uncompressed += channel.uncompressed_bytes();
             }
             return total_uncompressed;
         }
@@ -1625,7 +1625,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::out_of_range if the channel name is invalid.
         NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel(const std::string_view name)
         {
-            size_t index = get_channel_offset(name);
+            size_t index = channel_index(name);
             return m_channels[index];
         }
 
@@ -1784,7 +1784,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param channelname The name of the channel to search for.
         /// \return The index of the channel if found.
         /// \throws std::invalid_argument if the channel is not available.
-        size_t get_channel_offset(const std::string_view channelname) const
+        size_t channel_index(const std::string_view channelname) const
         {
             for (size_t i = 0; i < m_channel_names.size(); ++i)
             {
@@ -1821,25 +1821,25 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Names of the channels stored on the image, are stored in the same order as the logical indices. So if the channelnames
         /// are { "B", "G", "R" } accessing channel "R" would be index 2.
-        std::vector<std::string> channelnames() const noexcept
+        const std::vector<std::string>& channel_names() const noexcept
         {
             return m_channel_names;
         }
 
         /// Set the channelnames according to their logical indices,
-        void channelnames(std::vector<std::string> _channelnames)
+        void channel_names(std::vector<std::string> _channel_names)
         {
-            if (_channelnames.size() != m_channels.size())
+            if (_channel_names.size() != m_channels.size())
             {
                 throw std::invalid_argument(
                     std::format(
                         "Invalid number of arguments received for setting channelnames. Expected vector size to be exactly {} but instead got {}",
                         m_channels.size(),
-                        _channelnames.size()
+                        _channel_names.size()
                     ).c_str()
                 );
             }
-            m_channel_names = _channelnames;
+            m_channel_names = _channel_names;
         }
 
         ///@}
@@ -1886,36 +1886,36 @@ NAMESPACE_COMPRESSED_IMAGE
         ///							   currently unsupported.
         ///
         /// \return The chunk size in bytes.
-        size_t chunk_size() const
+        size_t chunk_bytes() const
         {
             size_t chunk_size = 0;
             for (const auto& channel : m_channels)
             {
-                if (chunk_size != 0 && channel.chunk_size() != chunk_size)
+                if (chunk_size != 0 && channel.chunk_bytes() != chunk_size)
                 {
                     throw std::runtime_error(
                         "Validation Error: Channels in image do not all have the same chunk size. This is currently"
                         " unsupported."
                     );
                 }
-                chunk_size = channel.chunk_size();
+                chunk_size = channel.chunk_bytes();
             }
             return chunk_size;
         }
 
-        size_t block_size() const
+        size_t block_bytes() const
         {
             size_t block_size = 0;
             for (const auto& channel : m_channels)
             {
-                if (block_size != 0 && channel.block_size() != block_size)
+                if (block_size != 0 && channel.block_bytes() != block_size)
                 {
                     throw std::runtime_error(
                         "Validation Error: Channels in image do not all have the same block size. This is currently"
                         " unsupported."
                     );
                 }
-                block_size = channel.block_size();
+                block_size = channel.block_bytes();
             }
             return block_size;
         }
@@ -2185,10 +2185,10 @@ NAMESPACE_COMPRESSED_IMAGE
             // Resolved once up front: every band below is compressed with the codec that actually runs.
             compression_codec = detail::effective_codec(compression_codec);
             const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_size);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_size);
+            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
+            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
             auto comp_level_adjusted = util::ensure_compression_level(
-                compression_level.value_or(defaults.compression_level));
+                compression_level.value_or(defaults.level));
             detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
 
             // Seek to the right subimage before getting the spec.
@@ -2728,7 +2728,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         // (and on free joins) its own thread pool, so one context per channel per chunk paid that
                         // every time. The threads are split across the ring slots that compress concurrently
                         // instead of every slot claiming the whole machine.
-                        auto context = NAMESPACE_COMPRESSED_IMAGE::channel<T>::create_compression_context(
+                        auto context = detail::create_compression_context<T>(
                             compression_codec,
                             std::max<size_t>(
                                 1, std::thread::hardware_concurrency() / max_ring_slots(compression_codec)),

@@ -26,8 +26,8 @@ auto main() -> int
 			static_cast<uint8_t>(255),
 			compressed::enums::codec::zstd, // compression codec, channels within an image may have different compression codecs!
 			5,	// compression level, this may be different across channels in the image
-			image.block_size(), // block size, this must match the rest of the image as otherwise we will throw an exception!
-			image.chunk_size()  // chunk size, this must match the rest of the image as otherwise we will throw an exception!
+			image.block_bytes(), // block size, this must match the rest of the image as otherwise we will throw an exception!
+			image.chunk_bytes()  // chunk size, this must match the rest of the image as otherwise we will throw an exception!
 		), 
 		"Z" // channel name
 	);

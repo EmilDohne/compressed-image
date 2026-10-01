@@ -49,7 +49,7 @@ TEST_CASE("Schunk: initialize with data")
             std::vector<T> data(4096);
             std::iota(data.begin(), data.end(), T{0});
 
-            auto ctx = compressed::channel<T>::create_compression_context(
+            auto ctx = compressed::detail::create_compression_context<T>(
                 compressed::enums::codec::lz4,
                 std::thread::hardware_concurrency(),
                 9,
@@ -58,7 +58,7 @@ TEST_CASE("Schunk: initialize with data")
             );
             compressed::detail::schunk<T> super_chunk(std::span<const T>(data), 64, 256, std::move(ctx));
 
-            auto decomp_ctx = compressed::channel<T>::create_compression_context(
+            auto decomp_ctx = compressed::detail::create_compression_context<T>(
                 compressed::enums::codec::lz4,
                 std::thread::hardware_concurrency(),
                 9,
@@ -99,7 +99,7 @@ TEST_CASE("Schunk: get gpu chunk by nvcomp context")
             std::vector<T> data(4096);
             std::iota(data.begin(), data.end(), T{0});
 
-            auto ctx = compressed::channel<T>::create_compression_context(
+            auto ctx = compressed::detail::create_compression_context<T>(
                 compressed::enums::codec::zstd_gpu, 1, 9, 128, 0
             );
             const auto nvcomp_ctx = std::get<compressed::gpu_compression_context>(ctx).ctx;

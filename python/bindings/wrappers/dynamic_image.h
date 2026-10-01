@@ -607,11 +607,11 @@ namespace compressed_py
 		}
 
 
-		size_t get_channel_index(std::string channelname)
+		size_t channel_index(std::string channelname)
 		{
 			return std::visit([&](auto&& img_ptr)
 				{
-					return img_ptr->get_channel_offset(channelname);
+					return img_ptr->channel_index(channelname);
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -620,7 +620,7 @@ namespace compressed_py
 		{
 			return std::visit([&](auto&& img_ptr)
 				{
-					return img_ptr->channelnames();
+					return img_ptr->channel_names();
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -629,7 +629,7 @@ namespace compressed_py
 		{
 			std::visit([&](auto&& img_ptr)
 				{
-					img_ptr->channelnames(_channelnames);
+					img_ptr->channel_names(_channelnames);
 				}, base_variant_class::m_ClassVariant
 			);
 		}
@@ -676,20 +676,20 @@ namespace compressed_py
 			);
 		}
 
-		size_t block_size() const
+		size_t block_bytes() const
 		{
 			return std::visit([](auto&& img_ptr)
 			{
-				return img_ptr->block_size();
+				return img_ptr->block_bytes();
 			}, base_variant_class::m_ClassVariant
 			);
 		}
 
-		size_t chunk_size() const
+		size_t chunk_bytes() const
 		{
 			return std::visit([](auto&& img_ptr)
 				{
-					return img_ptr->chunk_size();
+					return img_ptr->chunk_bytes();
 				}, base_variant_class::m_ClassVariant
 			);
 		}

@@ -334,7 +334,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             void set_chunk(blosc2::context_ptr& compression_ctx,
-                           std::span<T> uncompressed,
+                           std::span<const T> uncompressed,
                            size_t index,
                            bool validate_chunk_sizes = true) override
             {
@@ -354,7 +354,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             void set_chunk(cuda::nvcomp_context compression_ctx,
-                           std::span<T> uncompressed,
+                           std::span<const T> uncompressed,
                            size_t index,
                            bool validate_chunk_sizes = true) override
             {
@@ -389,7 +389,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             void set_chunk(compression_context_var compression_ctx,
-                           std::span<T> uncompressed,
+                           std::span<const T> uncompressed,
                            size_t index,
                            bool validate_chunk_sizes = true) override
             {
@@ -461,7 +461,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             void append_chunk(blosc2::context_ptr& compression_ctx,
-                              std::span<T> uncompressed,
+                              std::span<const T> uncompressed,
                               std::span<std::byte> compression_buff,
                               bool validate_chunk_sizes = true) override
             {
@@ -478,7 +478,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             void append_chunk(compression_context_var compression_ctx,
-                              std::span<T> uncompressed,
+                              std::span<const T> uncompressed,
                               bool validate_chunk_sizes = true) override
             {
                 if (std::holds_alternative<cpu_compression_context>(compression_ctx))

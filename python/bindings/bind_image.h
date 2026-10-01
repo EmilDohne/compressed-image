@@ -48,7 +48,7 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
@@ -93,7 +93,7 @@ the `compression_codec`, `compression_level`, `block_size`, `chunk_size` paramet
                 py::arg("subimage"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
@@ -149,7 +149,7 @@ with the image metadata.
                 py::arg("channel_indices"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
@@ -207,7 +207,7 @@ with the image metadata.
                 py::arg("channel_names"),
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
@@ -257,7 +257,7 @@ with the image metadata.
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
@@ -319,7 +319,7 @@ it might be like this:
                 py::arg("name") = std::nullopt,
                 py::arg("compression_codec") = compressed::enums::codec::lz4,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Add a channel to the image from the given uncompressed data. Compresses it and stores it in `self.channels`.
@@ -456,7 +456,7 @@ underlying channels so it is safe to access these by their logical index.
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
                 py::arg("compression_level") = py::none(),
-                py::arg("block_size") = py::none(),
+                py::arg("block_bytes") = py::none(),
                 py::arg("chunk_size") = py::none(),
                 R"doc(
 Construct an image by compressing channels straight from GPU memory: one 2D ``(height, width)`` CuPy array,
@@ -486,7 +486,7 @@ array is ready.
 :param outs: The arrays to write into, one per channel.
             )doc")
 
-            .def("get_channel_index", &compressed_py::dynamic_image::get_channel_index,
+            .def("channel_index", &compressed_py::dynamic_image::channel_index,
                 py::arg("channelname"),
                 R"doc(
 Return the index of a channel by its name, raising a ValueError if the name is not valid.
@@ -569,11 +569,11 @@ list must be == len(channel).
 Update the number of threads used internally for compression/decompression. By default this will use all available system threads.
             )doc")
 
-            .def("block_size", &compressed_py::dynamic_image::block_size,
+            .def("block_bytes", &compressed_py::dynamic_image::block_bytes,
             R"doc(
 Get the block size used for compression, this is the same across all channels.
             )doc")
-            .def("chunk_size", &compressed_py::dynamic_image::chunk_size,
+            .def("chunk_bytes", &compressed_py::dynamic_image::chunk_bytes,
                 R"doc(
 Get the chunk size used for compression, this is the same across all channels.
             )doc")

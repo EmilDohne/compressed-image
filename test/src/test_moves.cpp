@@ -145,7 +145,7 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
         {
             // read_contiguous_channels_impl keeps one schunk per channel in a vector, then moves each into a channel.
             const int device = compressed::enums::is_gpu_codec(codec) ? compressed::cuda::current_device() : 0;
-            auto context = compressed::channel<T>::create_compression_context(codec, 1, 9, block_size, device, width);
+            auto context = compressed::detail::create_compression_context<T>(codec, 1, 9, block_size, device, width);
             compressed::detail::schunk<T> schunk(std::span<const T>(data), block_size, chunk_size, std::move(context));
             const auto handed_over = chunk_storage(schunk);
             std::vector<compressed::detail::schunk<T>> schunks;
