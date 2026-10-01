@@ -31,6 +31,36 @@ namespace compressed_py
 	{
 		using base_variant_class::base_variant_class; // inherit constructors
 
+		/// Bumped by remove_channel / extract_channel, which invalidate the channel handles (see dynamic_channel).
+		std::shared_ptr<size_t> m_generation = std::make_shared<size_t>(0);
+
+		/// A handle to the channel at `index` that stays valid until the next remove_channel / extract_channel.
+		///
+		/// \throws std::out_of_range if there is no such channel.
+		std::shared_ptr<dynamic_channel> channel_handle(size_t index) const
+		{
+			return std::visit([&](const auto& img_ptr)
+				{
+					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
+					img_ptr->channel(index);
+					return std::make_shared<dynamic_channel>(
+						std::shared_ptr<compressed::channel<T>>{},
+						dynamic_channel::image_slot{m_ClassVariant, index, m_generation, *m_generation}
+					);
+				}, m_ClassVariant);
+		}
+
+		/// The index of the channel called `name`.
+		///
+		/// \throws std::out_of_range if there is none.
+		size_t index_of(const std::string_view name) const
+		{
+			return std::visit([&](const auto& img_ptr)
+				{
+					return img_ptr->channel_index(name);
+				}, m_ClassVariant);
+		}
+
 		dynamic_image(
 			const py::object& dtype_,
 			std::vector<py::array> channels,
@@ -237,6 +267,7 @@ namespace compressed_py
 
 		void remove_channel(std::variant<size_t, std::string> index_or_name)
 		{
+			++*m_generation;
 			// The C++ implementation keeps the channel names in sync (or leaves an unnamed image unnamed) and raises
 			// IndexError (std::out_of_range) for an index past the end.
 			std::visit([&](auto&& img_ptr)
@@ -255,6 +286,7 @@ namespace compressed_py
 
 		std::shared_ptr<dynamic_channel> extract_channel(std::variant<size_t, std::string> index_or_name)
 		{
+			++*m_generation;
 			return std::visit([&](auto&& img_ptr) -> std::shared_ptr<dynamic_channel>
 				{
 					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
@@ -298,87 +330,44 @@ namespace compressed_py
 
 		std::shared_ptr<dynamic_channel> channel(size_t index)
 		{
-			return std::visit([&](auto&& img_ptr)
-				{
-					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
-
-					auto& ch = img_ptr->channel(index);
-					auto aliasing_ptr = std::shared_ptr<compressed::channel<T>>(img_ptr, &ch);
-					return std::make_shared<dynamic_channel>(aliasing_ptr);
-				}, base_variant_class::m_ClassVariant
-			);
+			return this->channel_handle(index);
 		}
 
 		std::shared_ptr<dynamic_channel> channel(const std::string_view name)
 		{
-			return std::visit([&](auto&& img_ptr)
-				{
-					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
-
-					// Here we alias 
-					auto& ch = img_ptr->channel(name);
-					auto aliasing_ptr = std::shared_ptr<compressed::channel<T>>(img_ptr, &ch);
-					return std::make_shared<dynamic_channel>(aliasing_ptr);
-				}, base_variant_class::m_ClassVariant
-			);
+			return this->channel_handle(this->index_of(name));
 		}
 
 		std::vector<std::shared_ptr<dynamic_channel>> channels()
 		{
-			return std::visit([](auto&& img_ptr)
-				{
-					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
-
-					auto& channels = img_ptr->channels();
-					std::vector<std::shared_ptr<dynamic_channel>> out_channels;
-
-					for (auto& channel : channels)
-					{
-						auto aliasing_ptr = std::shared_ptr<compressed::channel<T>>(img_ptr, &channel);
-						out_channels.push_back(std::make_shared<dynamic_channel>(aliasing_ptr));
-					}
-
-					return out_channels;
-				}, base_variant_class::m_ClassVariant
-			);
+			std::vector<std::shared_ptr<dynamic_channel>> out_channels;
+			for (size_t index = 0; index < this->num_channels(); ++index)
+			{
+				out_channels.push_back(this->channel_handle(index));
+			}
+			return out_channels;
 		}
 
 		/// Retrieve a subset of channels by their logical indices, in the requested order.
 		std::vector<std::shared_ptr<dynamic_channel>> channels(std::vector<size_t> indices)
 		{
-			return std::visit([&](auto&& img_ptr)
-				{
-					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
-
-					std::vector<std::shared_ptr<dynamic_channel>> out_channels;
-					for (auto index : indices)
-					{
-						auto& channel = img_ptr->channel(index);
-						auto aliasing_ptr = std::shared_ptr<compressed::channel<T>>(img_ptr, &channel);
-						out_channels.push_back(std::make_shared<dynamic_channel>(aliasing_ptr));
-					}
-					return out_channels;
-				}, base_variant_class::m_ClassVariant
-			);
+			std::vector<std::shared_ptr<dynamic_channel>> out_channels;
+			for (const auto index : indices)
+			{
+				out_channels.push_back(this->channel_handle(index));
+			}
+			return out_channels;
 		}
 
 		/// Retrieve a subset of channels by their names, in the requested order.
 		std::vector<std::shared_ptr<dynamic_channel>> channels(std::vector<std::string> names)
 		{
-			return std::visit([&](auto&& img_ptr)
-				{
-					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
-
-					std::vector<std::shared_ptr<dynamic_channel>> out_channels;
-					for (const auto& name : names)
-					{
-						auto& channel = img_ptr->channel(name);
-						auto aliasing_ptr = std::shared_ptr<compressed::channel<T>>(img_ptr, &channel);
-						out_channels.push_back(std::make_shared<dynamic_channel>(aliasing_ptr));
-					}
-					return out_channels;
-				}, base_variant_class::m_ClassVariant
-			);
+			std::vector<std::shared_ptr<dynamic_channel>> out_channels;
+			for (const auto& name : names)
+			{
+				out_channels.push_back(this->channel_handle(this->index_of(name)));
+			}
+			return out_channels;
 		}
 
 		/// Construct an image from CUDA arrays (one 2D (height, width) array per channel, same dtype and shape).

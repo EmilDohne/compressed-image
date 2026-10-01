@@ -433,3 +433,17 @@ def test_typed_errors(tmp_path):
         image["Z"]
     with pytest.raises(IndexError):
         image[5]
+
+
+def test_channel_handles_survive_add_and_raise_after_remove():
+    data = np.arange(64 * 16, dtype=np.float32).reshape(16, 64)
+    image = compressed.Image(np.float32, [data], 64, 16, ["R"])
+    handle = image[0]
+    # Adding channels moves the image's channels around; the handle must still find its channel.
+    for idx in range(64):
+        image.add_channel(np.full((16, 64), idx, np.float32), 64, 16, f"C{idx}")
+    assert np.array_equal(handle.get_decompressed(), data)
+    image.remove_channel(1)
+    with pytest.raises(RuntimeError):
+        handle.get_decompressed()
+    assert np.array_equal(image[0].get_decompressed(), data)
