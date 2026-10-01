@@ -18,10 +18,9 @@ image.add_channel(
 	image.width, 
 	image.height,
 	"Z",
-	compressed.Codec.zstd, # compression codec, channels within an image may have different compression codecs
-	5,	# compression level, this may be different across channels in the image
-	image.block_bytes(), # block size, this must match the rest of the image as otherwise we will  raise an error!
-	image.chunk_bytes(),  # chunk size, this must match the rest of the image as otherwise we will raise an error!
+	codec=compressed.Codec.zstd, # compression codec, channels within an image may have different compression codecs
+	level=5,	# compression level, this may be different across channels in the image
+	# block and chunk size are taken from the image, every channel of an image shares them.
 )
 
 # The compressed_image api doesn't validate what kind of channels you add into the image, so if you e.g.

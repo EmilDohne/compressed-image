@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "macros.h"
 #include "enums.h"
@@ -47,4 +48,26 @@ NAMESPACE_COMPRESSED_IMAGE
         }
         return {s_default_block_bytes, s_default_chunk_bytes, 9};
     }
+
+    /// How to compress a channel or image; every unset field takes the codec's `get_codec_defaults`.
+    ///
+    /// Example:
+    /// \code{.cpp}
+    /// auto image = compressed::image<float>(channels, width, height, {"R", "G", "B"}, {.codec = compressed::enums::codec::zstd});
+    /// \endcode
+    struct params
+    {
+        /// Unset: `lz4` for host data, `lz4_gpu` for device data; `image::add_channel` uses the image's codec. A gpu
+        /// codec without a usable gpu falls back to its cpu equivalent (with a warning).
+        std::optional<enums::codec> codec;
+        /// 0-9, only used by the cpu codecs; anything above 9 throws std::invalid_argument. Note that an integer above
+        /// 255 wraps when converted to uint8_t.
+        std::optional<uint8_t> level;
+        /// The size of the blocks inside a chunk, in bytes.
+        std::optional<size_t> block_bytes;
+        /// The size of a chunk in bytes, aligned down to whole scanlines; a multiple of sizeof(T).
+        std::optional<size_t> chunk_bytes;
+        /// The gpu to compress on, only used by the gpu codecs; unset: the calling thread's current device.
+        std::optional<int> gpu_device;
+    };
 } // NAMESPACE_COMPRESSED_IMAGE

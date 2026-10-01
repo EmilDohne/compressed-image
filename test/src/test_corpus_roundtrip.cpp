@@ -357,14 +357,18 @@ TEST_CASE("Vector API skips only constant chunks of zero bits")
         std::memcpy(&input[i], &nan, sizeof(float));
     }
     const size_t height = input.size() / width;
-    compressed::channel<float> channel(std::span<const float>(input), width, height, compressed::enums::codec::zstd_gpu,
-                                       std::nullopt, std::nullopt, chunk * sizeof(float));
+    compressed::channel<float> channel(
+        std::span<const float>(input), width, height,
+        {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = chunk * sizeof(float)}
+    );
     REQUIRE(channel.num_chunks() == 6);
     CHECK(bit_equal(channel.get_decompressed(), input));
 
     std::vector<std::span<const float>> spans = {std::span<const float>(input), std::span<const float>(input)};
-    compressed::image<float> image(spans, width, height, {}, compressed::enums::codec::zstd_gpu, std::nullopt,
-                                   std::nullopt, width * rows * sizeof(float));
+    compressed::image<float> image(
+        spans, width, height, {},
+        {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = width * rows * sizeof(float)}
+    );
     for (const auto& decompressed : image.get_decompressed())
     {
         CHECK(bit_equal(decompressed, input));
@@ -398,8 +402,8 @@ TEST_CASE("Page-locked inputs and outputs round-trip through the direct DMA path
         const std::vector<std::span<const float>> from_pinned = {std::span<const float>(pinned_input.get(), count)};
         const std::vector<std::span<const float>> from_pageable = {std::span<const float>(pageable)};
         const auto chunk_size = width * 64 * sizeof(float);
-        compressed::image<float> image(from_pinned, width, height, {}, codec, std::nullopt, std::nullopt, chunk_size);
-        compressed::image<float> reference(from_pageable, width, height, {}, codec, std::nullopt, std::nullopt, chunk_size);
+        compressed::image<float> image(from_pinned, width, height, {}, {.codec = codec, .chunk_bytes = chunk_size});
+        compressed::image<float> reference(from_pageable, width, height, {}, {.codec = codec, .chunk_bytes = chunk_size});
         CHECK(image.compressed_bytes() == reference.compressed_bytes());
 
         auto pinned_output = compressed::cuda::make_host_mem<float>(count);

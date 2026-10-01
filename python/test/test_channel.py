@@ -11,7 +11,7 @@ class TestCompressedChannel:
         with pytest.raises(ValueError):
             compressed.Channel.zeros(np.bool, 1, 1)
         with pytest.raises(ValueError):
-            compressed.Channel.full(np.bool, 100, 1, 1)
+            compressed.Channel.full(np.bool, 1, 1, 100)
         with pytest.raises(ValueError):
             array = np.array((1, 1), np.bool)
             compressed.Channel(array, 1, 1)
@@ -53,9 +53,9 @@ class TestCompressedChannelParametrized:
             arr,
             width,
             height,
-            chunk_size = width * np.dtype(dtype).itemsize,
-            compression_codec = compressed.Codec.blosclz,
-            compression_level = 2,
+            chunk_bytes = width * np.dtype(dtype).itemsize,
+            codec = compressed.Codec.blosclz,
+            level = 2,
         )
 
         assert channel.num_chunks() == height
@@ -71,11 +71,11 @@ class TestCompressedChannelParametrized:
     def test_full(self, width: int, height: int, dtype: npt.DTypeLike):
         channel = compressed.Channel.full(
             dtype,
-            25,
             width,
             height,
-            compression_codec = compressed.Codec.blosclz,
-            compression_level = 2,
+            25,
+            codec = compressed.Codec.blosclz,
+            level = 2,
         )
 
         assert channel.height == height
@@ -98,8 +98,8 @@ class TestCompressedChannelParametrized:
             dtype,
             width,
             height,
-            compression_codec = compressed.Codec.blosclz,
-            compression_level = 2,
+            codec = compressed.Codec.blosclz,
+            level = 2,
         )
 
         assert channel.height == height
@@ -176,7 +176,7 @@ class TestCompressedChannelParametrized:
             arr,
             width,
             height,
-            chunk_size = width * np.dtype(dtype).itemsize,
+            chunk_bytes = width * np.dtype(dtype).itemsize,
         )
 
         chunk_0 = channel.get_chunk(0)
@@ -197,7 +197,7 @@ class TestCompressedChannelParametrized:
             arr,
             width,
             height,
-            chunk_size = width * np.dtype(dtype).itemsize,
+            chunk_bytes = width * np.dtype(dtype).itemsize,
         )
 
         # Invalid shape dimensions but correct number of elements
@@ -241,21 +241,23 @@ def test_codec_defaults():
     # 1024 * 2 bytes divides every default chunk size, so the scanline alignment is a no-op.
     data = np.arange(1024 * 64, dtype=np.uint16).reshape(64, 1024)
 
-    channel = compressed.Channel(data, 1024, 64, compressed.Codec.zstd)
+    channel = compressed.Channel(data, 1024, 64, codec=compressed.Codec.zstd)
     assert channel.level() == 4
     assert channel.block_bytes() == 32 * 1024
     assert channel.chunk_bytes() == 16 * 1024 * 1024
 
-    channel = compressed.Channel(data, 1024, 64, compressed.Codec.zstd, 2, 16 * 1024, 512 * 1024)
+    channel = compressed.Channel(
+        data, 1024, 64, codec=compressed.Codec.zstd, level=2, block_bytes=16 * 1024, chunk_bytes=512 * 1024
+    )
     assert channel.level() == 2
     assert channel.block_bytes() == 16 * 1024
     assert channel.chunk_bytes() == 512 * 1024
 
-    image = compressed.Image(np.uint16, [data], 1024, 64, ["R"], compressed.Codec.lz4)
+    image = compressed.Image(np.uint16, [data], 1024, 64, ["R"], codec=compressed.Codec.lz4)
     assert image.block_bytes() == 64 * 1024
     assert image.chunk_bytes() == 16 * 1024 * 1024
     # An added channel keeps the image's block/chunk size, its level follows its own codec.
-    image.add_channel(data, 1024, 64, "G", compressed.Codec.zstd)
+    image.add_channel(data, 1024, 64, "G", codec=compressed.Codec.zstd)
     assert image.chunk_bytes() == 16 * 1024 * 1024
     assert image.channels()[1].level() == 4
 
@@ -268,3 +270,16 @@ def test_strided_chunk_buffers_are_rejected():
         channel.set_chunk(0, strided)
     with pytest.raises(ValueError):
         channel.get_chunk(0, strided)
+
+
+def test_compression_options_are_keyword_only():
+    data = np.zeros((4, 8), np.float32)
+    with pytest.raises(TypeError):
+        compressed.Channel(data, 8, 4, compressed.Codec.zstd)
+    channel = compressed.Channel.full(np.float32, 8, 4, 1.5, codec=compressed.Codec.zstd, level=3)
+    assert channel.shape == (4, 8)
+    assert channel.codec() == compressed.Codec.zstd
+    assert channel.level() == 3
+    assert np.all(channel.get_decompressed() == 1.5)
+    with pytest.raises(ValueError):
+        compressed.Channel(data, 8, 4, level=10)

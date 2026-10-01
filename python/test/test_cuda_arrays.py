@@ -98,7 +98,7 @@ class TestCudaArrays(unittest.TestCase):
                 with self.subTest(dtype=np.dtype(dtype).name, codec=str(codec)):
                     source = _pattern(SHAPE, dtype, 1)
                     channel = compressed_image.Channel.from_cuda(
-                        DeviceArray.from_numpy(source), compression_codec=codec, chunk_size=65536
+                        DeviceArray.from_numpy(source), codec=codec, chunk_bytes=65536
                     )
                     np.testing.assert_array_equal(_bits(channel.get_decompressed()), _bits(source))
 
@@ -118,8 +118,8 @@ class TestCudaArrays(unittest.TestCase):
                 image = compressed_image.Image.from_cuda(
                     [DeviceArray.from_numpy(c) for c in channels],
                     channel_names=["R", "G", "B", "A"],
-                    compression_codec=compressed_image.Codec.zstd_gpu,
-                    chunk_size=65536,
+                    codec=compressed_image.Codec.zstd_gpu,
+                    chunk_bytes=65536,
                 )
                 self.assertEqual(image.get_channel_names(), ["R", "G", "B", "A"])
                 outs = [DeviceArray(SHAPE, dtype) for _ in channels]
@@ -130,7 +130,7 @@ class TestCudaArrays(unittest.TestCase):
     def test_host_compressed_image_decompresses_into_device_memory(self):
         channels = [_pattern(SHAPE, np.float32, 3), np.full(SHAPE, 1.5, np.float32)]
         image = compressed_image.Image(
-            np.float32, channels, SHAPE[1], SHAPE[0], compression_codec=compressed_image.Codec.lz4_gpu
+            np.float32, channels, SHAPE[1], SHAPE[0], codec=compressed_image.Codec.lz4_gpu
         )
         outs = [DeviceArray(SHAPE, np.float32, stream=2) for _ in channels]  # per-thread default stream: async
         image.decompress_into(outs)
@@ -143,7 +143,7 @@ class TestCudaArrays(unittest.TestCase):
                 with self.subTest(dtype=np.dtype(dtype).name, codec=str(codec)):
                     channels = [_pattern(SHAPE, dtype, 1), np.full(SHAPE, 7, dtype), _pattern(SHAPE, dtype, 2)]
                     image = compressed_image.Image(
-                        dtype, channels, SHAPE[1], SHAPE[0], compression_codec=codec, chunk_size=65536
+                        dtype, channels, SHAPE[1], SHAPE[0], codec=codec, chunk_bytes=65536
                     )
                     outs = [np.empty(SHAPE, dtype) for _ in channels]
                     image.decompress_into(outs)
@@ -163,7 +163,7 @@ class TestCudaArrays(unittest.TestCase):
     def test_invalid_numpy_arguments(self):
         channels = [_pattern(SHAPE, np.float32, 5), _pattern(SHAPE, np.float32, 6)]
         image = compressed_image.Image(
-            np.float32, channels, SHAPE[1], SHAPE[0], compression_codec=compressed_image.Codec.zstd_gpu
+            np.float32, channels, SHAPE[1], SHAPE[0], codec=compressed_image.Codec.zstd_gpu
         )
         channel = image.channel(0)
         with self.assertRaises(TypeError):

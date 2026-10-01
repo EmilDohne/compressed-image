@@ -44,6 +44,12 @@ static const std::optional<size_t> s_chunk_size = env_optional("COMPRESSED_BENCH
 static const std::optional<uint8_t> s_clevel = [] { const auto v = env_optional("COMPRESSED_BENCH_CLEVEL");
     return v ? std::optional<uint8_t>(static_cast<uint8_t>(*v)) : std::nullopt; }();
 
+/// The compression parameters of every benchmark of `codec`, with the overrides above.
+compressed::params bench_params(const compressed::enums::codec codec)
+{
+    return {.codec = codec, .level = s_clevel, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size};
+}
+
 template <typename T>
 compressed::image<T> read_compressed(const std::filesystem::path& image_path, compressed::enums::codec codec)
 {
@@ -117,8 +123,7 @@ std::shared_ptr<compressed::image<T>> cached_compressed(const std::filesystem::p
         s_compressed_cache = {
             key,
             std::make_shared<compressed::image<T>>(
-                spans, planar->width, planar->height, std::vector<std::string>{}, Codec, s_clevel, s_block_size,
-                s_chunk_size
+                spans, planar->width, planar->height, std::vector<std::string>{}, bench_params(Codec)
             )
         };
     }
@@ -219,8 +224,7 @@ void bench_construct_mem(benchmark::State& state, const std::filesystem::path& i
             for (const auto& channel : planar->channels)
             {
                 compressed_channels.emplace_back(
-                    std::span<const T>(channel), planar->width, planar->height, Codec, s_clevel, s_block_size,
-                    s_chunk_size
+                    std::span<const T>(channel), planar->width, planar->height, bench_params(Codec)
                 );
             }
             compressed_size = 0;
@@ -252,7 +256,7 @@ void bench_construct_image_mem(benchmark::State& state, const std::filesystem::p
         [&]()
         {
             compressed::image<T> image(
-                spans, planar->width, planar->height, {}, Codec, s_clevel, s_block_size, s_chunk_size
+                spans, planar->width, planar->height, {}, bench_params(Codec)
             );
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
@@ -430,7 +434,7 @@ void bench_construct_image_mem_pinned(benchmark::State& state, const std::filesy
         [&]()
         {
             compressed::image<T> image(
-                spans, planar->width, planar->height, {}, Codec, s_clevel, s_block_size, s_chunk_size
+                spans, planar->width, planar->height, {}, bench_params(Codec)
             );
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
@@ -476,7 +480,7 @@ void bench_construct_device(benchmark::State& state, const std::filesystem::path
         [&]()
         {
             compressed::image<T> image(
-                inputs, planar->width, planar->height, {}, Codec, s_clevel, s_block_size, s_chunk_size
+                inputs, planar->width, planar->height, {}, bench_params(Codec)
             );
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
@@ -521,7 +525,7 @@ std::optional<compressed::image<T>> make_compressed(const std::filesystem::path&
     }
     const std::vector<std::span<const T>> spans(planar->channels.begin(), planar->channels.end());
     return compressed::image<T>(
-        spans, planar->width, planar->height, std::vector<std::string>{}, Codec, s_clevel, s_block_size, s_chunk_size
+        spans, planar->width, planar->height, std::vector<std::string>{}, bench_params(Codec)
     );
 }
 

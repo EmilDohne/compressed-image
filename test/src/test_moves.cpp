@@ -103,7 +103,12 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
         std::iota(data.begin(), data.end(), T{0});
         const auto make = [&]
         {
-            return compressed::channel<T>(std::span<const T>(data), width, height, codec, 9, block_size, chunk_size);
+            return compressed::channel<T>(
+                std::span<const T>(data),
+                width,
+                height,
+                {.codec = codec, .level = 9, .block_bytes = block_size, .chunk_bytes = chunk_size}
+            );
         };
 
         auto channel = make();
@@ -151,7 +156,7 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
             std::vector<compressed::detail::schunk<T>> schunks;
             schunks.push_back(std::move(schunk));
             schunks.emplace_back(block_size, chunk_size); // grows the vector, moving schunks[0]
-            compressed::channel<T> from_schunk(std::move(schunks.front()), width, height, codec);
+            compressed::channel<T> from_schunk(std::move(schunks.front()), width, height, {.codec = codec});
             CHECK(chunk_storage(from_schunk) == handed_over);
         }
     });

@@ -45,7 +45,7 @@ auto main() -> int
 		std::span<const uint16_t>(data),
 		width,
 		height,
-		compressed::enums::codec::zstd_gpu
+		{.codec = compressed::enums::codec::zstd_gpu}
 	);
 
 	std::cout << "Uncompressed: " << channel.uncompressed_bytes() << " bytes\n";
@@ -60,20 +60,15 @@ auto main() -> int
 	}
 	std::cout << "Round-trip verified.\n";
 
-	// If you have more than one gpu you can pin a channel to a specific device by passing its index as the
-	// last constructor argument, in [0, compressed::cuda::device_count()). std::nullopt keeps each setting at
-	// the codec's tuned default.
+	// If you have more than one gpu you can pin a channel to a specific device by passing its index, in
+	// [0, compressed::cuda::device_count()). Every field you leave out keeps the codec's tuned default.
 	if (compressed::cuda::is_available() && compressed::cuda::device_count() > 1)
 	{
 		auto on_second_device = compressed::channel<uint16_t>(
 			std::span<const uint16_t>(data),
 			width,
 			height,
-			compressed::enums::codec::zstd_gpu,
-			std::nullopt,                       // compression level
-			std::nullopt,                       // block size
-			std::nullopt,                       // chunk size
-			1                                   // gpu device index
+			{.codec = compressed::enums::codec::zstd_gpu, .gpu_device = 1}
 		);
 		std::cout << "Also compressed on device 1: " << on_second_device.compressed_bytes() << " bytes\n";
 	}

@@ -37,10 +37,10 @@ namespace compressed_py
 			size_t width,
 			size_t height,
 			std::vector<std::string> channel_names = {},
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<size_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -67,10 +67,7 @@ namespace compressed_py
 						width,
 						height,
 						channel_names,
-						compression_codec,
-						compression_level,
-						block_size,
-						chunk_size
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
 					);
 					base_variant_class::m_ClassVariant = image;
 				});
@@ -80,10 +77,10 @@ namespace compressed_py
 			const py::object& dtype_,
 			std::filesystem::path filepath,
 			int subimage,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<size_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -95,7 +92,7 @@ namespace compressed_py
 					static_assert(np_bitdepth<T>, "Unsupported type passed to read");
 
 					auto image_ptr = std::make_shared<compressed::image<T>>(
-						compressed::image<T>::read(filepath, subimage, compression_codec, compression_level, block_size, chunk_size)
+						compressed::image<T>::read(filepath, subimage, codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes)
 					);
 					return std::make_shared<dynamic_image>(std::move(image_ptr));
 				});
@@ -106,10 +103,10 @@ namespace compressed_py
 			std::filesystem::path filepath,
 			int subimage,
 			std::vector<int> channel_indices,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<size_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -127,7 +124,7 @@ namespace compressed_py
 						throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
 					}
 
-					auto image = compressed::image<T>::read(std::move(input_ptr), channel_indices, subimage, compression_codec, compression_level, block_size, chunk_size);
+					auto image = compressed::image<T>::read(std::move(input_ptr), channel_indices, subimage, codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes);
 					auto image_ptr = std::make_shared<compressed::image<T>>(std::move(image));
 					return std::make_shared<dynamic_image>(variant_t<compressed::image>(image_ptr));
 				});
@@ -138,10 +135,10 @@ namespace compressed_py
 			std::filesystem::path filepath,
 			int subimage,
 			std::vector<std::string> channel_names,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<size_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -159,7 +156,7 @@ namespace compressed_py
 						throw std::invalid_argument(std::format("File {} does not exist on disk", compressed::detail::utf8_path(filepath)));
 					}
 
-					auto image = compressed::image<T>::read(std::move(input_ptr), channel_names, subimage, compression_codec, compression_level, block_size, chunk_size);
+					auto image = compressed::image<T>::read(std::move(input_ptr), channel_names, subimage, codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes);
 					auto image_ptr = std::make_shared<compressed::image<T>>(std::move(image));
 					return std::make_shared<dynamic_image>(variant_t<compressed::image>(image_ptr));
 				});
@@ -171,10 +168,10 @@ namespace compressed_py
 			std::string format,
 			int subimage = 0,
 			std::vector<std::string> channel_names = {},
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<size_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			auto dtype = py::dtype::from_args(dtype_);
@@ -191,7 +188,7 @@ namespace compressed_py
 
 					auto image = compressed::image<T>::read_from_memory(
 						buffer, format, channel_names, subimage,
-						compression_codec, compression_level, block_size, chunk_size);
+						codec.value_or(compressed::enums::codec::lz4), level, block_bytes, chunk_bytes);
 					auto image_ptr = std::make_shared<compressed::image<T>>(std::move(image));
 					return std::make_shared<dynamic_image>(image_ptr);
 				});
@@ -236,10 +233,10 @@ namespace compressed_py
 			size_t width,
 			size_t height,
 			std::optional<std::string> name = std::nullopt,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<uint8_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+            std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			std::visit([&](auto&& img_ptr)
@@ -263,10 +260,7 @@ namespace compressed_py
 						width,
 						height,
 						name,
-						compression_codec,
-						compression_level,
-						block_size,
-						chunk_size
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
 					);
 				}, base_variant_class::m_ClassVariant
 			);
@@ -448,10 +442,10 @@ namespace compressed_py
 		static std::shared_ptr<dynamic_image> from_cuda(
 			const std::vector<py::object>& arrays,
 			std::vector<std::string> channel_names,
-			compressed::enums::codec compression_codec,
-			std::optional<size_t> compression_level,
-			std::optional<size_t> block_size,
-			std::optional<size_t> chunk_size
+			std::optional<compressed::enums::codec> codec,
+			std::optional<uint8_t> level,
+			std::optional<size_t> block_bytes,
+			std::optional<size_t> chunk_bytes
 		)
 		{
 			if (arrays.empty())
@@ -489,7 +483,7 @@ namespace compressed_py
 					}
 					py::gil_scoped_release release;
 					auto image = std::make_shared<compressed::image<T>>(
-						spans, width, height, channel_names, compression_codec, compression_level, block_size, chunk_size
+						spans, width, height, channel_names, compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
 					);
 					return std::make_shared<dynamic_image>(std::move(image));
 				});

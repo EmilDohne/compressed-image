@@ -30,10 +30,10 @@ namespace compressed_py
 			py::array data,
 			size_t width,
 			size_t height,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<uint8_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			dispatch_by_dtype(data.dtype(), [&](auto tag)
@@ -47,10 +47,7 @@ namespace compressed_py
 						py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height),
 						width,
 						height,
-						compression_codec,
-						compression_level,
-						block_size,
-						chunk_size
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
 					);
 					base_variant_class::m_ClassVariant = channel;
 				});
@@ -58,13 +55,13 @@ namespace compressed_py
 
 		static std::shared_ptr<dynamic_channel> full(
 			const py::object& dtype_,
-			py::object fill_value,
 			size_t width,
 			size_t height,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<uint8_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt
+			py::object fill_value,
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -87,7 +84,7 @@ namespace compressed_py
 					}
 
 					auto channel = std::make_shared<compressed::channel<T>>(
-						compressed::channel<T>::full(width, height, value, compression_codec, compression_level, block_size, chunk_size)
+						compressed::channel<T>::full(width, height, value, compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes})
 					);
 					return std::make_shared<dynamic_channel>(channel);
 				});
@@ -120,10 +117,10 @@ namespace compressed_py
 			const py::object& dtype_,
 			size_t width,
 			size_t height,
-			compressed::enums::codec compression_codec = compressed::enums::codec::lz4,
-			std::optional<uint8_t> compression_level = std::nullopt,
-			std::optional<size_t> block_size = std::nullopt,
-			std::optional<size_t> chunk_size = std::nullopt)
+			std::optional<compressed::enums::codec> codec = std::nullopt,
+			std::optional<uint8_t> level = std::nullopt,
+			std::optional<size_t> block_bytes = std::nullopt,
+			std::optional<size_t> chunk_bytes = std::nullopt)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
 			// numpy.dtype
@@ -134,7 +131,7 @@ namespace compressed_py
 					static_assert(np_bitdepth<T>, "Unsupported type passed to zeros");
 
 					auto channel = std::make_shared<compressed::channel<T>>(
-						compressed::channel<T>::zeros(width, height, compression_codec, compression_level, block_size, chunk_size)
+						compressed::channel<T>::zeros(width, height, compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes})
 					);
 					return std::make_shared<dynamic_channel>(channel);
 				});
@@ -361,10 +358,10 @@ namespace compressed_py
 			const py::object& array,
 			std::optional<size_t> width,
 			std::optional<size_t> height,
-			compressed::enums::codec compression_codec,
-			std::optional<uint8_t> compression_level,
-			std::optional<size_t> block_size,
-			std::optional<size_t> chunk_size
+			std::optional<compressed::enums::codec> codec,
+			std::optional<uint8_t> level,
+			std::optional<size_t> block_bytes,
+			std::optional<size_t> chunk_bytes
 		)
 		{
 			const auto cuda = parse_cuda_array(array, false, "Channel.from_cuda");
@@ -394,10 +391,7 @@ namespace compressed_py
 						cuda.template span<const T>(),
 						w,
 						h,
-						compression_codec,
-						compression_level,
-						block_size,
-						chunk_size,
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes},
 						cuda.stream
 					);
 					return std::make_shared<dynamic_channel>(std::move(channel));

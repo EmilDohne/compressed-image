@@ -759,10 +759,7 @@ TEST_CASE("Zip image channels equal to chunk size parametrized")
                 64,
                 16,
                 {},
-                compressed::enums::codec::lz4,
-                9,
-                256,
-                1024
+                {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 256, .chunk_bytes = 1024}
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
@@ -800,10 +797,7 @@ TEST_CASE("Zip image channels larger to chunk size parametrized")
                 64,
                 16,
                 {},
-                compressed::enums::codec::lz4,
-                9,
-                256,
-                768
+                {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 256, .chunk_bytes = 768}
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
@@ -887,10 +881,7 @@ TEST_CASE("Zip modify image channels equal to chunk size parametrized")
                 64,
                 16,
                 {},
-                compressed::enums::codec::lz4,
-                9,
-                256,
-                1024
+                {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 256, .chunk_bytes = 1024}
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
@@ -938,10 +929,7 @@ TEST_CASE("Zip modify image channels larger to chunk size parametrized")
                 64,
                 16,
                 {},
-                compressed::enums::codec::lz4,
-                9,
-                256,
-                768
+                {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 256, .chunk_bytes = 768}
             );
 
             auto [r, g, b] = image.channels(0, 1, 2);
@@ -997,12 +985,12 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
         CAPTURE(compressed::enums::to_string(codec));
         const auto expected = compressed::get_codec_defaults(codec);
 
-        compressed::channel<uint16_t> channel(std::span<const uint16_t>(data), width, height, codec);
+        compressed::channel<uint16_t> channel(std::span<const uint16_t>(data), width, height, {.codec = codec});
         CHECK(channel.block_bytes() == expected.block_bytes);
         CHECK(channel.chunk_bytes() == expected.chunk_bytes);
         CHECK(channel.level() == expected.level);
 
-        auto zeros = compressed::channel<uint16_t>::zeros(width, height, codec);
+        auto zeros = compressed::channel<uint16_t>::zeros(width, height, {.codec = codec});
         CHECK(zeros.block_bytes() == expected.block_bytes);
         CHECK(zeros.chunk_bytes() == expected.chunk_bytes);
         CHECK(zeros.level() == expected.level);
@@ -1012,21 +1000,24 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
             width,
             height,
             {"R", "G"},
-            codec
+            {.codec = codec}
         );
         CHECK(image.block_bytes() == expected.block_bytes);
         CHECK(image.chunk_bytes() == expected.chunk_bytes);
         CHECK(image.channel(0).level() == expected.level);
 
         // A channel added with another codec keeps the image's block/chunk size, its level follows its codec.
-        image.add_channel(std::span<const uint16_t>(data), width, height, "B", compressed::enums::codec::zstd);
+        image.add_channel(std::span<const uint16_t>(data), width, height, "B", {.codec = compressed::enums::codec::zstd});
         CHECK(image.block_bytes() == expected.block_bytes);
         CHECK(image.chunk_bytes() == expected.chunk_bytes);
         CHECK(image.channel(2).level() == 4);
         CHECK(image.get_decompressed().at(2) == data);
 
         compressed::channel<uint16_t> explicit_channel(
-            std::span<const uint16_t>(data), width, height, codec, uint8_t{2}, 16 * 1024, 512 * 1024
+            std::span<const uint16_t>(data),
+            width,
+            height,
+            {.codec = codec, .level = 2, .block_bytes = 16 * 1024, .chunk_bytes = 512 * 1024}
         );
         CHECK(explicit_channel.block_bytes() == 16 * 1024);
         CHECK(explicit_channel.chunk_bytes() == 512 * 1024);
@@ -1134,10 +1125,40 @@ TEST_CASE("Gpu codecs work with or without a gpu")
             CHECK(std::ranges::equal(decompressed[idx], reference[idx], same_bits));
         }
 
-        auto lazy = compressed::channel<float>::zeros(64, 64, codec);
+        auto lazy = compressed::channel<float>::zeros(64, 64, {.codec = codec});
         CHECK(lazy.codec() == expected);
         std::vector<float> chunk(lazy.chunk_elems(0), 1.0f);
         lazy.set_chunk(0, std::span<const float>(chunk));
         CHECK(lazy.get_decompressed() == std::vector<float>(64 * 64, 1.0f));
     }
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Image constructors reject channel names that do not match the channels")
+{
+    const std::vector<float> data(64 * 16, 1.0f);
+    const std::vector<std::span<const float>> spans = {data, data};
+    CHECK_THROWS_AS(compressed::image<float>(spans, 64, 16, {"R"}), std::invalid_argument);
+    CHECK_NOTHROW(compressed::image<float>(spans, 64, 16, {}));
+}
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("add_channel without a codec takes the image's codec and level")
+{
+    const std::vector<uint16_t> data(64 * 16, 3);
+    compressed::image<uint16_t> image(
+        std::vector<std::span<const uint16_t>>{data},
+        64,
+        16,
+        {"R"},
+        {.codec = compressed::enums::codec::zstd, .level = 2}
+    );
+    image.add_channel(std::span<const uint16_t>(data), 64, 16, "G");
+    CHECK(image.channel(1).codec() == compressed::enums::codec::zstd);
+    CHECK(image.channel(1).level() == 2);
+    CHECK(image.get_decompressed().at(1) == data);
 }

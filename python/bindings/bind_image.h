@@ -37,8 +37,8 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                     size_t,
                     size_t,
                     std::vector<std::string>,
-                    compressed::enums::codec,
-                    std::optional<size_t>,
+                    std::optional<compressed::enums::codec>,
+                    std::optional<uint8_t>,
                     std::optional<size_t>,
                     std::optional<size_t>>(),
                 py::arg("dtype"),
@@ -46,14 +46,15 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                 py::arg("width"),
                 py::arg("height"),
                 py::arg("channel_names") = std::vector<std::string>{},
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
 into compressed_image.Channel instances. The compresion settings can be controlled with 
-the `compression_codec`, `compression_level`, `block_size`, `chunk_size` parameters.
+the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
 
 :param dtype: The dtype of the image data.
 :param channels: List of 2D numpy arrays representing image channels. These should have
@@ -61,21 +62,21 @@ the `compression_codec`, `compression_level`, `block_size`, `chunk_size` paramet
 :param width: Width of the image.
 :param height: Height of the image.
 :param channel_names: Optional list of channel names to assign.
-:param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
+:param codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+:param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
                    tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
                    to the user of the API, the lowest level that can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+:param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
                    - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_size`.
+                   - **Large enough** to saturate available cores when divided by `block_bytes`.
                    
                    These defaults are tuned for good performance on a wide range of systems.
             )doc")
@@ -84,17 +85,18 @@ the `compression_codec`, `compression_level`, `block_size`, `chunk_size` paramet
                     const py::object&,
                     std::filesystem::path,
                     int,
-                    compressed::enums::codec,
-                    std::optional<size_t>,
+                    std::optional<compressed::enums::codec>,
+                    std::optional<uint8_t>,
                     std::optional<size_t>,
                     std::optional<size_t>>(&compressed_py::dynamic_image::read),
                 py::arg("dtype"),
                 py::arg("filepath"), 
                 py::arg("subimage"),
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading 
@@ -114,21 +116,21 @@ with the image metadata.
 :param subimage: The subimage within the image to read. Only relevant for a couple of formats such
                  as tiff or exr. If you need to find out how to read the subimage information from
                  an image please refer to the docs for OpneImageIO.
-:param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
+:param codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+:param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
                    tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
                    to the user of the API, the lowest level that can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+:param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
                    - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_size`.
+                   - **Large enough** to saturate available cores when divided by `block_bytes`.
                    
                    These defaults are tuned for good performance on a wide range of systems.
             )doc")
@@ -139,18 +141,19 @@ with the image metadata.
                     std::filesystem::path,
                     int,
                     std::vector<int>,
-                    compressed::enums::codec,
-                    std::optional<size_t>,
+                    std::optional<compressed::enums::codec>,
+                    std::optional<uint8_t>,
                     std::optional<size_t>,
                     std::optional<size_t>>(&compressed_py::dynamic_image::read),
                 py::arg("dtype"),
                 py::arg("filepath"), 
                 py::arg("subimage"), 
                 py::arg("channel_indices"),
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading 
@@ -172,21 +175,21 @@ with the image metadata.
                  an image please refer to the docs for OpneImageIO.
 :param channel_indices: The indices of the channels to read. These must be valid for the passed image
                         and subimage as otherwise we will throw an exception.
-:param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
+:param codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+:param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
                    tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
                    to the user of the API, the lowest level that can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+:param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
                    - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_size`.
+                   - **Large enough** to saturate available cores when divided by `block_bytes`.
                    
                    These defaults are tuned for good performance on a wide range of systems.
             )doc")
@@ -197,18 +200,19 @@ with the image metadata.
                     std::filesystem::path,
                     int,
                     std::vector<std::string>,
-                    compressed::enums::codec,
-                    std::optional<size_t>,
+                    std::optional<compressed::enums::codec>,
+                    std::optional<uint8_t>,
                     std::optional<size_t>,
                     std::optional<size_t>>(&compressed_py::dynamic_image::read),
                 py::arg("dtype"),
                 py::arg("filepath"), 
                 py::arg("subimage"), 
                 py::arg("channel_names"),
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading 
@@ -230,21 +234,21 @@ with the image metadata.
                  an image please refer to the docs for OpneImageIO.
 :param channel_names: The names of the channels to read. These must be valid for the passed image
                       and subimage as otherwise we will throw an exception.
-:param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
+:param codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_size: The block size used internally in the 3d containers. None (default) uses the codec's
+:param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
                    tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
                    to the user of the API, the lowest level that can be accessed is `chunks`.
-:param chunk_size: Chunk size used internally (next level after blocks). None (default) uses the codec's
+:param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
 
                    This value should be:
                    
                    - **Small enough** to allow efficient partial extraction (e.g., for region-of-interest).
-                   - **Large enough** to saturate available cores when divided by `block_size`.
+                   - **Large enough** to saturate available cores when divided by `block_bytes`.
                    
                    These defaults are tuned for good performance on a wide range of systems.
             )doc")
@@ -255,10 +259,11 @@ with the image metadata.
                 py::arg("format"),
                 py::arg("subimage") = 0,
                 py::arg("channel_names") = std::vector<std::string>{},
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
 it via OpenImageIO without touching the filesystem. This is the in-memory counterpart to `read`.
@@ -268,10 +273,10 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param format: Format/extension hint used to pick the OpenImageIO reader, e.g. "exr" or "png".
 :param subimage: The subimage within the image to read.
 :param channel_names: Channels to read; an empty list (default) reads every channel of the subimage.
-:param compression_codec: Compression codec (default: lz4).
-:param compression_level: Compression level (default: None, the codec's tuned default).
-:param block_size: Block size for compression (None: the codec's tuned default).
-:param chunk_size: Chunk size for compression (None: the codec's tuned default).
+:param codec: Compression codec (default: lz4).
+:param level: Compression level (default: None, the codec's tuned default).
+:param block_bytes: Block size for compression (None: the codec's tuned default).
+:param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
 :returns: The decoded, compressed image.
             )doc")
 
@@ -309,7 +314,7 @@ it might be like this:
                     size_t,
                     size_t,
                     std::optional<std::string>,
-                    compressed::enums::codec,
+                    std::optional<compressed::enums::codec>,
                     std::optional<uint8_t>,
                     std::optional<size_t>,
                     std::optional<size_t>>(&compressed_py::dynamic_image::add_channel),
@@ -317,10 +322,11 @@ it might be like this:
                 py::arg("width"),
                 py::arg("height"),
                 py::arg("name") = std::nullopt,
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Add a channel to the image from the given uncompressed data. Compresses it and stores it in `self.channels`.
 
@@ -328,14 +334,14 @@ Add a channel to the image from the given uncompressed data. Compresses it and s
              as well as having to have the shape of `(height, width)`.
 :param width: The width of the channel, must be the same as the rest of the image.
 :param height: The height of the channel, must be the same as the rest of the image.
-:param compression_codec: Compression codec, defaults to lz4 which is a good compromise 
+:param codec: Compression codec, defaults to lz4 which is a good compromise 
                           between compression ratio and speed usually achieving between 5-10x
                           compression ratios.
-:param compression_level: Compression level (0-9, only used by cpu codecs). None (default) uses the
+:param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
-:param block_size: The block size used internally. None (default) uses the image's block size (the codec's
+:param block_bytes: The block size used internally. None (default) uses the image's block size (the codec's
                    tuned default if the image has no channels yet).
-:param chunk_size: Chunk size used internally. None (default) uses the image's chunk size (the codec's tuned
+:param chunk_bytes: Chunk size used internally. None (default) uses the image's chunk size (the codec's tuned
                    default if the image has no channels yet); all channels of an image must share one chunk size.
             )doc")
 
@@ -454,10 +460,11 @@ underlying channels so it is safe to access these by their logical index.
             .def_static("from_cuda", &compressed_py::dynamic_image::from_cuda,
                 py::arg("arrays"),
                 py::arg("channel_names") = std::vector<std::string>{},
-                py::arg("compression_codec") = compressed::enums::codec::lz4_gpu,
-                py::arg("compression_level") = py::none(),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
-                py::arg("chunk_size") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Construct an image by compressing channels straight from GPU memory: one 2D ``(height, width)`` CuPy array,
 PyTorch cuda tensor or other ``__cuda_array_interface__`` object per channel, all with the same dtype and shape.
@@ -465,7 +472,7 @@ With a gpu codec every channel is compressed on the device in batched calls and 
 
 :param arrays: The CUDA arrays, one per channel.
 :param channel_names: Optional names, one per channel.
-:param compression_codec: The codec, a gpu codec by default.
+:param codec: The codec, a gpu codec by default.
 :return: The compressed image.
             )doc")
 

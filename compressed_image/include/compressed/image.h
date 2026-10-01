@@ -71,391 +71,150 @@ NAMESPACE_COMPRESSED_IMAGE
         /// With a gpu codec every chunk of every channel goes through batched nvcomp calls and the data never leaves
         /// the device; with a cpu codec each channel is downloaded and compressed on the host.
         ///
-        /// \param channels          One device buffer of width * height elements per channel; only read.
-        /// \param width             The width of the image in pixels.
-        /// \param height            The height of the image in pixels.
-        /// \param channel_names     Optional channel names, one per channel.
-        /// \param compression_codec The compression codec, defaults to the gpu lz4 codec.
-        /// \param compression_level The compression level, only used by cpu codecs. nullopt: `get_codec_defaults`.
-        /// \param block_size        The block size of the compressed chunks. nullopt: `get_codec_defaults`.
-        /// \param chunk_size        The chunk size, aligned down to whole scanlines. nullopt: `get_codec_defaults`.
-        /// \param stream            If given, the channels are read only after the work already enqueued on it.
+        /// \param channels      One device buffer of width * height elements per channel; only read.
+        /// \param width         The width of the image in pixels.
+        /// \param height        The height of the image in pixels.
+        /// \param channel_names Optional channel names: none, or one per channel.
+        /// \param compression   How to compress; the codec defaults to `lz4_gpu`.
+        /// \param stream        If given, the channels are read only after the work already enqueued on it.
         ///
-        /// \throws std::invalid_argument if a buffer has the wrong size or is not device memory.
+        /// \throws std::invalid_argument if a buffer has the wrong size or is not device memory, the names do not
+        ///         match the channels, or on invalid `compression` parameters.
         image(
             std::vector<cuda::device_span<const T>> channels,
             size_t width,
             size_t height,
-            const std::vector<std::string>& channel_names = {},
-            enums::codec compression_codec = enums::codec::lz4_gpu,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt,
+            std::vector<std::string> channel_names = {},
+            const params& compression = {},
             std::optional<cudaStream_t> stream = std::nullopt
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            m_channel_names = channel_names.size() == channels.size() ? channel_names : std::vector<std::string>{};
-            const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
-            const auto level = static_cast<uint8_t>(util::ensure_compression_level(
-                compression_level.value_or(defaults.level)));
-            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
+            m_channel_names = validate_channel_names(std::move(channel_names), channels.size());
             for (const auto& channel : channels)
             {
                 cuda::validate_device_span(channel, width * height, "compressed::image");
             }
 
-            compression_codec = detail::effective_codec(compression_codec);
-            if (!enums::is_gpu_codec(compression_codec) || channels.size() < 2)
+            // Resolved once, so a missing gpu warns once rather than once per channel.
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4_gpu);
+            if (!enums::is_gpu_codec(resolved.codec))
             {
                 for (const auto& channel : channels)
                 {
-                    m_channels.emplace_back(channel, width, height, compression_codec, level, block_bytes, chunk_bytes,
-                                            stream);
+                    m_channels.emplace_back(channel, width, height, resolved.as_params(), stream);
                 }
                 return;
             }
-
-            const size_t chunk_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
-            const size_t chunk_elems = chunk_aligned / sizeof(T);
-            std::vector<cuda::device_span<const T>> pieces;
-            std::vector<size_t> first_piece;
-            for (const auto& channel : channels)
+            for (auto& schunk : detail::compress_gpu<T>(
+                     std::span<const cuda::device_span<const T>>(channels),
+                     width,
+                     resolved,
+                     stream
+                 ))
             {
-                first_piece.push_back(pieces.size());
-                for (size_t offset = 0; offset < channel.size(); offset += chunk_elems)
-                {
-                    pieces.push_back(channel.subspan(offset, std::min(chunk_elems, channel.size() - offset)));
-                }
-            }
-            first_piece.push_back(pieces.size());
-
-            const auto context = cuda::make_compression_context<T>(compression_codec, cuda::current_device(),
-                                                                   block_bytes, width);
-            std::vector<cuda::compressed_chunk<T>> chunks;
-            auto compressor = cuda::make_compressor<T>(compression_codec);
-            std::visit(
-                [&](auto& _compressor)
-                {
-                    chunks = _compressor.compress_batch(std::span<const cuda::device_span<const T>>(pieces), context,
-                                                        stream);
-                },
-                compressor
-            );
-            for (size_t idx = 0; idx < channels.size(); ++idx)
-            {
-                detail::schunk<T> schunk(block_bytes, chunk_aligned);
-                schunk.resize(first_piece[idx + 1] - first_piece[idx]);
-                for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
-                {
-                    schunk.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
-                }
-                schunk.validate_chunk_sizes();
-                m_channels.push_back(
-                    NAMESPACE_COMPRESSED_IMAGE::channel<T>(schunk_var<T>(std::move(schunk)), width, height,
-                                                           compression_codec, level)
-                );
+                m_channels.emplace_back(schunk_var<T>(std::move(schunk)), width, height, resolved.as_params());
             }
         }
 
         /// Constructs an image object with the specified channels, dimensions, and optional compression parameters.
         ///
-        /// This constructor creates an image from a given set of channels. The channel names can optionally be specified.
-        /// The image is then compressed using the provided codec and compression level.
-        ///
         /// Example:
         /// \code{.cpp}
         /// std::vector<std::span<const uint8_t>> channels = ...;
-        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, compressed::enums::codec::lz4, 5);
+        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, {.codec = compressed::enums::codec::zstd});
         /// \endcode
         ///
         /// \param channels A vector of spans containing the image channels (each channel is a 2D array of pixel data).
         ///					on construction these will be compressed thus the data can be safely freed after this function.
         /// \param width The width of the image in pixels.
         /// \param height The height of the image in pixels.
-        /// \param channel_names (Optional) A list of channel names, must match the number of channels provided.
-        ///					     If omitted or incorrect, channel names are ignored.
-        /// \param compression_codec (Optional) The codec used for compression, default is `codec::lz4`.
-        /// \param compression_level (Optional) The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \throws std::runtime_error if a channel fails to be inserted.
+        /// \param channel_names Optional channel names: none, or one per channel.
+        /// \param compression How to compress; the codec defaults to `lz4`.
+        ///
+        /// \throws std::invalid_argument if a channel does not hold width * height elements, the names do not match the
+        ///         channels, or on invalid `compression` parameters.
         image(
             std::vector<std::span<const T>> channels,
             size_t width,
             size_t height,
-            const std::vector<std::string>& channel_names = {},
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
+            std::vector<std::string> channel_names = {},
+            const params& compression = {}
         )
         {
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            m_channel_names = channel_names;
-            const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
-            auto comp_level_adjusted = util::ensure_compression_level(
-                compression_level.value_or(defaults.level));
-
-            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
-            if (channel_names.size() != channels.size() && channel_names.size() != 0)
+            m_channel_names = validate_channel_names(std::move(channel_names), channels.size());
+            for (size_t idx = 0; idx < channels.size(); ++idx)
             {
-                std::cout << std::format(
-                    "Invalid channelnames passed to image constructor, required them to match the number of"
-                    " channels in the channels parameter.Expected {} items but instead got {} names. Ignoring channel names",
-                    channels.size(),
-                    channel_names.size()
-                ) << std::endl;
-
-                m_channel_names = {};
-            }
-
-            // On the gpu, compress every chunk of every channel through batched nvcomp calls instead of one call per
-            // channel chunk: small images have a single chunk per channel, so only batching across channels gives
-            // the gpu enough blocks. The chunks are identical to the per-channel path.
-            if (enums::is_gpu_codec(compression_codec) && cuda::is_available() && channels.size() > 1)
-            {
-                const size_t chunk_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_bytes);
-                const size_t chunk_elems = chunk_aligned / sizeof(T);
-                std::vector<std::span<const T>> pieces;
-                std::vector<size_t> first_piece;
-                for (size_t idx = 0; idx < channels.size(); ++idx)
+                if (channels[idx].size() != width * height)
                 {
-                    if (channels[idx].size() != width * height)
-                    {
-                        throw std::runtime_error(
-                            std::format(
-                                "Invalid channel data passed for channel {}. Expected its size to match up to width *"
-                                " height ({} * {}) which would be {:L}. Instead received {:L}",
-                                idx,
-                                width,
-                                height,
-                                width * height,
-                                channels[idx].size()
-                            )
-                        );
-                    }
-                    first_piece.push_back(pieces.size());
-                    for (size_t offset = 0; offset < channels[idx].size(); offset += chunk_elems)
-                    {
-                        pieces.push_back(
-                            channels[idx].subspan(offset, std::min(chunk_elems, channels[idx].size() - offset)));
-                    }
-                }
-                first_piece.push_back(pieces.size());
-
-                const auto context = cuda::make_compression_context<T>(
-                    compression_codec,
-                    cuda::current_device(),
-                    block_bytes,
-                    width
-                );
-                std::vector<cuda::compressed_chunk<T>> chunks;
-                auto compressor = cuda::make_compressor<T>(compression_codec);
-                std::visit(
-                    [&](auto& _compressor)
-                    {
-                        chunks = _compressor.compress_batch(std::span<const std::span<const T>>(pieces), context);
-                    },
-                    compressor
-                );
-
-                for (size_t idx = 0; idx < channels.size(); ++idx)
-                {
-                    detail::schunk<T> schunk(block_bytes, chunk_aligned);
-                    schunk.resize(first_piece[idx + 1] - first_piece[idx]);
-                    for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
-                    {
-                        schunk.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
-                    }
-                    schunk.validate_chunk_sizes();
-                    m_channels.push_back(
-                        NAMESPACE_COMPRESSED_IMAGE::channel<T>(
-                            schunk_var<T>(std::move(schunk)),
+                    throw std::invalid_argument(
+                        std::format(
+                            "Invalid channel data passed for channel {}. Expected its size to match up to width *"
+                            " height ({} * {}) which would be {:L}. Instead received {:L}",
+                            idx,
                             width,
                             height,
-                            compression_codec,
-                            static_cast<uint8_t>(comp_level_adjusted)
+                            width * height,
+                            channels[idx].size()
                         )
                     );
+                }
+            }
+
+            // Resolved once, so a missing gpu warns once rather than once per channel.
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4);
+            // A single channel batches its own chunks (see schunk's constructor), so only several channels gain from
+            // being batched together.
+            if (enums::is_gpu_codec(resolved.codec) && channels.size() > 1)
+            {
+                for (auto& schunk : detail::compress_gpu<T>(
+                         std::span<const std::span<const T>>(channels),
+                         width,
+                         resolved
+                     ))
+                {
+                    m_channels.emplace_back(schunk_var<T>(std::move(schunk)), width, height, resolved.as_params());
                 }
                 return;
             }
-
-            // Iterate all channels and start creating channels for it.
-            size_t channel_idx = 0;
-            for (const auto& _channel : channels)
+            for (const auto& channel : channels)
             {
-                try
-                {
-                    // Generate the channel and append it.
-                    m_channels.push_back(
-                        NAMESPACE_COMPRESSED_IMAGE::channel<T>(
-                            _channel,
-                            width,
-                            height,
-                            compression_codec,
-                            comp_level_adjusted,
-                            block_bytes,
-                            chunk_bytes
-                        )
-                    );
-                }
-                catch (const std::exception& e)
-                {
-                    if (m_channel_names.size() > 0)
-                    {
-                        throw std::runtime_error(
-                            std::format(
-                                "Failed to insert channel '{}' at position {}. Full error: \n{}",
-                                m_channel_names[channel_idx],
-                                channel_idx,
-                                e.what()
-                            )
-                        );
-                    }
-                    else
-                    {
-                        throw std::runtime_error(
-                            std::format(
-                                "Failed to insert channel at position {}. Full error: \n{}",
-                                channel_idx,
-                                e.what()
-                            )
-                        );
-                    }
-                }
-                ++channel_idx;
+                m_channels.emplace_back(channel, width, height, resolved.as_params());
             }
         }
 
-
-        /// Constructs an image object with the specified channels, dimensions, and optional compression parameters.
-        ///
-        /// This constructor creates an image from a given set of channels. The channel names can optionally be specified.
-        /// The image is then compressed using the provided codec and compression level.
-        ///
-        /// Example:
-        /// \code{.cpp}
-        /// std::vector<std::vector<uint8_t>> channels = ...;
-        /// compressed::image<uint8_t> my_image(channels, 1920, 1080, {"r", "g", "b"}, compressed::enums::codec::lz4, 5);
-        /// \endcode
-        ///
-        /// \param channels A vector of vectors containing the image channels (each channel is a 2D array of pixel data).
-        /// \param width The width of the image in pixels.
-        /// \param height The height of the image in pixels.
-        /// \param channel_names (Optional) A list of channel names, must match the number of channels provided.
-        ///					     If omitted or incorrect, channel names are ignored.
-        /// \param compression_codec (Optional) The codec used for compression, default is `codec::lz4`.
-        /// \param compression_level (Optional) The compression level; nullopt uses the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size The size of the blocks stored inside the chunks; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`).
-        /// \param chunk_size The size of each individual chunk; nullopt uses the codec's tuned default
-        ///					  (`get_codec_defaults`). Must be a multiple of sizeof(T).
-        /// \throws std::runtime_error if a channel fails to be inserted.
+        /// Constructs an image from host vectors, see the `std::span` constructor.
         image(
-            std::vector<std::vector<T>> channels,
+            const std::vector<std::vector<T>>& channels,
             size_t width,
             size_t height,
             std::vector<std::string> channel_names = {},
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<size_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
+            const params& compression = {}
         )
+            : image(
+                std::vector<std::span<const T>>(channels.begin(), channels.end()),
+                width,
+                height,
+                std::move(channel_names),
+                compression
+            )
         {
-            _COMPRESSED_PROFILE_FUNCTION();
-            m_width = width;
-            m_height = height;
-            m_channel_names = channel_names;
-            const auto defaults = detail::runtime_codec_defaults(compression_codec);
-            const size_t block_bytes = block_size.value_or(defaults.block_bytes);
-            const size_t chunk_bytes = chunk_size.value_or(defaults.chunk_bytes);
-            auto comp_level_adjusted = util::ensure_compression_level(
-                compression_level.value_or(defaults.level));
-
-            detail::validate_sizes(compression_codec, block_bytes, chunk_bytes);
-            if (channel_names.size() != channels.size() && channel_names.size() != 0)
-            {
-                std::cout << std::format(
-                    "Invalid channelnames passed to image constructor, required them to match the number of"
-                    " channels in the channels parameter.Expected {} items but instead got {} names. Ignoring channel names",
-                    channels.size(),
-                    channel_names.size()
-                ) << std::endl;
-
-                m_channel_names = {};
-            }
-
-            // Iterate all channels and start creating channels for it.
-            size_t channel_idx = 0;
-            for (const auto& _channel : channels)
-            {
-                try
-                {
-                    // Generate the channel and append it.
-                    m_channels.push_back(
-                        NAMESPACE_COMPRESSED_IMAGE::channel<T>(
-                            std::span<const T>(_channel.begin(), _channel.end()),
-                            width,
-                            height,
-                            compression_codec,
-                            comp_level_adjusted,
-                            block_bytes,
-                            chunk_bytes
-                        )
-                    );
-                }
-                catch (const std::exception& e)
-                {
-                    if (m_channel_names.size() > 0)
-                    {
-                        throw std::runtime_error(
-                            std::format(
-                                "Failed to insert channel '{}' at position {}. Full error: \n{}",
-                                m_channel_names[channel_idx],
-                                channel_idx,
-                                e.what()
-                            )
-                        );
-                    }
-                    else
-                    {
-                        throw std::runtime_error(
-                            std::format(
-                                "Failed to insert channel at position {}. Full error: \n{}",
-                                channel_idx,
-                                e.what()
-                            )
-                        );
-                    }
-                }
-                ++channel_idx;
-            }
         }
 
-
-        /// Constructs an image object with the specified channels and dimensions, optionally passing channelnames.
-        ///
-        /// This constructor creates an image from a given set of channels. The channel names can optionally be specified.
-        /// The passed channels should already be compressed::channel instances.
-        ///
+        /// Constructs an image object with the specified channels and dimensions, optionally passing channel names.
         ///
         /// \param channels A vector of compressed::channel instances to initialize the image with.
         /// \param width The width of the image in pixels.
         /// \param height The height of the image in pixels.
-        /// \param channel_names (Optional) A list of channel names, must match the number of channels provided.
-        ///					     If omitted or incorrect, channel names are ignored.
+        /// \param channel_names Optional channel names: none, or one per channel.
+        ///
+        /// \throws std::invalid_argument if a channel's size differs from the image's or the names do not match the
+        ///         channels.
         image(
             std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> channels,
             size_t width,
@@ -466,19 +225,7 @@ NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            m_channel_names = channel_names;
-
-            if (channel_names.size() != channels.size() && channel_names.size() != 0)
-            {
-                std::cout << std::format(
-                    "Invalid channelnames passed to image constructor, required them to match the number of"
-                    " channels in the channels parameter.Expected {} items but instead got {} names. Ignoring channel names",
-                    channels.size(),
-                    channel_names.size()
-                ) << std::endl;
-
-                m_channel_names = {};
-            }
+            m_channel_names = validate_channel_names(std::move(channel_names), channels.size());
 
             size_t counter = 0;
             for (auto& channel : channels)
@@ -1368,75 +1115,29 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param width The width of the channel
         /// \param height The height of the channel
         /// \param name (Optional) Channel name of the channel to be inserted. If no channel names are set this argument is ignored.
-        /// \param compression_codec (Optional) Compression codec to apply to the channel, every channel is allowed to have a different one.
-        /// \param compression_level (Optional) Compression level, defaults to the codec's tuned default (`get_codec_defaults`).
-        /// \param block_size (Optional) Block size, defaults to the image's block size (the codec's default if the
-        ///                   image has no channels yet).
-        /// \param chunk_size (Optional) Chunk size, defaults to the image's chunk size (the codec's default if the
-        ///                   image has no channels yet). All channels of an image must share one chunk size.
+        /// \param compression How to compress. An unset codec takes the image's codec and level (lz4 for an image
+        ///                    without channels); unset block / chunk sizes take the image's, which every channel shares.
         void add_channel(
             std::span<const T> data,
             size_t width,
             size_t height,
             std::optional<std::string> name = std::nullopt,
-            enums::codec compression_codec = enums::codec::lz4,
-            std::optional<uint8_t> compression_level = std::nullopt,
-            std::optional<size_t> block_size = std::nullopt,
-            std::optional<size_t> chunk_size = std::nullopt
+            params compression = {}
         )
         {
-            // Every channel of an image shares one block and chunk size, so a new channel inherits them rather than
-            // taking its (possibly different) codec's defaults.
             if (!m_channels.empty())
             {
-                block_size = block_size.value_or(this->block_bytes());
-                chunk_size = chunk_size.value_or(this->chunk_bytes());
+                const auto& first = m_channels.front();
+                // The level only follows the codec: zstd at lz4's level 9 would be zstd-22, ~200x slower.
+                if (!compression.codec)
+                {
+                    compression.codec = first.codec();
+                    compression.level = compression.level.value_or(first.level());
+                }
+                compression.block_bytes = compression.block_bytes.value_or(this->block_bytes());
+                compression.chunk_bytes = compression.chunk_bytes.value_or(this->chunk_bytes());
             }
-            if (width != this->width())
-            {
-                throw std::invalid_argument(
-                    std::format(
-                        "Cannot add channel '{}' to the image as its width does not match that of the image."
-                        " Expected {:L} pixels but instead got {:L} pixels",
-                        name.value_or(""),
-                        width,
-                        this->width()
-                    )
-                );
-            }
-            if (height != this->height())
-            {
-                throw std::invalid_argument(
-                    std::format(
-                        "Cannot add channel '{}' to the image as its height does not match that of the image."
-                        " Expected {:L} pixels but instead got {:L} pixels",
-                        name.value_or(""),
-                        height,
-                        this->height()
-                    )
-                );
-            }
-
-            if (name.has_value() && m_channel_names.size() == m_channels.size())
-            {
-                m_channel_names.push_back(name.value());
-            }
-            else if (m_channel_names.size() > 0)
-            {
-                m_channel_names.push_back(name.value_or(""));
-            }
-
-            m_channels.push_back(
-                NAMESPACE_COMPRESSED_IMAGE::channel(
-                    std::span<const T>(data.begin(), data.end()),
-                    width,
-                    height,
-                    compression_codec,
-                    compression_level,
-                    block_size,
-                    chunk_size
-                )
-            );
+            this->add_channel(NAMESPACE_COMPRESSED_IMAGE::channel<T>(data, width, height, compression), std::move(name));
         }
 
 
@@ -2052,6 +1753,24 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
+        /// `names` if it is empty or holds one name per channel.
+        ///
+        /// \throws std::invalid_argument otherwise.
+        static std::vector<std::string> validate_channel_names(std::vector<std::string> names, const size_t num_channels)
+        {
+            if (!names.empty() && names.size() != num_channels)
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "Expected no channel names or one per channel ({}), got {} names.",
+                        num_channels,
+                        names.size()
+                    )
+                );
+            }
+            return names;
+        }
+
         struct ring_buffer_slot
         {
             std::vector<util::default_init_vector<T>> deinterleaved_buffer;
@@ -2388,8 +2107,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             std::move(schunks[channel_idx]),
                             spec.width,
                             spec.height,
-                            compression_codec,
-                            comp_level_adjusted
+                            {.codec = compression_codec, .level = comp_level_adjusted}
                         )
                     );
                 }

@@ -31,6 +31,11 @@ namespace
     constexpr size_t s_chunk_size = 65536;
     constexpr size_t s_block_size = 16384;
 
+    compressed::params params_for(const compressed::enums::codec codec)
+    {
+        return {.codec = codec, .level = 9, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size};
+    }
+
     /// Smooth ramp with noise and a sprinkling of raw bit patterns (NaN payloads, -0, denormals for floats).
     template <typename T>
     std::vector<T> make_pattern(const size_t count, const uint32_t seed)
@@ -120,7 +125,7 @@ namespace
         {
             INFO("codec ", compressed::enums::to_string(codec), " type ", typeid(T).name());
             compressed::channel<T> channel(
-                const_span_of(device_source), s_width, s_height, codec, 9, s_block_size, s_chunk_size
+                const_span_of(device_source), s_width, s_height, params_for(codec)
             );
             CHECK(bit_equal(channel.get_decompressed(), source));
 
@@ -166,7 +171,7 @@ namespace
             }
 
             // device -> compressed -> device
-            compressed::image<T> from_device(inputs, s_width, s_height, {}, codec, 9, s_block_size, s_chunk_size);
+            compressed::image<T> from_device(inputs, s_width, s_height, {}, params_for(codec));
             from_device.get_decompressed(std::span<const device_span<T>>(output_spans));
             for (size_t i = 0; i < channels.size(); ++i)
             {
@@ -176,7 +181,7 @@ namespace
 
             // host -> compressed (constant chunks take the host shortcut) -> device (filled on the device)
             std::vector<std::span<const T>> host_spans(channels.begin(), channels.end());
-            compressed::image<T> from_host(host_spans, s_width, s_height, {}, codec, 9, s_block_size, s_chunk_size);
+            compressed::image<T> from_host(host_spans, s_width, s_height, {}, params_for(codec));
             from_host.get_decompressed(std::span<const device_span<T>>(output_spans), cudaStreamPerThread);
             compressed::cuda::cuda_api::instance().stream_synchronize(cudaStreamPerThread);
             for (size_t i = 0; i < channels.size(); ++i)
@@ -235,4 +240,18 @@ TEST_CASE("Device I/O: host memory and wrong sizes are rejected")
     compressed::channel<float> channel(const_span_of(device), s_width, s_height);
     CHECK_THROWS_AS(channel.get_decompressed(device_span<float>(host.data(), host.size())), std::invalid_argument);
     CHECK_THROWS_AS(channel.get_decompressed(device_span<float>(device.get(), host.size() - 1)), std::invalid_argument);
+
+    // The device constructors compress on `gpu_device`, so an invalid one is rejected rather than ignored.
+    const compressed::params invalid_device{
+        .codec = compressed::enums::codec::zstd_gpu,
+        .gpu_device = compressed::cuda::device_count()
+    };
+    CHECK_THROWS_AS(
+        compressed::channel<float>(const_span_of(device), s_width, s_height, invalid_device),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS(
+        compressed::image<float>(std::vector{const_span_of(device)}, s_width, s_height, {}, invalid_device),
+        std::invalid_argument
+    );
 }

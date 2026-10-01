@@ -86,10 +86,7 @@ TEST_CASE("Roundtrip channel creation larger than chunksize")
         std::span<uint8_t>(vec),
         128,
         64,
-        compressed::enums::codec::lz4,
-        9,
-        128,
-        4096
+        {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 128, .chunk_bytes = 4096}
     );
     auto roundtripped = channel.get_decompressed();
 
@@ -104,7 +101,9 @@ TEST_CASE(
 )
 {
     auto vec = std::vector<uint8_t>(50);
-    auto channel = compressed::channel<uint8_t>(std::span<uint8_t>(vec), 10, 5, compressed::enums::codec::blosclz, 9);
+    auto channel = compressed::channel<uint8_t>(
+        std::span<uint8_t>(vec), 10, 5, {.codec = compressed::enums::codec::blosclz, .level = 9}
+    );
 
     CHECK(channel.width() == 10);
     CHECK(channel.height() == 5);
@@ -171,10 +170,7 @@ TEST_CASE("Channel iterate multiple chunks")
         std::span<uint16_t>(vec),
         16,
         8,
-        compressed::enums::codec::lz4,
-        9,
-        64,
-        64
+        {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 64, .chunk_bytes = 64}
     );
 
     size_t count = 0;
@@ -239,7 +235,7 @@ TEST_CASE("Channel iterate across windows")
     SUBCASE("cpu")
     {
         auto channel = compressed::channel<uint32_t>(
-            std::span<uint32_t>(original), width, height, compressed::enums::codec::lz4
+            std::span<uint32_t>(original), width, height, {.codec = compressed::enums::codec::lz4}
         );
         write_through_iterator(channel, modified);
     }
@@ -252,7 +248,7 @@ TEST_CASE("Channel iterate across windows")
             return;
         }
         auto channel = compressed::channel<uint32_t>(
-            std::span<uint32_t>(original), width, height, compressed::enums::codec::zstd_gpu
+            std::span<uint32_t>(original), width, height, {.codec = compressed::enums::codec::zstd_gpu}
         );
         write_through_iterator(channel, modified);
     }
@@ -264,7 +260,7 @@ TEST_CASE("Channel iterate across windows")
             MESSAGE("CUDA unavailable, skipping");
             return;
         }
-        auto channel = compressed::channel<uint32_t>::full(width, height, 7, compressed::enums::codec::zstd_gpu);
+        auto channel = compressed::channel<uint32_t>::full(width, height, 7, {.codec = compressed::enums::codec::zstd_gpu});
         write_through_iterator(channel, modified);
     }
 }
@@ -305,7 +301,7 @@ TEST_CASE("Lazy channels keep the exact bits of their fill value")
 TEST_CASE("get_chunk reads the lazy chunks of a gpu-codec channel")
 {
     // Lazy chunks are cpu chunks whatever the codec, so get_chunk must dispatch on the chunk, not the codec.
-    auto channel = compressed::channel<float>::full(64, 64, 1.5f, compressed::enums::codec::zstd_gpu);
+    auto channel = compressed::channel<float>::full(64, 64, 1.5f, {.codec = compressed::enums::codec::zstd_gpu});
     std::vector<float> chunk(channel.chunk_elems(0));
     channel.get_chunk(0, std::span<float>(chunk));
     CHECK(std::ranges::all_of(chunk, [](const float value) { return value == 1.5f; }));
@@ -327,13 +323,20 @@ TEST_CASE("Invalid block sizes, chunk sizes and gpu devices are rejected")
     )
     {
         return compressed::channel<float>(
-            std::span<const float>(data), width, height, codec, std::nullopt, block_size, chunk_size, gpu_device
+            std::span<const float>(data),
+            width,
+            height,
+            {.codec = codec, .block_bytes = block_size, .chunk_bytes = chunk_size, .gpu_device = gpu_device}
         );
     };
     CHECK_THROWS_AS(make(compressed::enums::codec::lz4, 0, std::nullopt), std::invalid_argument);
     CHECK_THROWS_AS(make(compressed::enums::codec::lz4, std::nullopt, size_t{1} << 31), std::invalid_argument);
     CHECK_THROWS_AS(
-        compressed::channel<float>::full(width, height, 1.0f, compressed::enums::codec::lz4, std::nullopt, 0),
+        compressed::channel<float>(std::span<const float>(data), width, height, {.level = 10}),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS(
+        compressed::channel<float>::full(width, height, 1.0f, {.codec = compressed::enums::codec::lz4, .block_bytes = 0}),
         std::invalid_argument
     );
     // Checked whether the gpu codec runs on the gpu or falls back to its cpu equivalent.
@@ -374,7 +377,7 @@ TEST_CASE("Channel iterators are single-pass, and iterating a const channel comp
     // A lazy channel stays lazy (a few bytes per chunk) until a chunk is compressed back.
     constexpr size_t width = 256;
     auto channel = compressed::channel<float>::zeros(
-        width, 256, compressed::enums::codec::lz4, std::nullopt, std::nullopt, width * sizeof(float) * 16
+        width, 256, {.codec = compressed::enums::codec::lz4, .chunk_bytes = width * sizeof(float) * 16}
     );
     REQUIRE(channel.num_chunks() == 16);
     const auto lazy_bytes = channel.compressed_bytes();
