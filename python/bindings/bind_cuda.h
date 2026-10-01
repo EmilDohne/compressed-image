@@ -386,6 +386,34 @@ the caller having to know which query to run.
 :returns: A multi-line report string.
         )doc");
 
+        py::class_<compressed::cuda::gpu_settings>(cuda, "GpuSettings", R"doc(
+Tuning of the gpu path, see `get_gpu_settings` / `set_gpu_settings`. The defaults were tuned on one
+RTX 5080; lower them to trade speed for VRAM.
+        )doc")
+            .def(py::init<>())
+            .def_readwrite("lanes", &compressed::cuda::gpu_settings::lanes,
+                "Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd) plus about "
+                "3x its batch in device memory.")
+            .def_readwrite("compress_batch_bytes", &compressed::cuda::gpu_settings::compress_batch_bytes,
+                "Input bytes per batched compress call; None: per codec (16-128 MB).")
+            .def_readwrite("decompress_batch_bytes", &compressed::cuda::gpu_settings::decompress_batch_bytes,
+                "Output bytes per batched decompress call.")
+            .def_readwrite("staging_bytes", &compressed::cuda::gpu_settings::staging_bytes,
+                "Bytes of each of the two pinned host staging slots per device and lane; fixed once they exist.");
+
+        cuda.def("get_gpu_settings", &compressed::cuda::get_gpu_settings, R"doc(
+The current gpu settings; each batched call reads them once when it starts.
+
+:returns: A copy: change it and pass it to `set_gpu_settings`.
+        )doc");
+
+        cuda.def("set_gpu_settings", &compressed::cuda::set_gpu_settings, py::arg("settings"), R"doc(
+Change the gpu settings for the calls that start afterwards.
+
+:raises ValueError: for lanes outside 1-4, a zero batch or staging size, or another staging size once the
+                    staging slots exist.
+        )doc");
+
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif

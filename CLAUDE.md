@@ -213,8 +213,9 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   byte at ~8 GB/s); (4) compaction via the `gather` plugin (cub batched memcpy) - ~1000 per-block memcpys cost ~9 ms
   of host time per batch, and **`cudaMemcpyBatchAsync` was no faster** (driver still splits it); (5) batches: zstd/lz4
   128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16 MB; decompression 64 MB. Cost: VRAM (zstd compress ~1-2.2 GB,
-  decompress ~0.5-0.65 GB); knobs `COMPRESSED_GPU_LANES`, `COMPRESSED_GPU_{COMPRESS,DECOMPRESS}_BATCH_MB`,
-  `COMPRESSED_GPU_STAGING_MB` are still env-tunable (marked `ponytail:`) until the VRAM budget is settled.
+  decompress ~0.5-0.65 GB); lanes, batch and staging sizes are `cuda::gpu_settings` (`set_gpu_settings`, Python
+  `cuda.set_gpu_settings`); only the benchmark exe still reads the `COMPRESSED_GPU_LANES`,
+  `COMPRESSED_GPU_{COMPRESS,DECOMPRESS}_BATCH_MB`, `COMPRESSED_GPU_STAGING_MB` env vars (in MB, for `ab_bench --env`).
   **Ceilings now:** zstd compress is nvcomp-kernel bound (~3.7 GB/s per stream, no zstd compression options in
   nvcomp 5); decompress to host is host bound (~3.3-3.5 GB/s for every codec: PCIe + pinned->pageable copy + first-touch
   page faults on fresh output vectors).

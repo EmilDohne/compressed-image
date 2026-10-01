@@ -497,7 +497,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     _COMPRESSED_PROFILE_FUNCTION();
                     if (max_batch_bytes == 0)
                     {
-                        max_batch_bytes = env_batch_bytes("COMPRESSED_GPU_COMPRESS_BATCH_MB", this->batch_bytes());
+                        max_batch_bytes = get_gpu_settings().compress_batch_bytes.value_or(this->batch_bytes());
                     }
 
                     std::vector<gpu_filter> filters = _filters.value_or(this->get_default_filters());
@@ -543,7 +543,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     context.block_size = this->fit_block_size(context.block_size);
                     if (max_batch_bytes == 0)
                     {
-                        max_batch_bytes = this->batch_bytes();
+                        max_batch_bytes = get_gpu_settings().compress_batch_bytes.value_or(this->batch_bytes());
                     }
                     device_guard guard(context.gpu_device);
                     if (stream)
@@ -1000,27 +1000,6 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
 
 
-                /// ponytail: experiment knob (GPU tuning campaign), remove once batch sizes are settled.
-                static size_t env_batch_bytes(const char* name, size_t fallback)
-                {
-                    const char* value = std::getenv(name);
-                    return value && *value ? static_cast<size_t>(std::stoull(value)) << 20 : fallback;
-                }
-
-                /// \brief Batches in flight per device (lanes). Each lane holds its own codec scratch (~420 MB for zstd)
-                /// plus about 3x its batch in device buffers; with two, one lane uploads and filters while the other's
-                /// nvcomp kernels run.
-                /// ponytail: experiment knob (GPU tuning campaign), settle the value once measured.
-                static size_t num_lanes()
-                {
-                    static const size_t lanes = []
-                    {
-                        const char* value = std::getenv("COMPRESSED_GPU_LANES");
-                        return std::clamp<size_t>(value && *value ? std::stoull(value) : 2, 1, 4);
-                    }();
-                    return lanes;
-                }
-
                 /// \brief Serializes the use of one lane (its staging slots and its share of device memory).
                 static std::mutex& lane_mutex(const int device, const size_t lane)
                 {
@@ -1059,7 +1038,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 template <typename Fn>
                 static void run_lanes(const int device, const size_t count, const bool allow_workers, Fn&& fn)
                 {
-                    const size_t lanes = allow_workers ? std::min(num_lanes(), count) : size_t{1};
+                    const size_t lanes = allow_workers ? std::min(get_gpu_settings().lanes, count) : size_t{1};
                     std::atomic<size_t> next{0};
                     std::exception_ptr error;
                     std::mutex error_mutex;
@@ -1156,7 +1135,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     const cudaMemcpyKind download_kind,
                     const bool validate) const
                 {
-                    static const size_t max_batch_bytes = env_batch_bytes("COMPRESSED_GPU_DECOMPRESS_BATCH_MB", size_t{64} << 20);
+                    const size_t max_batch_bytes = get_gpu_settings().decompress_batch_bytes;
                     if (pending.empty())
                     {
                         return;

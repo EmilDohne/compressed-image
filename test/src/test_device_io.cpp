@@ -255,3 +255,49 @@ TEST_CASE("Device I/O: host memory and wrong sizes are rejected")
         std::invalid_argument
     );
 }
+
+
+TEST_CASE("gpu_settings rejects invalid values, and one lane with small batches round-trips")
+{
+    const auto defaults = compressed::cuda::get_gpu_settings();
+    auto settings = defaults;
+    settings.lanes = 0;
+    CHECK_THROWS_AS(compressed::cuda::set_gpu_settings(settings), std::invalid_argument);
+    settings.lanes = 5;
+    CHECK_THROWS_AS(compressed::cuda::set_gpu_settings(settings), std::invalid_argument);
+    settings = defaults;
+    settings.compress_batch_bytes = 0;
+    CHECK_THROWS_AS(compressed::cuda::set_gpu_settings(settings), std::invalid_argument);
+
+    if (!compressed::cuda::is_available())
+    {
+        MESSAGE("CUDA unavailable, skipping the round trip");
+        return;
+    }
+    struct restore_settings
+    {
+        compressed::cuda::gpu_settings settings;
+        ~restore_settings()
+        {
+            compressed::cuda::set_gpu_settings(settings);
+        }
+    } restore{defaults};
+
+    settings = defaults;
+    settings.lanes = 1;
+    settings.compress_batch_bytes = size_t{1} << 20;
+    settings.decompress_batch_bytes = size_t{1} << 20;
+    compressed::cuda::set_gpu_settings(settings);
+    const auto source = make_pattern<float>(s_width * s_height, 99u);
+    const compressed::image<float> image(
+        std::vector<std::span<const float>>{source, source},
+        s_width,
+        s_height,
+        {},
+        {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = s_chunk_size}
+    );
+    for (const auto& decompressed : image.get_decompressed())
+    {
+        CHECK(bit_equal(decompressed, source));
+    }
+}

@@ -53,6 +53,20 @@ class TestCudaAvailability(unittest.TestCase):
         # Compiled in from the headers, so it is known even with nothing installed.
         self.assertGreater(nvcomp[0], 0)
 
+    def test_gpu_settings(self):
+        settings = compressed_image.cuda.get_gpu_settings()
+        original_lanes = settings.lanes
+        settings.lanes = 1
+        compressed_image.cuda.set_gpu_settings(settings)
+        try:
+            self.assertEqual(compressed_image.cuda.get_gpu_settings().lanes, 1)
+        finally:
+            settings.lanes = original_lanes
+            compressed_image.cuda.set_gpu_settings(settings)
+        settings.lanes = 5
+        with self.assertRaises(ValueError):
+            compressed_image.cuda.set_gpu_settings(settings)
+
     def test_filters_available(self):
         filters = compressed_image.cuda.filters_available()
         self.assertEqual(

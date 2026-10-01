@@ -836,6 +836,26 @@ auto main(int argc, char** argv) -> int
     cuda_memory_tracker::initialize();
     compressed::detail::Instrumentor::Get().BeginSession("Benchmarks");
 
+    // The gpu tuning knobs of the A/B campaigns (tools/ab_bench.py --env), in MB.
+    auto gpu_settings = compressed::cuda::get_gpu_settings();
+    if (const auto lanes = env_optional("COMPRESSED_GPU_LANES"))
+    {
+        gpu_settings.lanes = *lanes;
+    }
+    if (const auto mb = env_optional("COMPRESSED_GPU_COMPRESS_BATCH_MB"))
+    {
+        gpu_settings.compress_batch_bytes = *mb << 20;
+    }
+    if (const auto mb = env_optional("COMPRESSED_GPU_DECOMPRESS_BATCH_MB"))
+    {
+        gpu_settings.decompress_batch_bytes = *mb << 20;
+    }
+    if (const auto mb = env_optional("COMPRESSED_GPU_STAGING_MB"))
+    {
+        gpu_settings.staging_bytes = *mb << 20;
+    }
+    compressed::cuda::set_gpu_settings(gpu_settings);
+
     const auto images = get_images();
 
     register_all_permutations<uint8_t, uint16_t, uint32_t, Imath::half, float>(images);

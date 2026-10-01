@@ -25,9 +25,13 @@ pinned_staging
 #include <cstdlib>
 #include <cstring>
 #include <execution>
+#include <format>
 #include <memory>
+#include <mutex>
 #include <numeric>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -414,6 +418,84 @@ NAMESPACE_COMPRESSED_IMAGE
             return cuda_host_ptr<T>(static_cast<T*>(raw));
         }
 
+        /// \brief Tuning of the gpu path: the batches in flight and the batch and staging sizes.
+        ///
+        /// ponytail: the defaults were tuned on one RTX 5080 (Sept 2026); make them per device if multi-gpu machines
+        /// need different VRAM budgets.
+        struct gpu_settings
+        {
+            /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd) plus about 3x its
+            /// batch in device memory; with two, one batch uploads and filters while the other's kernels run.
+            size_t lanes = 2;
+            /// Input bytes per batched compress call; unset: per codec (zstd/lz4 128 MB, snappy/deflate/gdeflate
+            /// 64 MB, cascaded 16 MB).
+            std::optional<size_t> compress_batch_bytes;
+            /// Output bytes per batched decompress call.
+            size_t decompress_batch_bytes = size_t{64} << 20;
+            /// Bytes of each of the two pinned host staging slots per device and lane. Fixed once the first slots are
+            /// allocated: they live for the rest of the process.
+            size_t staging_bytes = size_t{16} << 20;
+        };
+
+        namespace detail
+        {
+            struct gpu_settings_state
+            {
+                std::mutex mutex;
+                gpu_settings settings;
+                bool staging_allocated = false;
+            };
+
+            inline gpu_settings_state& gpu_settings_storage()
+            {
+                static gpu_settings_state state;
+                return state;
+            }
+
+            /// The staging size for new staging slots, which fixes it (the slots are never freed).
+            inline size_t fix_staging_bytes()
+            {
+                auto& state = gpu_settings_storage();
+                std::scoped_lock lock(state.mutex);
+                state.staging_allocated = true;
+                return state.settings.staging_bytes;
+            }
+        } // namespace detail
+
+        /// \brief The current gpu settings; each batched call reads them once when it starts.
+        inline gpu_settings get_gpu_settings()
+        {
+            auto& state = detail::gpu_settings_storage();
+            std::scoped_lock lock(state.mutex);
+            return state.settings;
+        }
+
+        /// \brief Change the gpu settings for the calls that start afterwards.
+        ///
+        /// \throws std::invalid_argument for lanes outside 1-4, a zero batch or staging size, or another staging size
+        ///         once the staging slots exist.
+        inline void set_gpu_settings(const gpu_settings& settings)
+        {
+            if (settings.lanes < 1 || settings.lanes > 4)
+            {
+                throw std::invalid_argument(std::format("gpu_settings: lanes must be in [1, 4], got {}.", settings.lanes));
+            }
+            if (settings.compress_batch_bytes == size_t{0} || settings.decompress_batch_bytes == 0 ||
+                settings.staging_bytes == 0)
+            {
+                throw std::invalid_argument("gpu_settings: the batch and staging sizes must be greater than zero.");
+            }
+            auto& state = detail::gpu_settings_storage();
+            std::scoped_lock lock(state.mutex);
+            if (state.staging_allocated && settings.staging_bytes != state.settings.staging_bytes)
+            {
+                throw std::invalid_argument(
+                    "gpu_settings: the staging size cannot change once the staging slots are allocated."
+                );
+            }
+            state.settings = settings;
+        }
+
         /// \brief Two persistent pinned slots per device for pipelined copies between pageable host memory and the gpu.
         ///
         /// A pageable cudaMemcpyAsync makes the calling thread stage every byte through a driver buffer (~8 GB/s
@@ -562,9 +644,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             pinned_staging()
             {
-                // ponytail: experiment knob (GPU tuning campaign), fix the size once measured.
-                const char* env = std::getenv("COMPRESSED_GPU_STAGING_MB");
-                m_slot_bytes = (env && *env ? static_cast<size_t>(std::stoull(env)) : size_t{16}) << 20;
+                m_slot_bytes = detail::fix_staging_bytes();
                 for (auto& s : m_slots)
                 {
                     void* raw = nullptr;
