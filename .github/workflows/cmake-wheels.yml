@@ -7,8 +7,7 @@
 # All three install the same `compressed_image` package; the gpu ones bundle cudart, nvcomp
 # and the filter kernels so users need nothing but an nvidia driver.
 #
-# The gpu variants cost a toolkit install per job, so pushes and pull requests only build
-# the cpu wheels; releases and manual runs build everything.
+# Every run builds all three; a manual run can pick a subset.
 name: Python Wheels
 
 on:
@@ -40,12 +39,10 @@ jobs:
     - id: select
       shell: bash
       run: |
-        if [ "${{ github.event_name }}" = "release" ]; then
-          requested="cpu,cu12,cu13"
-        elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
           requested="${{ github.event.inputs.variants }}"
         else
-          requested="cpu"
+          requested="cpu,cu12,cu13"
         fi
         # "cpu, cu12" -> ["cpu","cu12"]
         json=$(echo "$requested" | tr -d ' ' | jq -R -c 'split(",") | map(select(length > 0)) | unique')
