@@ -59,15 +59,15 @@ NAMESPACE_COMPRESSED_IMAGE
     {
         /// Unset: `lz4` for host data, `lz4_gpu` for device data; `image::add_channel` uses the image's codec. A gpu
         /// codec without a usable gpu falls back to its cpu equivalent (with a warning).
-        std::optional<enums::codec> codec;
+        std::optional<enums::codec> codec{};
         /// 0-9, only used by the cpu codecs; anything above 9 throws std::invalid_argument. Note that an integer above
         /// 255 wraps when converted to uint8_t.
-        std::optional<uint8_t> level;
+        std::optional<uint8_t> level{};
         /// The size of the blocks inside a chunk, in bytes.
-        std::optional<size_t> block_bytes;
+        std::optional<size_t> block_bytes{};
         /// The size of a chunk in bytes, aligned down to whole scanlines; a multiple of sizeof(T).
-        std::optional<size_t> chunk_bytes;
+        std::optional<size_t> chunk_bytes{};
         /// The gpu to compress on, only used by the gpu codecs; unset: the calling thread's current device.
-        std::optional<int> gpu_device;
+        std::optional<int> gpu_device{};
     };
 } // NAMESPACE_COMPRESSED_IMAGE

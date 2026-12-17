@@ -55,7 +55,7 @@ namespace
             {
                 uint16_t bits = (i % 97 == 0) ? static_cast<uint16_t>(0x7E00 + (state & 0x1F))
                     : static_cast<uint16_t>(0x3C00 + (i % 2048) + (state & 0x7));
-                std::memcpy(&data[i], &bits, sizeof(T));
+                std::memcpy(static_cast<void*>(&data[i]), &bits, sizeof(T));
             }
             else
             {
@@ -77,7 +77,7 @@ namespace
         {
             T value{};
             const uint32_t bits = 0x3F81'0203u;
-            std::memcpy(&value, &bits, sizeof(T));
+            std::memcpy(static_cast<void*>(&value), &bits, sizeof(T));
             return value;
         }
     }

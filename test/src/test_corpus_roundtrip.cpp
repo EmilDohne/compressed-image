@@ -92,7 +92,7 @@ namespace
         for (size_t i = 0; i < input.size(); ++i)
         {
             const Bits b = (i % 3 == 0) ? static_cast<Bits>(i) : bits[i % bits.size()];
-            std::memcpy(&input[i], &b, sizeof(T));
+            std::memcpy(static_cast<void*>(&input[i]), &b, sizeof(T));
         }
 
         for (const auto codec : {
@@ -266,7 +266,7 @@ namespace
                 case 1: bits = static_cast<U>(i / 7); break;
                 default: bits = static_cast<U>((i % row_stride) * 3); break;
                 }
-                std::memcpy(&input[i], &bits, sizeof(T));
+                std::memcpy(static_cast<void*>(&input[i]), &bits, sizeof(T));
             }
             inputs.push_back(std::move(input));
         }

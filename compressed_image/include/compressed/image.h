@@ -46,15 +46,15 @@ NAMESPACE_COMPRESSED_IMAGE
         int subimage = 0;
         /// The channels to read, in any order; the image keeps them in the file's order. Empty reads every channel.
         /// Exclusive with `channel_indices`.
-        std::vector<std::string> channel_names;
+        std::vector<std::string> channel_names{};
         /// The channels to read by their index in the file. Exclusive with `channel_names`.
-        std::vector<int> channel_indices;
+        std::vector<int> channel_indices{};
         /// If set, called on every band of every channel after it is read and before it is compressed (e.g. a colour
         /// conversion), as `postprocess(channel index in the file, the band's pixels)`. A band is whole scanlines of
         /// one channel: one chunk row with a cpu codec, about 32 MB across the channels read together with a gpu
         /// codec. It runs on worker threads, at most two calls at once on different bands, so it must be thread-safe;
         /// an exception it throws propagates out of `read`.
-        std::function<void(size_t, std::span<T>)> postprocess;
+        std::function<void(size_t, std::span<T>)> postprocess{};
     };
 
     /// Compressed Image representation with easy access to different channels. Internally functions very similar to an NDArray

@@ -73,12 +73,12 @@ NAMESPACE_COMPRESSED_IMAGE
             >
         {
             /// Bring the gpu_container and cpu_container using declarations into this struct
-            using detail::schunk_mixin<
+            using typename detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
                 detail::lazy_chunk<T, detail::cpu_chunk>
             >::gpu_container;
-            using detail::schunk_mixin<
+            using typename detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
                 detail::lazy_chunk<T, detail::cpu_chunk>

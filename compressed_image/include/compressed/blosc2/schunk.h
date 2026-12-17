@@ -23,8 +23,8 @@ NAMESPACE_COMPRESSED_IMAGE
         struct schunk final :
             public detail::schunk_mixin<T>
         {
-            using detail::schunk_mixin<T>::gpu_container;
-            using detail::schunk_mixin<T>::cpu_container;
+            using typename detail::schunk_mixin<T>::gpu_container;
+            using typename detail::schunk_mixin<T>::cpu_container;
 
             using detail::schunk_mixin<T>::chunk_bytes;
             using detail::schunk_mixin<T>::chunk;

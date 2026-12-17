@@ -1,4 +1,4 @@
-﻿/*
+/*
 Entry point for the various compressors of nvcomp
 */
 
@@ -1627,7 +1627,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         cudaMemcpyHostToDevice
                     );
 
-                    return std::move(device_buffer);
+                    return device_buffer;
                 }
 
                 /// \brief Compute a vector of all the block sizes of the uncompressed data.
