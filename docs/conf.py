@@ -95,3 +95,20 @@ autodoc_member_order = 'bysource'
 
 # -- Breathe configuration ---------------------------------------------------
 breathe_default_project = "CompressedImage"
+
+
+# pybind11 lists every overload's signature in the docstring of an overloaded function; a keyword-only marker in
+# one (`*, codec=...`) reads to docutils as an unterminated emphasis. Render those signature lines literally.
+import re
+
+_OVERLOAD_SIGNATURE = re.compile(r"^\d+\. \w+\(")
+
+
+def _escape_overload_signatures(app, what, name, obj, options, lines):
+    for idx, line in enumerate(lines):
+        if _OVERLOAD_SIGNATURE.match(line):
+            lines[idx] = line.replace("*", r"\*")
+
+
+def setup(app):
+    app.connect("autodoc-process-docstring", _escape_overload_signatures)
