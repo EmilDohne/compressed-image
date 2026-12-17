@@ -138,6 +138,18 @@ jobs:
         method: network
         sub-packages: ${{ matrix.sub-packages }}
 
+    # -T v143 makes MSBuild look for the CUDA integration in the v143 toolset's folder (VC\v170), but the installer
+    # only fills Visual Studio 2026's own (VC\v180): copy it over.
+    - name: CUDA MSBuild integration for the v143 toolset
+      if: matrix.toolset == 'v143'
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+        $dst = Join-Path $vs 'MSBuild\Microsoft\VC\v170\BuildCustomizations'
+        New-Item -ItemType Directory -Force $dst | Out-Null
+        Copy-Item "$env:CUDA_PATH\extras\visual_studio_integration\MSBuildExtensions\*" $dst -Force
+        Get-ChildItem $dst
+
     - name: Restore vcpkg cache
       id: vcpkg-cache
       uses: TAServers/vcpkg-cache@v3

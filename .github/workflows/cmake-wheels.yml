@@ -162,8 +162,8 @@ jobs:
             VCPKG_BINARY_SOURCES="clear;files,/output/.vcpkg-cache,readwrite"
             CUDAToolkit_ROOT=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}
             CUDACXX=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}/bin/nvcc
-        CC: gcc-13
-        CXX: g++-13
+        # No CC/CXX here: they would apply to the native macOS / windows builds too (gcc cannot parse the macOS 26
+        # SDK headers); each platform uses its default compiler (manylinux's gcc toolset, AppleClang, MSVC).
         CIBW_ARCHS: auto64
         MACOSX_DEPLOYMENT_TARGET: 14.0
         CIBW_BUILD: "${{ matrix.python }}-*"
@@ -179,6 +179,8 @@ jobs:
         CIBW_BEFORE_ALL_LINUX: |
             dnf install -y zip
             dnf install -y unzip
+            # vcpkg's openssl (an OpenImageIO dependency) needs perl's IPC::Cmd and the kernel headers.
+            dnf install -y perl-IPC-Cmd kernel-headers
             echo "Copying vcpkg cache into container..."
             mkdir -p /output/.vcpkg-cache
             if [ -d /host${{ github.workspace }}/.vcpkg-cache ]; then
