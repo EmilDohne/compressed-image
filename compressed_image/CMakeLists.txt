@@ -32,6 +32,13 @@ if (MSVC)
     target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX)
 endif ()
 
+# Apple's libc++ only offers the parallel algorithms (std::execution::par) behind -fexperimental-library, for
+# compiling and for linking libc++experimental.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    target_compile_options(compressed_image INTERFACE -fexperimental-library)
+    target_link_options(compressed_image INTERFACE -fexperimental-library)
+endif ()
+
 # OpenImageIO is optional: without it the headers compile without read()/write().
 if (COMPRESSED_IMAGE_HAVE_OIIO)
     target_link_libraries(compressed_image INTERFACE OpenImageIO::OpenImageIO)
@@ -49,6 +56,11 @@ if (COMPRESSED_IMAGE_EXTENDED_WARNINGS)
                 -Werror
                 -Wextra
         )
+        # libc++'s libdispatch backend of the parallel algorithms makes clang's optimizer remark "loop not vectorized"
+        # from inside the SDK headers; optimizer remarks ignore system-header suppression, so -Werror would fail on them.
+        if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(compressed_image INTERFACE -Wno-pass-failed)
+        endif ()
     elseif (CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
         target_compile_options(
                 compressed_image
