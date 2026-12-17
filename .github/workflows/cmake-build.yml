@@ -120,7 +120,9 @@ jobs:
              compilercxx: g++-13
              multiline-separator: \
              sub-packages: '["nvcc", "cudart-dev", "crt", "cccl"]'
-           - os: windows-latest
+           # windows-2022 (MSVC 14.4x), not windows-latest: its MSVC 14.52 crashes nvcc's cudafe++ (0xC0000005) in
+           # CMake's CUDA compiler check; CUDA 13.3 does not support that toolset yet.
+           - os: windows-2022
              compiler: msvc
              compilercxx: msvc
              multiline-separator: "`"

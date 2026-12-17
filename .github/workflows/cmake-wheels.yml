@@ -85,7 +85,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # windows-2022 (MSVC 14.4x), not windows-latest: its MSVC 14.52 crashes nvcc's cudafe++, which CUDA
+        # 12.9 / 13.3 do not support yet.
+        os: [ubuntu-latest, windows-2022, macos-latest]
         python: [cp39, cp310, cp311, cp312, cp313]
         variant: ${{ fromJSON(needs.variants.outputs.variants) }}
         exclude:
@@ -129,7 +131,7 @@ jobs:
     # there). Only the pieces the build needs - nvcc for the filter kernels, cudart for the
     # headers and the dll we ship - not the multi-GB full install.
     - name: Install CUDA toolkit (windows)
-      if: matrix.os == 'windows-latest' && matrix.variant != 'cpu'
+      if: matrix.os == 'windows-2022' && matrix.variant != 'cpu'
       uses: Jimver/cuda-toolkit@v0.2.36
       with:
         cuda: ${{ matrix.cuda }}
