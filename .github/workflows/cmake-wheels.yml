@@ -137,7 +137,7 @@ jobs:
     # Rewrites the project name in pyproject.toml (PEP 621 forbids a dynamic name) and
     # exports SKBUILD_CMAKE_DEFINE / COMPRESSED_IMAGE_WHEEL_VARIANT for the build.
     - name: Select wheel variant
-      run: python tools/wheel_variant.py ${{ matrix.variant }} --github
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/wheel_variant.py ${{ matrix.variant }} --github
       shell: bash
 
     - name: Restore vcpkg cache
@@ -179,8 +179,9 @@ jobs:
         CIBW_BEFORE_ALL_LINUX: |
             dnf install -y zip
             dnf install -y unzip
-            # vcpkg's openssl (an OpenImageIO dependency) needs perl's IPC::Cmd and the kernel headers.
-            dnf install -y perl-IPC-Cmd kernel-headers
+            # vcpkg's openssl (an OpenImageIO dependency) runs perl's Configure, which needs core modules the bare
+            # perl-interpreter lacks (IPC::Cmd, ...): the full `perl` metapackage has them all. Plus kernel headers.
+            dnf install -y perl kernel-headers
             echo "Copying vcpkg cache into container..."
             mkdir -p /output/.vcpkg-cache
             if [ -d /host${{ github.workspace }}/.vcpkg-cache ]; then
@@ -209,7 +210,8 @@ jobs:
         ls -la ${{ steps.vcpkg-cache.outputs.path }}
 
     - name: Restore pyproject.toml
-      run: python tools/wheel_variant.py --restore
+      # python3: after cibuildwheel the macOS runners may have no `python` on PATH; windows has only `python`.
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/wheel_variant.py --restore
       shell: bash
 
     - name: Verify clean directory
