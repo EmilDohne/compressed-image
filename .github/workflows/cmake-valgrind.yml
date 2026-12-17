@@ -70,10 +70,15 @@ jobs:
             --config ${{env.BUILD_TYPE}} \
             --parallel $(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)
       
+    # Without the "Read compressed file ..." tests: they spend ~95% of the suite's time (2.5 minutes natively) in
+    # OpenEXR's decoder, which under valgrind (one thread, Debug) runs past the 6 hour job limit. The sanitizer job runs
+    # them. The rest of the suite takes seconds natively.
     - name: Run Valgrind
+      timeout-minutes: 120
       working-directory: ${{github.workspace}}/build/test
       run: |
         sudo apt-get update
         sudo apt-get install -y valgrind
-        valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./compressed_image_test
+        valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=1 \
+            ./compressed_image_test "--test-case-exclude=Read compressed*"
       continue-on-error: false
