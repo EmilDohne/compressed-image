@@ -7,6 +7,10 @@
     {
       "name": "openimageio",
       "version": "3.0.9.1"
+    },
+    {
+      "name": "fmt",
+      "version": "11.2.0"
     }
   ]
 }
