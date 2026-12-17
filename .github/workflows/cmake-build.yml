@@ -115,13 +115,15 @@ jobs:
              compilercxx: g++-13
              multiline-separator: \
              sub-packages: '["nvcc", "cudart-dev", "crt", "cccl"]'
-           # windows-2022 (MSVC 14.4x), not windows-latest: its MSVC 14.52 crashes nvcc's cudafe++ (0xC0000005) in
-           # CMake's CUDA compiler check; CUDA 13.3 does not support that toolset yet.
-           - os: windows-2022
+           # The image's default MSVC (14.52) crashes nvcc's cudafe++ (0xC0000005); CUDA 13.3 does not support it
+           # yet. The image also installs the v143 toolset (MSVC 14.44), selected with -T. From CUDA 13 on cicc is
+           # in its own nvvm sub-package (on linux apt pulls it in with nvcc).
+           - os: windows-latest
              compiler: msvc
              compilercxx: msvc
              multiline-separator: "`"
-             sub-packages: '["nvcc", "crt", "cudart", "thrust", "visual_studio_integration"]'
+             toolset: v143
+             sub-packages: '["nvcc", "nvvm", "crt", "cudart", "thrust", "visual_studio_integration"]'
 
     steps:
     - uses: actions/checkout@v4
@@ -158,6 +160,7 @@ jobs:
             -DCOMPRESSED_IMAGE_EXTENDED_WARNINGS=ON ${{ matrix.multiline-separator}}
             -DCOMPRESSED_IMAGE_BUILD_TESTS=ON       ${{ matrix.multiline-separator}}
             -DCOMPRESSED_IMAGE_GPU_VARIANT=cu13     ${{ matrix.multiline-separator}}
+            ${{ matrix.toolset && format('-T {0}', matrix.toolset) }} ${{ matrix.multiline-separator}}
             -DCMAKE_CUDA_ARCHITECTURES=all-major
 
     - name: Build ${{ matrix.os }}
