@@ -17,7 +17,10 @@ Note: This expects windows/linux as it is part of the cuda subfolder which only 
 #include <windows.h>
 #else
 #include <dlfcn.h>
-// For dlinfo/link_map, used to report which file a library was actually resolved from.
+#endif
+#if defined(__linux__)
+// For dlinfo/link_map, used to report which file a library was actually resolved from (linux only, as is
+// their use below; macOS has neither).
 #include <link.h>
 #endif
 
