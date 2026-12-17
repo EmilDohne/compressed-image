@@ -82,6 +82,19 @@ jobs:
     name: ${{ matrix.variant }} wheel ${{ matrix.python }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     needs: [variants]
+    # Toolkit versions per gpu variant, read as `fromJSON(env.CUDA_TOOLKITS)[matrix.variant]` (empty for cpu).
+    # `cuda` is what Jimver/cuda-toolkit installs on windows, `short`/`dnf` address the rhel packages + install
+    # dir inside the manylinux container; the pinned cudart shipped in the wheel is the one from this toolkit
+    # (cmake/setup_cuda.cmake). 12.x ships the crt headers inside nvcc, from 13 on crt is its own sub-package;
+    # thrust brings the cccl headers nvcc needs. Not matrix `include` entries: one whose variant is not in this
+    # run's matrix (cpu-only on pushes and pull requests) becomes a job of its own without os or python, and its
+    # empty runs-on fails the whole workflow before any wheel builds.
+    env:
+      CUDA_TOOLKITS: >-
+        {"cu12": {"cuda": "12.9.1", "short": "12.9", "dnf": "12-9",
+                  "win_subpackages": ["nvcc", "cudart", "thrust", "visual_studio_integration"]},
+         "cu13": {"cuda": "13.3.1", "short": "13.3", "dnf": "13-3",
+                  "win_subpackages": ["nvcc", "crt", "cudart", "thrust", "visual_studio_integration"]}}
     strategy:
       fail-fast: false
       matrix:
@@ -95,23 +108,6 @@ jobs:
           - {os: macos-latest, variant: cu12}
           - {os: macos-latest, variant: cu13}
           - {os: macos-latest, python: cp39}
-        include:
-          # Toolkit versions per gpu variant. `cuda` is what Jimver/cuda-toolkit installs on
-          # windows, `cuda_short`/`cuda_dnf` address the rhel packages + install dir inside the
-          # manylinux container. The pinned cudart shipped in the wheel is the one from this
-          # toolkit (cmake/setup_cuda.cmake).
-          - variant: cu12
-            cuda: "12.9.1"
-            cuda_short: "12.9"
-            cuda_dnf: "12-9"
-            # 12.x ships the crt headers inside nvcc; thrust brings the cccl headers nvcc needs.
-            cuda_win_subpackages: '["nvcc", "cudart", "thrust", "visual_studio_integration"]'
-          - variant: cu13
-            cuda: "13.3.1"
-            cuda_short: "13.3"
-            cuda_dnf: "13-3"
-            # From 13 on crt is its own sub-package.
-            cuda_win_subpackages: '["nvcc", "crt", "cudart", "thrust", "visual_studio_integration"]'
 
     steps:
     - uses: actions/checkout@v4
@@ -134,9 +130,9 @@ jobs:
       if: matrix.os == 'windows-2022' && matrix.variant != 'cpu'
       uses: Jimver/cuda-toolkit@v0.2.36
       with:
-        cuda: ${{ matrix.cuda }}
+        cuda: ${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].cuda }}
         method: network
-        sub-packages: ${{ matrix.cuda_win_subpackages }}
+        sub-packages: ${{ toJSON(fromJSON(env.CUDA_TOOLKITS)[matrix.variant].win_subpackages) }}
 
     # Rewrites the project name in pyproject.toml (PEP 621 forbids a dynamic name) and
     # exports SKBUILD_CMAKE_DEFINE / COMPRESSED_IMAGE_WHEEL_VARIANT for the build.
@@ -164,8 +160,8 @@ jobs:
         CIBW_ENVIRONMENT_LINUX: >
             VCPKG_FEATURE_FLAG="binarycaching"
             VCPKG_BINARY_SOURCES="clear;files,/output/.vcpkg-cache,readwrite"
-            CUDAToolkit_ROOT=/usr/local/cuda-${{ matrix.cuda_short }}
-            CUDACXX=/usr/local/cuda-${{ matrix.cuda_short }}/bin/nvcc
+            CUDAToolkit_ROOT=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}
+            CUDACXX=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}/bin/nvcc
         CC: gcc-13
         CXX: g++-13
         CIBW_ARCHS: auto64
@@ -191,14 +187,14 @@ jobs:
                 echo "Copied $COUNT binary caches"
             fi
             if [ "${{ matrix.variant }}" != "cpu" ]; then
-                echo "Installing CUDA ${{ matrix.cuda_short }} toolkit..."
+                echo "Installing CUDA ${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }} toolkit..."
                 curl -sSL -o /etc/yum.repos.d/cuda-rhel9.repo \
                     https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/cuda-rhel9.repo
                 dnf install -y \
-                    cuda-nvcc-${{ matrix.cuda_dnf }} \
-                    cuda-cudart-devel-${{ matrix.cuda_dnf }} \
-                    cuda-cccl-${{ matrix.cuda_dnf }}
-                /usr/local/cuda-${{ matrix.cuda_short }}/bin/nvcc --version
+                    cuda-nvcc-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].dnf }} \
+                    cuda-cudart-devel-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].dnf }} \
+                    cuda-cccl-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].dnf }}
+                /usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}/bin/nvcc --version
             fi
 
     # Since in the previous step we cached our dependencies into /output/.vcpkg-cache, we now restore this into
