@@ -4,8 +4,8 @@ import subprocess, os, sys
 # This is for local development: autodoc can only document the python bindings if it
 # can import them, and a local cmake build stages an importable package inside the build
 # tree. Discovery is shared with the repo-root conftest.py so the two cannot drift apart.
-# On Read the Docs and in CI this finds nothing and is a no-op - there the bindings come
-# from PyPI via docs/requirements.txt.
+# CI (.github/workflows/docs.yml) builds the bindings into build/python the same way. On
+# Read the Docs this finds nothing and is a no-op: there they come from PyPI (docs/requirements.txt).
 import importlib.util
 
 _repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -89,7 +89,7 @@ suppress_warnings = ['duplicate_declaration.cpp']
 # sphinx emits 'autodoc: failed to import' warnings. Those warnings carry no
 # subtype, so suppress_warnings cannot filter them - which is why -W is opt-in via
 # COMPRESSED_IMAGE_DOCS_WARNINGS_AS_ERRORS (docs/CMakeLists.txt) and is only turned
-# on where the bindings are installed (CI and Read the Docs both pip-install them).
+# on where the bindings are installed (CI builds them, Read the Docs pip-installs them).
 
 autodoc_member_order = 'bysource'
 

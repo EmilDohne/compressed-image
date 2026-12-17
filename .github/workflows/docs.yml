@@ -20,6 +20,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        submodules: 'recursive'
 
     - name: Install doxygen
       run: |
@@ -30,15 +32,43 @@ jobs:
       with:
         python-version: "3.12"
 
-    # This installs `compressed-image` from PyPI (see docs/requirements.txt), which is
-    # what makes sphinx.ext.autodoc able to import the module. It is the same thing
-    # Read the Docs does - the python half of the API reference therefore describes the
-    # last release rather than this checkout.
+    # docs/requirements.txt also pulls `compressed-image` from PyPI for Read the Docs. Here it
+    # is removed again: the python reference documents this checkout's bindings, built below.
     - name: Install python dependencies
-      run: python -m pip install -r docs/requirements.txt
+      run: |
+        python -m pip install -r docs/requirements.txt
+        python -m pip uninstall -y compressed-image
 
-    # Mirrors what docs/CMakeLists.txt does, without needing vcpkg/OpenImageIO/CUDA:
-    # doxygen only ever reads the headers, and sphinx only ever reads doxygen's XML.
+    - name: Restore vcpkg cache
+      id: vcpkg-cache
+      uses: TAServers/vcpkg-cache@v3
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+        prefix: docs_ubuntu-24.04_vcpkg
+
+    # The cpu variant of the bindings, staged importable at build/python/compressed_image, which
+    # docs/conf.py puts on sys.path (python/dev_path.py). No CUDA toolkit needed.
+    - name: Build python bindings
+      env:
+        VCPKG_FEATURE_FLAGS: "binarycaching"
+        VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
+        CC: gcc-13
+        CXX: g++-13
+      run: |
+        cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF \
+            -DCOMPRESSED_IMAGE_USE_VCPKG=ON \
+            -DCOMPRESSED_IMAGE_BUILD_PYTHON=ON \
+            -DCOMPRESSED_IMAGE_GPU_VARIANT=cpu \
+            -DPython_EXECUTABLE="$(which python)" \
+            -DPYTHON_EXECUTABLE="$(which python)"
+        cmake --build build --target compressed_image_py --parallel "$(nproc)"
+        # Fail here, not as empty autodoc pages, if the staged package does not import.
+        PYTHONPATH=build/python python -c "import compressed_image; print(compressed_image.__file__)"
+
+    # Mirrors what docs/CMakeLists.txt does: doxygen only ever reads the headers, and sphinx only
+    # ever reads doxygen's XML.
     - name: Generate doxygen XML
       run: |
         mkdir -p build/docs
