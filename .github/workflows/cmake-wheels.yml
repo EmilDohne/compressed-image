@@ -274,8 +274,8 @@ jobs:
   # workflow is scoped to every project that lists it as a publisher, so `compressed-image`,
   # `compressed-image-cu12` and `compressed-image-cu13` each need this workflow registered
   # as their trusted publisher on pypi.org; each wheel then lands in the project its
-  # metadata names. The publisher entries name this file (wheels.yml): rename it and they
-  # have to be updated too.
+  # metadata names. The publisher entries name this file, which is why it alone keeps its
+  # old cmake-wheels.yml name: renaming it means updating them too.
   publish:
     name: publish
     permissions:

@@ -293,7 +293,7 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   `compressed-image-cu12`, `compressed-image-cu13` (linux+windows). Same
   `compressed_image` import package. Selected by `COMPRESSED_IMAGE_GPU_VARIANT`
   (`cmake/setup_cuda.cmake`), rewritten into `pyproject.toml` + `SKBUILD_CMAKE_DEFINE`
-  by `tools/wheel_variant.py`; `.github/workflows/wheels.yml` builds all three on
+  by `tools/wheel_variant.py`; `.github/workflows/cmake-wheels.yml` builds all three on
   every run (manual dispatch can pick a subset). PyPI's trusted publishers name that file: renaming it means
   updating all three projects on pypi.org.
 - **Nothing links against CUDA.** cudart, nvcomp and the filter plugins are all dlopen'd

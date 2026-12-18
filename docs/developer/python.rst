@@ -130,7 +130,7 @@ The wheels are published as three PyPI projects - ``compressed-image`` (cpu only
 it rewrites the project name in ``pyproject.toml`` (PEP 621 does not allow it to be dynamic) and prints the
 ``SKBUILD_CMAKE_DEFINE`` environment variable that has to be set for the build (the gpu variant, the CUDA
 architectures). A ``cu12`` / ``cu13`` build needs that CUDA toolkit installed; the ``cpu`` one needs none. Run
-``py tools/wheel_variant.py --restore`` afterwards to put ``pyproject.toml`` back. ``.github/workflows/wheels.yml``
+``py tools/wheel_variant.py --restore`` afterwards to put ``pyproject.toml`` back. ``.github/workflows/cmake-wheels.yml``
 is the reference for the whole procedure including the toolkit installs.
 
 Now you should see a build being kicked off, this will likely take some time especially since the dependencies need to be downloaded and built, this could take up to 10-15 minutes so please stand by!
