@@ -14,7 +14,10 @@ target_compile_definitions(compressed_image_test PRIVATE _COMPRESSED_PROFILE=1)
 target_link_libraries(compressed_image_test PRIVATE doctest)
 
 include(CTest)
-add_test(test_compressed_image compressed_image_test)
+# The tests read images/ from the current directory, which is copied next to the executable (a per-config folder
+# under multi-config generators).
+add_test(NAME test_compressed_image COMMAND compressed_image_test
+   WORKING_DIRECTORY $<TARGET_FILE_DIR:compressed_image_test>)
 
 # Copy the images/ folder to the build dir to run the tests
 add_custom_command(TARGET compressed_image_test POST_BUILD

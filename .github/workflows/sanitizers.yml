@@ -1,4 +1,4 @@
-name: Test with asan/leaksan/ubsan
+name: sanitizers
 
 on:
   workflow_dispatch:
@@ -17,6 +17,7 @@ env:
 
 jobs:
   test:
+    name: ${{ matrix.name }}
     permissions:
       actions: read
       contents: read
@@ -26,22 +27,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-           - name: Ubuntu GCC
+           - name: linux-gcc
              os: ubuntu-24.04
              compiler: gcc-13
              compilercxx: g++-13
              multiline-separator: \
-           - name: Ubuntu Clang
+           - name: linux-clang
              os: ubuntu-24.04
              compiler: clang
              compilercxx: clang++
              multiline-separator: \
-           - name: Windows MSVC
+           - name: windows-msvc
              os: windows-latest
              compiler: msvc
              compilercxx: msvc
              multiline-separator: "`"
-           - name: MacOS ARM AppleClang
+           - name: macos-appleclang
              os: macos-latest
              compiler: clang
              compilercxx: clang++
@@ -49,13 +50,14 @@ jobs:
              multiline-separator: \
 
     steps:
-    - uses: actions/checkout@v4
+    - name: checkout
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
         fetch-depth: 0
         
     # Further brew packages needed to run/install vcpkg dependencies
-    - name: Setup MacOS dependencies
+    - name: install-dependencies-macos
       if: matrix.os == 'macos-latest'
       run: |
           brew install autoconf
@@ -63,14 +65,14 @@ jobs:
           brew install automake
           brew install onedpl
 
-    - name: Restore vcpkg cache
+    - name: restore-vcpkg-cache
       id: vcpkg-cache
       uses: TAServers/vcpkg-cache@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         prefix: ${{ matrix.os }}_${{ matrix.compilercxx }}_test_vcpkg
 
-    - name: Configure CMake ${{ matrix.os }}-${{ matrix.compilercxx }}
+    - name: configure-cmake
       env:
         VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
         VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
@@ -87,7 +89,7 @@ jobs:
             -DCOMPRESSED_IMAGE_EXTENDED_WARNINGS=ON ${{ matrix.multiline-separator}}
             -D_COMPRESSED_IMAGE_SANITIZE_FLAGS=ON
 
-    - name: Build ${{ matrix.os }}-${{ matrix.compilercxx }}
+    - name: build
       env:
         CC: ${{ matrix.compiler }}
         CXX: ${{ matrix.compilercxx }}
@@ -98,14 +100,6 @@ jobs:
             --config ${{env.BUILD_TYPE}}            ${{ matrix.multiline-separator}}
             --parallel $(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)
 
-    # On windows we need to copy the test files differently as it generates sub-folders
-    # for the copied test files
-    - name: Copy Testfiles on Windows
-      if: runner.os == 'Windows'
-      working-directory: ${{github.workspace}}/build/test
-      run: xcopy ".\\${{env.BUILD_TYPE}}\\images" ".\\images" /E /I
-      
-
-    - name: Test  ${{ matrix.os }}-${{ matrix.compilercxx }}
+    - name: test
       working-directory: ${{github.workspace}}/build/test
       run: ctest -C ${{env.BUILD_TYPE}} --extra-verbose --stop-on-failure --output-on-failure

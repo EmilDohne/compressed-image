@@ -1,4 +1,4 @@
-name: Build
+name: build
 
 on:
   workflow_dispatch:
@@ -17,6 +17,7 @@ env:
 
 jobs:
   build:
+    name: ${{ matrix.name }}
     permissions:
       actions: read
       contents: read
@@ -26,22 +27,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-           - name: Ubuntu GCC
+           - name: linux-gcc
              os: ubuntu-24.04
              compiler: gcc-13
              compilercxx: g++-13
              multiline-separator: \
-           - name: Ubuntu Clang
+           - name: linux-clang
              os: ubuntu-24.04
              compiler: clang
              compilercxx: clang++
              multiline-separator: \
-           - name: Windows MSVC
+           - name: windows-msvc
              os: windows-latest
              compiler: msvc
              compilercxx: msvc
              multiline-separator: "`"
-           - name: MacOS ARM AppleClang
+           - name: macos-appleclang
              os: macos-latest
              compiler: clang
              compilercxx: clang++
@@ -49,13 +50,14 @@ jobs:
              multiline-separator: \
 
     steps:
-    - uses: actions/checkout@v4
+    - name: checkout
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
         fetch-depth: 0
         
     # Further brew packages needed to run/install vcpkg dependencies
-    - name: Setup MacOS dependencies
+    - name: install-dependencies-macos
       if: matrix.os == 'macos-latest'
       run: |
           brew install autoconf
@@ -63,14 +65,14 @@ jobs:
           brew install automake
           brew install onedpl
 
-    - name: Restore vcpkg cache
+    - name: restore-vcpkg-cache
       id: vcpkg-cache
       uses: TAServers/vcpkg-cache@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         prefix: ${{ matrix.os }}_${{ matrix.compilercxx }}_build_vcpkg
 
-    - name: Configure CMake ${{ matrix.os }}-${{ matrix.compilercxx }}
+    - name: configure-cmake
       env:
         VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
         VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
@@ -87,7 +89,7 @@ jobs:
             -DCOMPRESSED_IMAGE_EXTENDED_WARNINGS=ON ${{ matrix.multiline-separator}}
             -DCOMPRESSED_IMAGE_BUILD_TESTS=ON
 
-    - name: Build ${{ matrix.os }}-${{ matrix.compilercxx }}
+    - name: build
       env:
         CC: ${{ matrix.compiler }}
         CXX: ${{ matrix.compilercxx }}
@@ -99,18 +101,19 @@ jobs:
   # runtime headers are fetched, nothing links against CUDA). The filter kernels are real
   # device code though, so one job per platform compiles them with a toolkit to keep the
   # .cu sources honest. No GPU on the runners, hence the explicit architecture list.
-  build-cuda-kernels:
+  build-cuda:
     permissions:
       actions: read
       contents: read
 
-    name: CUDA kernels ${{ matrix.os }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-           - os: ubuntu-24.04
+           - name: linux-cuda
+             os: ubuntu-24.04
              compiler: gcc-13
              compilercxx: g++-13
              multiline-separator: \
@@ -118,7 +121,8 @@ jobs:
            # The image's default MSVC (14.52) crashes nvcc's cudafe++ (0xC0000005); CUDA 13.3 does not support it
            # yet. The image also installs the v143 toolset (MSVC 14.44), selected below. From CUDA 13 on cicc is
            # in its own nvvm sub-package (on linux apt pulls it in with nvcc).
-           - os: windows-latest
+           - name: windows-cuda
+             os: windows-latest
              compiler: msvc
              compilercxx: msvc
              multiline-separator: "`"
@@ -126,12 +130,13 @@ jobs:
              sub-packages: '["nvcc", "nvvm", "crt", "cudart", "thrust", "visual_studio_integration"]'
 
     steps:
-    - uses: actions/checkout@v4
+    - name: checkout
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
         fetch-depth: 0
 
-    - name: Install CUDA toolkit
+    - name: install-cuda-toolkit
       uses: Jimver/cuda-toolkit@v0.2.36
       with:
         cuda: "13.3.1"
@@ -141,20 +146,20 @@ jobs:
     # `cuda=<path>` in the -T toolset makes MSBuild import the CUDA integration from the toolkit itself instead of the
     # Visual Studio install. Passed as -T below: plain cmake ignores a CMAKE_GENERATOR_TOOLSET env var unless
     # CMAKE_GENERATOR is set too.
-    - name: MSVC toolset and CUDA integration
+    - name: select-msvc-toolset-windows
       if: matrix.toolset
       shell: pwsh
       run: |
         "VS_TOOLSET=${{ matrix.toolset }},cuda=" + ($env:CUDA_PATH -replace '\\', '/') >> $env:GITHUB_ENV
 
-    - name: Restore vcpkg cache
+    - name: restore-vcpkg-cache
       id: vcpkg-cache
       uses: TAServers/vcpkg-cache@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         prefix: ${{ matrix.os }}_${{ matrix.compilercxx }}_build_vcpkg
 
-    - name: Configure CMake ${{ matrix.os }}
+    - name: configure-cmake
       env:
         VCPKG_FEATURE_FLAGS: "binarycaching"
         VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
@@ -172,7 +177,7 @@ jobs:
             ${{ matrix.toolset && format('-T "{0}"', env.VS_TOOLSET) }} ${{ matrix.multiline-separator}}
             -DCMAKE_CUDA_ARCHITECTURES=all-major
 
-    - name: Build ${{ matrix.os }}
+    - name: build
       env:
         CC: ${{ matrix.compiler }}
         CXX: ${{ matrix.compilercxx }}

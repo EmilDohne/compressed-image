@@ -8,7 +8,7 @@
 # and the filter kernels so users need nothing but an nvidia driver.
 #
 # Every run builds all three; a manual run can pick a subset.
-name: Python Wheels
+name: wheels
 
 on:
   workflow_dispatch:
@@ -30,13 +30,14 @@ on:
 jobs:
   # Which variants this run builds. A job-level `if` cannot see the matrix, so the list is
   # computed up front and fed into the matrix instead.
-  variants:
-    name: Select variants
+  select-variants:
+    name: select-variants
     runs-on: ubuntu-latest
     outputs:
       variants: ${{ steps.select.outputs.variants }}
     steps:
-    - id: select
+    - name: select-variants
+      id: select
       shell: bash
       run: |
         if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -49,36 +50,38 @@ jobs:
         echo "variants=$json" >> "$GITHUB_OUTPUT"
         echo "building variants: $json"
 
-  build_sdist:
-    name: Build SDist
+  sdist:
+    name: sdist
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - name: checkout
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
 
     # The sdist is always the base `compressed-image` project; a source build picks the
     # variant itself from whatever toolkit the building machine has (AUTO).
-    - name: Build SDist
+    - name: build-sdist
       run: pipx run build --sdist
 
-    - name: Check metadata
+    - name: check-metadata
       run: pipx run twine check dist/*
 
-    - uses: actions/upload-artifact@v4
+    - name: upload-sdist
+      uses: actions/upload-artifact@v4
       with:
         name: compressed_image-srcdist
         path: dist/*.tar.gz
 
 
-  build_wheels:
+  wheel:
     permissions:
       actions: read
       contents: read
 
-    name: ${{ matrix.variant }} wheel ${{ matrix.python }} on ${{ matrix.os }}
+    name: ${{ matrix.variant }}-${{ matrix.python }}-${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'macos' || 'linux' }}
     runs-on: ${{ matrix.os }}
-    needs: [variants]
+    needs: [select-variants]
     # Toolkit versions per gpu variant, read as `fromJSON(env.CUDA_TOOLKITS)[matrix.variant]` (empty for cpu).
     # `cuda` is what Jimver/cuda-toolkit installs on windows, `short`/`dnf` address the rhel packages + install
     # dir inside the manylinux container; the pinned cudart shipped in the wheel is the one from this toolkit
@@ -97,7 +100,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: [cp39, cp310, cp311, cp312, cp313]
-        variant: ${{ fromJSON(needs.variants.outputs.variants) }}
+        variant: ${{ fromJSON(needs.select-variants.outputs.variants) }}
         exclude:
           # No CUDA on macOS.
           - {os: macos-latest, variant: cu12}
@@ -105,13 +108,14 @@ jobs:
           - {os: macos-latest, python: cp39}
 
     steps:
-    - uses: actions/checkout@v4
+    - name: checkout
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
         fetch-depth: 0
 
     # Further brew packages needed to run/install vcpkg dependencies
-    - name: Setup macos dependencies
+    - name: install-dependencies-macos
       if: matrix.os == 'macos-latest'
       run: |
           brew install autoconf
@@ -121,7 +125,7 @@ jobs:
     # Windows gpu variants: the toolkit is installed natively (cibuildwheel runs natively
     # there). Only the pieces the build needs - nvcc for the filter kernels, cudart for the
     # headers and the dll we ship - not the multi-GB full install.
-    - name: Install CUDA toolkit (windows)
+    - name: install-cuda-toolkit-windows
       if: runner.os == 'Windows' && matrix.variant != 'cpu'
       uses: Jimver/cuda-toolkit@v0.2.36
       with:
@@ -135,7 +139,7 @@ jobs:
     # import the CUDA integration from the toolkit itself instead of the VS install, where only installers that know this
     # VS version put it (12.9 predates VS 18). All windows variants use v143, so the cpu wheels of every pull request test
     # the toolset switch.
-    - name: MSVC v143 toolset (windows)
+    - name: select-msvc-toolset-windows
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
@@ -147,18 +151,19 @@ jobs:
 
     # Rewrites the project name in pyproject.toml (PEP 621 forbids a dynamic name) and
     # exports SKBUILD_CMAKE_DEFINE / COMPRESSED_IMAGE_WHEEL_VARIANT for the build.
-    - name: Select wheel variant
+    - name: select-wheel-variant
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/wheel_variant.py ${{ matrix.variant }} --github
       shell: bash
 
-    - name: Restore vcpkg cache
+    - name: restore-vcpkg-cache
       id: vcpkg-cache
       uses: TAServers/vcpkg-cache@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         prefix: ${{ matrix.os }}_wheels_vcpkg
 
-    - uses: pypa/cibuildwheel@v2.23.1
+    - name: build-wheels
+      uses: pypa/cibuildwheel@v2.23.1
       env:
         VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
         # Override the binary sources on linux only
@@ -213,23 +218,23 @@ jobs:
 
     # Since in the previous step we cached our dependencies into /output/.vcpkg-cache, we now restore this into
     # the directory expected by vcpkg-cache. The container copies from /output -> /wheelhouse
-    - name: Copy vcpkg cache (linux only)
+    - name: copy-vcpkg-cache-linux
       if: matrix.os == 'ubuntu-latest'
       run: |
         rm -rf ${{ steps.vcpkg-cache.outputs.path }}
         mv ./wheelhouse/.vcpkg-cache ${{ steps.vcpkg-cache.outputs.path }}
         ls -la ${{ steps.vcpkg-cache.outputs.path }}
 
-    - name: Restore pyproject.toml
+    - name: restore-pyproject
       # python3: after cibuildwheel the macOS runners may have no `python` on PATH; windows has only `python`.
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/wheel_variant.py --restore
       shell: bash
 
-    - name: Verify clean directory
+    - name: verify-clean-tree
       run: git diff --exit-code
       shell: bash
 
-    - name: Upload wheels
+    - name: upload-wheels
       uses: actions/upload-artifact@v4
       with:
         name: compressed_image-${{ matrix.variant }}-${{ matrix.os }}-${{ matrix.python }}
@@ -237,48 +242,56 @@ jobs:
 
   # Step to check if we can fetch the artifacts and they all come as expected, primarily a debugging
   # sanity step
-  mock-publish:
-    name: Mock Upload release to PyPI
+  publish-dry-run:
+    name: publish-dry-run
     permissions:
       id-token: write
-    needs: [build_wheels, build_sdist]
+    needs: [wheel, sdist]
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/setup-python@v5
+    - name: setup-python
+      uses: actions/setup-python@v5
       with:
         python-version: "3.x"
 
-    - uses: actions/download-artifact@v4
+    - name: download-wheels
+      uses: actions/download-artifact@v4
       with:
         path: compressed_image
         pattern: compressed_image-*
         merge-multiple: true
-    - run: ls -R compressed_image
+
+    - name: list-wheels
+      run: ls -R compressed_image
 
 
   # One upload for all three projects. The trusted-publisher token pypi mints for this
   # workflow is scoped to every project that lists it as a publisher, so `compressed-image`,
   # `compressed-image-cu12` and `compressed-image-cu13` each need this workflow registered
   # as their trusted publisher on pypi.org; each wheel then lands in the project its
-  # metadata names.
-  pypi-publish:
-    name: Upload release to PyPI
+  # metadata names. The publisher entries name this file (wheels.yml): rename it and they
+  # have to be updated too.
+  publish:
+    name: publish
     permissions:
       id-token: write
-    needs: [build_wheels, build_sdist]
+    needs: [wheel, sdist]
     runs-on: ubuntu-latest
     if: github.event_name == 'release' && github.event.action == 'published'
 
     steps:
-    - uses: actions/setup-python@v5
+    - name: setup-python
+      uses: actions/setup-python@v5
       with:
         python-version: "3.x"
 
-    - uses: actions/download-artifact@v4
+    - name: download-wheels
+      uses: actions/download-artifact@v4
       with:
         path: dist
         pattern: compressed_image-*
         merge-multiple: true
 
-    - uses: pypa/gh-action-pypi-publish@release/v1
+    - name: publish-to-pypi
+      uses: pypa/gh-action-pypi-publish@release/v1
