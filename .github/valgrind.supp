@@ -1,0 +1,20 @@
+# Memory that is deliberately never freed. Patterns are globs so they match mangled and demangled names.
+
+# The blosc2 thread pool is never destroyed (compressed/blosc2/wrapper.h, parallel_jobs): its threads are never
+# joined, so the pool, its queue and the threads' TLS are still allocated at exit.
+{
+   blosc2_pool_is_never_destroyed
+   Memcheck:Leak
+   match-leak-kinds: reachable,possible
+   ...
+   fun:*parallel_jobs*
+}
+
+# OpenImageIO interns every ustring in a process-wide table that is never freed.
+{
+   oiio_ustring_table_is_never_freed
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   ...
+   fun:*ustring*make_unique*
+}

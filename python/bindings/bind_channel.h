@@ -37,64 +37,66 @@ operations.
             .def(py::init<py::array,
                 size_t,
                 size_t,
-                compressed::enums::codec,
-                uint8_t,
-                size_t,
-                size_t>(),
+                std::optional<compressed::enums::codec>,
+                std::optional<uint8_t>,
+                std::optional<size_t>,
+                std::optional<size_t>>(),
                 py::arg("data"),
                 py::arg("width"),
                 py::arg("height"),
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
+                py::arg("block_bytes") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Initialize a compressed channel from a numpy array with the given compression settings. This numpy array
 should be 1/2-dimensional with it's overall size matching width * height. 
 
-Typically you do not need to modify any of the defaults for `compression_codec`, `compression_level`, `block_size` and
-`chunk_size`
+Typically you do not need to modify any of the defaults for `codec`, `level`, `block_bytes` and `chunk_bytes`
 
 :param data: The input numpy array, must be 1- or 2-dimensional.
 :param width: Width of the channel.
 :param height: Height of the channel.
-:param compression_codec: Compression codec to use (default: lz4).
-:param compression_level: Compression level (default: 9).
-:param block_size: Block size for compression (default: 32_768).
-:param chunk_size: Chunk size for compression (default: 4_194_304).
+:param codec: Compression codec to use (default: lz4).
+:param level: Compression level (default: None, the codec's tuned default).
+:param block_bytes: Block size for compression (default: None, the codec's tuned default).
+:param chunk_bytes: Chunk size for compression (default: None, the codec's tuned default).
             )doc")
             .def_static("full", &compressed_py::dynamic_channel::full,
-                py::arg("dtype"), 
-                py::arg("fill_value"),
-                py::arg("width"), 
+                py::arg("dtype"),
+                py::arg("width"),
                 py::arg("height"),
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::arg("fill_value"),
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
+                py::arg("block_bytes") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Create a new lazy-channel initialized with the fill value. This is very efficient
 as it only stores a single value per-chunk only storing compressed data for it if explicitly
 done so via `set_chunk`
 
 :param dtype: numpy dtype for the data.
-:param fill_value: The fill value for the data, may be a float or an integer
 :param width: Image width.
 :param height: Image height.
-:param compression_codec: Compression codec.
-:param compression_level: Compression level.
-:param block_size: Block size for compression.
-:param chunk_size: Chunk size for compression.
+:param fill_value: The fill value for the data, may be a float or an integer
+:param codec: Compression codec.
+:param level: Compression level (None: the codec's tuned default).
+:param block_bytes: Block size for compression (None: the codec's tuned default).
+:param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
 :return: A new compressed_image.Channel.
             )doc")
             .def_static("zeros", &compressed_py::dynamic_channel::zeros,
                 py::arg("dtype"), 
                 py::arg("width"), 
                 py::arg("height"),
-                py::arg("compression_codec") = compressed::enums::codec::lz4,
-                py::arg("compression_level") = 9,
-                py::arg("block_size") = compressed::s_default_blocksize,
-                py::arg("chunk_size") = compressed::s_default_chunksize,
+                py::kw_only(),
+                py::arg("codec") = py::none(),
+                py::arg("level") = py::none(),
+                py::arg("block_bytes") = py::none(),
+                py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Create a new channel filled with zeros. This is very efficient
 as it only stores a single value per-chunk only storing compressed data for it if explicitly
@@ -103,10 +105,10 @@ done so via `set_chunk`
 :param dtype: numpy dtype for the data.
 :param width: Image width.
 :param height: Image height.
-:param compression_codec: Compression codec.
-:param compression_level: Compression level.
-:param block_size: Block size for compression.
-:param chunk_size: Chunk size for compression.
+:param codec: Compression codec.
+:param level: Compression level (None: the codec's tuned default).
+:param block_bytes: Block size for compression (None: the codec's tuned default).
+:param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
 :return: A new `compressed_image.Channel`.
             )doc")
             .def_static("full_like", &compressed_py::dynamic_channel::full_like,
@@ -127,6 +129,16 @@ Create a new channel with the same shape and dtype as another, filled with zeros
 :param other: Another `compressed_image.Channel` to mimic.
 :return: A new `compressed_image.Channel`.
             )doc")
+            .def("copy", &compressed_py::dynamic_channel::copy,
+                R"doc(
+Return an independent, cheap deep copy of this channel.
+
+Only the already-compressed bytes are copied (no decompression/recompression), so this is about as
+cheap as copying the compressed data. The returned channel shares no state with this one, which makes
+it the primitive for duplicating a channel or adding it to another image via `Image.add_channel`.
+
+:return: A new, independent `compressed_image.Channel`.
+            )doc")
             .def_property_readonly("dtype", &compressed_py::dynamic_channel::dtype, R"doc(
 :return: The numpy dtype of the underlying data.
             )doc")
@@ -140,20 +152,20 @@ Create a new channel with the same shape and dtype as another, filled with zeros
                         R"doc(
 :return: Size of the compressed data in bytes.
             )doc")
-                    .def("uncompressed_size", &compressed_py::dynamic_channel::uncompressed_size,
+                    .def("uncompressed_bytes", &compressed_py::dynamic_channel::uncompressed_bytes,
                         R"doc(
-:return: Number of elements in the uncompressed array.
+:return: Size of the uncompressed data in bytes.
             )doc")
                     .def("num_chunks", &compressed_py::dynamic_channel::num_chunks,
                         R"doc(
 :return: Number of chunks in the compressed channel.
             )doc")
-                    .def("block_size", &compressed_py::dynamic_channel::block_size,
+                    .def("block_bytes", &compressed_py::dynamic_channel::block_bytes,
                         R"doc(
-:return: Block size used for compression.
+:return: Block size (bytes) used for compression.
             )doc")
-                    .def("chunk_size",
-                        py::overload_cast<>(&compressed_py::dynamic_channel::chunk_size, py::const_),
+                    .def("chunk_bytes",
+                        py::overload_cast<>(&compressed_py::dynamic_channel::chunk_bytes, py::const_),
                         R"doc(
 :return: Chunk size (bytes) used for compression.
             )doc")
@@ -162,8 +174,8 @@ Create a new channel with the same shape and dtype as another, filled with zeros
 					R"doc(
 :return: Number of elements in a single chunk
             )doc")
-                    .def("chunk_size",
-                        py::overload_cast<size_t>(&compressed_py::dynamic_channel::chunk_size, py::const_),
+                    .def("chunk_bytes",
+                        py::overload_cast<size_t>(&compressed_py::dynamic_channel::chunk_bytes, py::const_),
                         py::arg("chunk_index"),
                         R"doc(
 :param chunk_index: Index of the chunk.
@@ -183,8 +195,8 @@ Create a new channel with the same shape and dtype as another, filled with zeros
 Get the decompressed data for a chunk. This represents a sub-part of the image which may be aligned to 
 scanlines, but it doesn't have to be. To compute the starting coordinate of a chunk you should query
 
-start_x = chunk_index * channel.chunk_size() % channel.width()
-start_y = chunk_index * channel.chunk_size() // channel.width()
+start_x = chunk_index * channel.chunk_elems() % channel.width()
+start_y = chunk_index * channel.chunk_elems() // channel.width()
 
 from there you can compute the full extents of the chunk.
 
@@ -199,8 +211,8 @@ from there you can compute the full extents of the chunk.
 Get the decompressed data for a chunk. This represents a sub-part of the image which may be aligned to 
 scanlines, but it doesn't have to be. To compute the starting coordinate of a chunk you should query
 
-start_x = chunk_index * channel.chunk_size() % channel.width()
-start_y = chunk_index * channel.chunk_size() // channel.width()
+start_x = chunk_index * channel.chunk_elems() % channel.width()
+start_y = chunk_index * channel.chunk_elems() // channel.width()
 
 from there you can compute the full extents of the chunk.
 
@@ -227,7 +239,7 @@ except the last one, so we can reuse the same buffer again.
                     .def("set_chunk", &compressed_py::dynamic_channel::set_chunk,
                         py::arg("chunk_index"), py::arg("array"),
                         R"doc(
-Replace a chunk's contents with a new array. This array must match the size `channel.chunk_size(chunk_index)`.
+Replace a chunk's contents with a new array. This array must hold exactly `channel.chunk_elems(chunk_index)` elements.
 
 :param chunk_index: Index of the chunk to update. Must be less than self.num_chunks
 :param array: 1D numpy array to set onto the chunk.
@@ -236,23 +248,65 @@ Replace a chunk's contents with a new array. This array must match the size `cha
                         R"doc(
 :return: The full decompressed data as a 2D numpy array.
             )doc")
+                    .def_static("from_cuda", &compressed_py::dynamic_channel::from_cuda,
+                        py::arg("array"),
+                        py::arg("width") = py::none(),
+                        py::arg("height") = py::none(),
+                        py::kw_only(),
+                        py::arg("codec") = py::none(),
+                        py::arg("level") = py::none(),
+                        py::arg("block_bytes") = py::none(),
+                        py::arg("chunk_bytes") = py::none(),
+                        R"doc(
+Compress a channel straight from GPU memory, e.g. a CuPy array or a PyTorch cuda tensor (any object implementing
+``__cuda_array_interface__``). With a gpu codec the data never leaves the device.
+
+The array must be C-contiguous: 2D ``(height, width)``, or 1D together with ``width`` and ``height``. If the array
+names a stream (as PyTorch and CuPy do), it is read only after the work already enqueued on that stream.
+
+:param array: The CUDA array to compress. Its dtype becomes the channel's dtype.
+:param width: Width in pixels, only needed for 1D arrays.
+:param height: Height in pixels, only needed for 1D arrays.
+:param codec: The codec, a gpu codec by default.
+:return: The compressed channel.
+            )doc")
+                    .def("decompress_into", &compressed_py::dynamic_channel::decompress_into,
+                        py::arg("out"),
+                        R"doc(
+Decompress the channel into a preallocated array with the channel's dtype and ``width * height`` elements: a numpy
+array (C-contiguous, writeable) or a CUDA array (CuPy, PyTorch cuda tensor or any ``__cuda_array_interface__``
+object). Into a CUDA array, gpu-compressed data never touches the host.
+
+Reusing the same numpy array across calls is the fastest way to decompress to host memory. The GIL is released
+while decompressing. If a CUDA ``out`` names a stream (as PyTorch and CuPy do) the call is asynchronous on that
+stream: later work on it sees the result. Otherwise the call returns once ``out`` is ready.
+
+:param out: The numpy or CUDA array to write into.
+            )doc")
                     .def("update_nthreads", &compressed_py::dynamic_channel::update_nthreads,
-                        py::arg("nthreads"), py::arg("block_size") = compressed::s_default_blocksize,
+                        py::arg("nthreads"),
                         R"doc(
 Update the number of threads used for compression/decompression as controlled by blosc2. This does not limit
 the number of threads for the rest of the compressed_image library.
 
 :param nthreads: Number of threads to use.
-:param block_size: Optional block size override.
             )doc")
-                    .def("compression", &compressed_py::dynamic_channel::compression,
+                    .def("codec", &compressed_py::dynamic_channel::codec,
                         R"doc(
 :return: The compression codec used.
             )doc")
-                    .def("compression_level", &compressed_py::dynamic_channel::compression_level,
+                    .def("level", &compressed_py::dynamic_channel::level,
                         R"doc(
 :return: The compression level used.
-            )doc");
+            )doc")
+                    .def("__repr__", [](const std::shared_ptr<compressed_py::dynamic_channel>& self)
+                    {
+                        return std::format(
+                            "<compressed_image.Channel dtype={} height={} width={} codec={}>",
+                            py::str(self->dtype()).cast<std::string>(),
+                            self->height(), self->width(),
+                            compressed::enums::to_string(self->codec()));
+                    });
     }
 
 } // compressed_py

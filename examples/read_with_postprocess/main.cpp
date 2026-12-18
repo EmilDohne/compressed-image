@@ -17,21 +17,22 @@ auto main() -> int
 	std::string name = "multilayer_1920x1080.exr";
 	auto path = std::filesystem::current_path() / "images" / name;
 	
-    // Read the image while performing a postprocess on the individual chunks as they are being read before compressing
-    // them. This allows us to perform e.g. color space conversions directly without having to pay the cost later of 
-    // de- and re-compressing.
+    // Read the image while performing a postprocess on the bands of scanlines as they are being read, before
+    // compressing them. This allows us to perform e.g. color space conversions directly without having to pay the
+    // cost later of de- and re-compressing. The postprocess runs on worker threads, so it must be thread-safe.
     auto image = compressed::image<float>::read(
-        path, // image path
-        []([[maybe_unused]] size_t channel_idx, std::span<float> chunk)
+        path,
         {
-            std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](float& pixel)
+            .postprocess = []([[maybe_unused]] size_t channel_idx, std::span<float> band)
             {
-                pixel = std::pow(pixel, static_cast<float>(1.0f / 2.2f));
-            });
-        }, // postprocess
-        0, // subimage
-        compressed::enums::codec::lz4 // compression codec
-        );
+                std::for_each(std::execution::par_unseq, band.begin(), band.end(), [](float& pixel)
+                {
+                    pixel = std::pow(pixel, static_cast<float>(1.0f / 2.2f));
+                });
+            }
+        },
+        {.codec = compressed::enums::codec::lz4}
+    );
 
     // Now that the image is read we can e.g. modify the channels, gather some statistics about the image etc.
 

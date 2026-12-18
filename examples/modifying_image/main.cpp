@@ -24,11 +24,13 @@ auto main() -> int
 			image.width(),
 			image.height(),
 			static_cast<uint8_t>(255),
-			compressed::enums::codec::zstd, // compression codec, channels within an image may have different compression codecs!
-			5,	// compression level, this may be different across channels in the image
-			image.block_size(), // block size, this must match the rest of the image as otherwise we will throw an exception!
-			image.chunk_size()  // chunk size, this must match the rest of the image as otherwise we will throw an exception!
-		), 
+			{
+				.codec = compressed::enums::codec::zstd, // channels within an image may have different codecs!
+				.level = 5,	// this may be different across channels in the image too
+				.block_bytes = image.block_bytes(), // must match the rest of the image, otherwise this throws!
+				.chunk_bytes = image.chunk_bytes()  // must match the rest of the image, otherwise this throws!
+			}
+		),
 		"Z" // channel name
 	);
 

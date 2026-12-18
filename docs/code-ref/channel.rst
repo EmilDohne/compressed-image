@@ -27,10 +27,11 @@ or recompression.
         // This will iterate through all the chunks of the channel, decompressing and recompressing
         // them, reusing the same internal buffer. On dereference you get a chunk
         // span which is a std::span<T> with additional metadata for e.g. finding the x and y coordinate
-        for (compressed::container::chunk_span<T> chunk : channel)
+        for (compressed::container::chunk_span<T> chunk : my_channel)
         {
-            for (auto& [index, pixel] : std::views::enumerate(chunk))
+            for (size_t index = 0; index < chunk.size(); ++index)
             {
+                auto& pixel = chunk[index];
                 // The index here is local to the chunk itself, we will take care
                 // of computing its global coordinate.
                 auto x = chunk.x(index);
@@ -69,10 +70,10 @@ Lazy channels
 
 The ``compressed::channel<T>`` additionally has support for lazy channels. These can be created via e.g.
 
-``compressed::channel<T>::zeros``
-``compressed::channel<T>::zeros_like``
-``compressed::channel<T>::full``
-``compressed::channel<T>::full_like``
+- ``compressed::channel<T>::zeros``
+- ``compressed::channel<T>::zeros_like``
+- ``compressed::channel<T>::full``
+- ``compressed::channel<T>::full_like``
 
 Lazy channels are channels which store a single value per-chunk until that chunk is filled. This is especially efficient
 for largely sparse data and is used extensively by the `cryptomatte-api <https://github.com/EmilDohne/cryptomatte-api>`_. 
@@ -95,7 +96,7 @@ we can just store a single value for all chunks outside of this mask area.
         std::vector<T> buffer(lazy_channel.chunk_elems());
 
         // Iterate over all the chunks and modify only specific ones.
-        for (size_t i = 0; i < lazy_channel.num_chunks())
+        for (size_t i = 0; i < lazy_channel.num_chunks(); ++i)
         {
             if (/* some arbitrary condition is true */)
             {
@@ -105,16 +106,16 @@ we can just store a single value for all chunks outside of this mask area.
                 // we do not try to set too much data.
                 std::span<T> chunk_span(buffer.begin(), buffer.begin() + lazy_channel.chunk_elems(i));
 
-                // Setting this to a span which does not have the size compressed::channel<T>::chun_elems(index)
+                // Setting this to a span which does not have the size compressed::channel<T>::chunk_elems(index)
                 // would raise an exception here.
-                lazy_channel.set_chunk(chunk_span, i);
+                lazy_channel.set_chunk(i, chunk_span);
             }
         }
 
     .. note::
 
         Even though you may provide your own chunk size, we internally ensure that this is always a multiple of sizeof(T)
-        so you can always safely convert from ``chunk_size`` -> ``chunk_elems``.
+        so you can always safely convert from ``chunk_bytes`` -> ``chunk_elems``.
 
 
 .. tab:: python
@@ -126,7 +127,7 @@ we can just store a single value for all chunks outside of this mask area.
         channel = compressed.Channel.zeros(np.float16, width = 2048, height = 2048)
 
         # Now we can iterate over all the channels and only modify specific ones
-        for chunk_idx in range(channel.num_chunks())
+        for chunk_idx in range(channel.num_chunks()):
             if some_condition:
                 decompressed = channel.get_chunk(chunk_idx)
 
@@ -134,16 +135,16 @@ we can just store a single value for all chunks outside of this mask area.
                 decompressed[:] = 100
 
                 # Now ensure we set back the chunk, as otherwise the data will not update!
-                channel.set_chunk(chnk_ix, decompressed)
+                channel.set_chunk(chunk_idx, decompressed)
 
     
 
 Memory layout
 ****************
 
-``compressed::channel<T>`` are internally stored as chunks of scanline data, with each chunk representing n scanlines
-(this may also include partial scanlines, although in most cases it will be aligned to scanlines). If we visualize this,
-a chunk could therefore look like this:
+``compressed::channel<T>`` are internally stored as chunks of scanline data, with each chunk representing n whole
+scanlines (the chunk size is aligned down to whole scanlines). If we visualize this, a chunk could therefore look like
+this:
 
 .. image:: ../images/chunked_image.jpg
 
@@ -151,14 +152,13 @@ As either the chunk size grows, or the image shrinks, the chunk will take up mor
 This is important to know as unlike e.g. tiled images this means that if you wish to access a vertical slice in an image,
 this will result in you having to decompress the entire image.
 
-The chunk size is additionally capped such that if you have a channel that takes up less bytes than ``chunk_size``,
-the chunk size will be adjusted to be == width * height * sizeof(T). Therefore there is no need to modify the chunk size
-if you plan on only compressing smaller images.
+When reading a file, the chunk size is additionally capped such that if the image takes up less bytes than
+``chunk_bytes``, the chunk size will be adjusted to be == width * height * sizeof(T).
 
 Block size
 ============
 
-You may notice the constructor of channels taking a ``block_size`` parameter. This parameter controls the size of blocks
+You may notice the ``block_bytes`` field of ``compressed::params``. This parameter controls the size of blocks
 within chunks. The compressed data is stored in 3 levels with the ``blocks`` being the lowest level. It goes channels >
 chunks > blocks. 
 
@@ -171,7 +171,7 @@ The main thing to worry about when it comes to block size is knowing that:
 
 **B**, it should roughly fit into the L1 cache of your CPU for better data throughput.
 
-These implementation details are usually tackled just fine with ``compressed::s_default_blocksize``
+These implementation details are usually tackled just fine by the per-codec defaults from ``compressed::get_codec_defaults``
 
 
 .. _channel_struct:

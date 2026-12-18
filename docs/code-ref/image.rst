@@ -8,7 +8,7 @@ image
 
 The ``compressed::image<T>`` is a container of multiple :ref:`channel_struct`, it maps these channels by channel name
 and can additionally store arbitrary image metadata. It also supports reading directly into the ``compressed::image<T>``
-for very memory efficient (and fast) file loading (with file writes TBD).
+for very memory efficient (and fast) file loading, as well as writing images back out to disk.
 
 
 Reading Images
@@ -22,8 +22,9 @@ and memory efficiency than doing this yourself. For details visit the :ref:`benc
 Reading files this way additionally allows for automatic translation of the image metadata into the `metadata` field of the
 compressed image. 
 
-These read functions provide a variety of overloads for reading subimages, only specific channels as well as supporting 
-scanline and tiled image formats. 
+`read` takes what to read (the subimage, the channels and an optional postprocess) and how to compress it as two
+optional structs, ``read_options`` and ``params``; scanline and tiled image formats are both supported. In python the
+same settings are keyword arguments.
 
 .. tab:: c++
 
@@ -35,6 +36,7 @@ scanline and tiled image formats.
 
     .. code-block:: python
         
+        import numpy as np
         import compressed_image as compressed
 
 
@@ -48,11 +50,10 @@ We can also do more advanced things such as specifying the subimage, channels an
         
         // Note: this will convert to the specified dtype on-read, so it doesn't even have to be the dtype of the image!
         compressed::image<T> image = compressed::image<T>::read(
-                                        "path/to/my/file" /* path */,
-                                        0 /* subimage */,
-                                        compressed::enums::codec::blosclz /* compression codec */,
-                                        5 /* compression level */
-                                    );
+            "path/to/my/file",
+            {.subimage = 0, .channel_names = {"R", "G", "B", "A"}},
+            {.codec = compressed::enums::codec::blosclz, .level = 5}
+        );
 
 .. tab:: python
 
@@ -66,8 +67,8 @@ We can also do more advanced things such as specifying the subimage, channels an
                     filepath = "path/to/my/file",
                     subimage = 0,
                     channel_names = ["R", "G", "B", "A"],
-                    compression_codec = compressed.enums.Codec.blosclz,
-                    compression_level = 5
+                    codec = compressed.Codec.blosclz,
+                    level = 5
                 )
 
 
@@ -77,10 +78,14 @@ Using postprocesses
 ===================
 
 Often times it is helpful to apply a postprocess to the image data directly on read. For example for color space conversions
-or to e.g. calculate statistics such as average, psnr etc. Since the image data is read first, and then compressed in chunks, we provide
-a callback to the read functions that operates on one of these read chunks before it is compressed. This allows for very
+or to e.g. calculate statistics such as average, psnr etc. Since the image data is read and compressed in bands of
+scanlines, ``read_options::postprocess`` is called on each band of each channel before it is compressed. This allows for very
 efficient modification on read as it doesn't have the overhead of having to de- and re-compress the image data at a later
 point.
+
+It receives the channel's index in the file and the band's pixels: whole scanlines of one channel, one chunk row with a
+cpu codec or about 32 MB across the channels read together with a gpu codec. It runs on worker threads, at most two calls
+at once on different bands, so it must be thread-safe.
 
 .. note::
 
@@ -93,25 +98,23 @@ point.
     std::filesystem::path filepath = "image.exr";
 	
 	// Read an image file and apply a post-process which adds 1 to the pixel value for all RGB channels (0, 1, 2).
-	auto postprocess = [](size_t channel_idx, std::span<T> chunk)
+	auto postprocess = [](size_t channel_idx, std::span<uint8_t> band)
 		{
 			if (channel_idx > 2)
 			{
 				return;
 			}
-	
-			std::for_each(std::execution::par_unseq, chunk.begin(), chunk.end(), [](T& value)
+
+			std::for_each(std::execution::par_unseq, band.begin(), band.end(), [](uint8_t& value)
 			{
 				value += 1;
-			}
+			});
 		};
-	
-	auto img = compressed::image::read<uint8_t>(
-		filepath, 
-		std::forward(postprocess),
-		0, // subimage
-		compressed::enums::codec::lz4, // compression_code
-		5 // compression_level
+
+	auto img = compressed::image<uint8_t>::read(
+		filepath,
+		{.postprocess = postprocess},
+		{.codec = compressed::enums::codec::lz4, .level = 5}
 	);
 
 A note on color spaces
@@ -146,8 +149,8 @@ For example:
 
         image: compressed.Image = ...
 
-        // Set the source and destination space metadata, this is not managed by the compressed-image API, it also has no
-        // special meaning and any metadata is ignored entirely during parsing. This would just be for your convenience
+        # Set the source and destination space metadata, this is not managed by the compressed-image API, it also has no
+        # special meaning and any metadata is ignored entirely during parsing. This would just be for your convenience
         image.set_metadata(
             {
                 "OCIO_source_space": "linear",

@@ -2,7 +2,6 @@
 
 #include <vector>
 #include <span>
-#include <iostream>
 #include <format>
 
 #include "macros.h"
@@ -83,28 +82,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 			}
 		}
 
-		inline uint8_t ensure_compression_level(size_t compression_level)
-		{
-			if (compression_level > 9)
-			{
-				std::cout << "Blosc2 only supports compression levels from 0-9, truncating value to this" << std::endl;
-				compression_level = 9;
-			}
-			return static_cast<uint8_t>(compression_level);
-		}
-
-		template <typename T>
-		std::span<const T> as_const_span(std::vector<T> data)
-		{
-			return std::span<const T>(data.begin(), data.end());
-		}
-
-		template <typename T>
-		std::span<const T> as_const_span(std::span<T> data)
-		{
-			return std::span<const T>(data.begin(), data.end());
-		}
-
 		/// Align the given chunk size to be a multiple of `width`. This simplifies
 		/// a lot of the calculations around chunk size so should be used instead of always
 		/// aligning to the chunk size.
@@ -125,7 +102,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 			size_t num_scanlines = chunk_size / sizeof(T) / width;
 			if (num_scanlines == 0)
 			{
-				throw std::runtime_error(
+				throw std::invalid_argument(
 					std::format(
 						"Unable to align chunk size to scanlines as the size of a scanline exceeds the chunk size."
 						" Got a scanline size of {:L} x {:L} (sizeof(T)) while the max size of the chunks is {:L}"
@@ -143,13 +120,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		/// \tparam T the type representing the image data
 		/// \param chunk_size the size of a single chunk (in bytes)
 		/// \param width the width of a single scanline (in elements)
+		/// \param tile_height the height of a single tile (in scanlines)
 		template <typename T>
 		size_t align_chunk_to_tile_elems(size_t width, size_t tile_height, size_t chunk_size)
 		{
 			size_t scanline_size = sizeof(T) * width;
 			if (scanline_size > chunk_size) 
 			{
-				throw std::runtime_error(
+				throw std::invalid_argument(
 					std::format(
 					"Scanline size ({:L}) exceeds chunk size ({:L}).", 
 						scanline_size, chunk_size
@@ -165,7 +143,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
 			if (aligned_scanlines == 0) 
 			{
-				throw std::runtime_error(
+				throw std::invalid_argument(
 					std::format(
 					"Chunk size ({:L}) is too small to fit even one tile ({} scanlines, {} bytes per scanline).",
 					chunk_size, tile_height, scanline_size
@@ -196,6 +174,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 		/// \tparam T the type representing the image data
 		/// \param chunk_size the size of a single chunk (in bytes)
 		/// \param width the width of a single scanline (in bytes)
+		/// \param tile_height the height of a single tile (in scanlines)
 		template <typename T>
 		size_t align_chunk_to_tile_bytes(size_t width, size_t tile_height, size_t chunk_size)
 		{

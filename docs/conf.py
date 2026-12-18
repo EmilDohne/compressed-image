@@ -1,9 +1,23 @@
 # The sphinx template and setup was mostly adopted from openimageios docs to mimic their styling
 import subprocess, os, sys
 
-# This is for local development to properly include the paths
-sys.path.insert(0, os.path.abspath("../bin-int/compressed-image/x64-release/python"))
-sys.path.insert(0, os.path.abspath("../bin-int/compressed-image/x64-debug/python"))
+# This is for local development: autodoc can only document the python bindings if it
+# can import them, and a local cmake build stages an importable package inside the build
+# tree. Discovery is shared with the repo-root conftest.py so the two cannot drift apart.
+# CI (.github/workflows/docs.yml) builds the bindings into build/python the same way. On
+# Read the Docs this finds nothing and is a no-op: there they come from PyPI (docs/requirements.txt).
+import importlib.util
+
+_repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_dev_path_spec = importlib.util.spec_from_file_location(
+    "compressed_image_dev_path", os.path.join(_repo_root, "python", "dev_path.py")
+)
+_dev_path = importlib.util.module_from_spec(_dev_path_spec)
+_dev_path_spec.loader.exec_module(_dev_path)
+
+_py_build_dir = _dev_path.find_build_package_dir(_repo_root)
+if _py_build_dir is not None:
+    sys.path.insert(0, str(_py_build_dir))
 
 def configureDoxyfile(input_dir, output_dir):
     with open('Doxyfile.in', 'r') as file :
@@ -35,7 +49,7 @@ if read_the_docs_build:
 project = 'CompressedImage'
 copyright = '2025, Emil Dohne'
 author = 'Emil Dohne'
-release = '2025'
+release = '2.0.0'
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -62,7 +76,39 @@ html_theme_options = {
     },
 }
 
+html_static_path = ['_static']
+html_css_files = ['custom.css']
+
+# image<T>::channels() has two variadic overloads that differ only in their
+# `requires` clause. Doxygen does not emit constraints, so breathe hands sphinx
+# two identical C++ declarations and the domain cannot tell them apart.
+suppress_warnings = ['duplicate_declaration.cpp']
+
+# NOTE: the python bindings are an optional build product. When 'compressed_image'
+# is not importable the autoclass/autofunction blocks in code-ref/ render empty and
+# sphinx emits 'autodoc: failed to import' warnings. Those warnings carry no
+# subtype, so suppress_warnings cannot filter them - which is why -W is opt-in via
+# COMPRESSED_IMAGE_DOCS_WARNINGS_AS_ERRORS (docs/CMakeLists.txt) and is only turned
+# on where the bindings are installed (CI builds them, Read the Docs pip-installs them).
+
 autodoc_member_order = 'bysource'
 
 # -- Breathe configuration ---------------------------------------------------
 breathe_default_project = "CompressedImage"
+
+
+# pybind11 lists every overload's signature in the docstring of an overloaded function; a keyword-only marker in
+# one (`*, codec=...`) reads to docutils as an unterminated emphasis. Render those signature lines literally.
+import re
+
+_OVERLOAD_SIGNATURE = re.compile(r"^\d+\. \w+\(")
+
+
+def _escape_overload_signatures(app, what, name, obj, options, lines):
+    for idx, line in enumerate(lines):
+        if _OVERLOAD_SIGNATURE.match(line):
+            lines[idx] = line.replace("*", r"\*")
+
+
+def setup(app):
+    app.connect("autodoc-process-docstring", _escape_overload_signatures)

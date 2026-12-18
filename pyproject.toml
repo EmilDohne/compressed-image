@@ -3,8 +3,10 @@ requires = ["scikit-build-core", "pybind11"]
 build-backend = "scikit_build_core.build"
 
 [project]
+# The name is rewritten by tools/wheel_variant.py for the gpu wheels (compressed-image-cu12 /
+# -cu13); this file always sits at the cpu-only base name in git.
 name = "compressed-image"
-version = "1.0.1"
+version = "2.0.0"
 description = "Fast and memory-efficient, compressed in-memory image storage for C++ and Python."
 authors = [{name = "Emil Dohne", email="emildohne@gmail.com"}]
 maintainers = [{name = "Emil Dohne", email="emildohne@gmail.com"}]
@@ -31,11 +33,15 @@ wheel.packages = ["python/py_module/compressed_image"]
 # Ensure the wheel is not installed directly into site-packages but instead
 # is put into an appropriate subdir
 wheel.install-dir = "compressed_image"
-sdist.exclude = [".github", "benchmark", "docs", "examples", "test"]
+sdist.exclude = [".github", "benchmark", "bin-int", "docs", "examples", "graphs", "test"]
 
 [tool.scikit-build.cmake.define]
 # We want to be explicit about which builds we kick off. We don't for examples
 # care about the cpp tests or the docs here as that would just bloat compile times.
+#
+# Which gpu variant gets built (COMPRESSED_IMAGE_GPU_VARIANT, the CUDA architectures) is
+# not set here: a plain `pip install .` auto-detects an installed toolkit, and the wheels
+# get their variant through SKBUILD_CMAKE_DEFINE from tools/wheel_variant.py.
 COMPRESSED_DETERMINE_MAIN_PROJECT = false
 COMPRESSED_IMAGE_USE_VCPKG = true
 COMPRESSED_IMAGE_BUILD_PYTHON = true
@@ -44,6 +50,8 @@ COMPRESSED_IMAGE_EXTENDED_WARNINGS = true
 [tool.cibuildwheel]
 archs = "auto64"
 manylinux-x86_64-image = "quay.io/pypa/manylinux_2_34_x86_64:latest"
+# No musllinux: vcpkg cannot bootstrap on Alpine, and the gpu variants install CUDA with dnf.
+skip = "*-musllinux*"
 test-requires = "pytest"
 # Run our unittests as well as the python examples to ensure these actually work.
 test-command = "python -u {project}/examples/lazy_channels/main.py && python -u {project}/examples/modifying_image/main.py && python -u {project}/examples/read_from_file/main.py && python -m pytest {project}/python/test"

@@ -8,7 +8,7 @@ example: `Lazily evaluated channels`
 ====================================
 
 
-.. tab:: C++
+.. tab:: c++
 	
 	Relevant documentation links:
 
@@ -19,7 +19,7 @@ example: `Lazily evaluated channels`
 	.. literalinclude:: ../../examples/lazy_channels/main.cpp
 	   :language: cpp
 
-.. tab:: Python
+.. tab:: python
 
 	Relevant documentation links:
 

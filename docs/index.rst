@@ -26,12 +26,45 @@ Features
 =========
 
 - Storing images as compressed buffers
-- Support for multiple compressions algorithms such as ``lz4``, ``zstd``, ``blosclz`` etc.
+- Support for multiple compression algorithms such as ``lz4``, ``zstd``, ``blosclz`` etc.
+- Optional GPU compression via CUDA/nvcomp, with automatic fallback to a cpu codec when no gpu is present
 - Reading files directly from disk into compressed chunks for low memory usage
 - Random access compression/decompression without having to decompress the entire image
 - Lazy image/channel representations with extremely low memory footprints
 - Cross-platform support (linux, windows, macos)
 - Interoperability with NumPy
+
+.. _installing:
+
+Installing
+==========
+
+The python package comes in three flavours, all installing the same ``compressed_image`` module:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 30 40
+
+   * - Package
+     - GPU support
+     - Requirements
+   * - ``pip install compressed-image``
+     - none (cpu only)
+     - linux, windows, macos
+   * - ``pip install compressed-image-cu12``
+     - CUDA 12
+     - linux / windows, nvidia driver >= 525
+   * - ``pip install compressed-image-cu13``
+     - CUDA 13
+     - linux / windows, nvidia driver >= 580
+
+The gpu packages bundle everything they need (the CUDA runtime, nvcomp and the filter kernels); you do
+**not** need a CUDA toolkit installed, only a driver new enough for that CUDA version. Pick the newest
+one your driver supports. Install only one of the three at a time - they overwrite each other.
+
+With any of them the ``*_gpu`` codecs are safe to use: on the cpu package, or on a machine without a
+usable gpu, they fall back to their cpu equivalents. ``compressed_image.cuda.build_variant()`` tells you
+which package you have and ``compressed_image.cuda.report()`` why the gpu is (not) being used.
 
 When should you use this?
 ==========================
@@ -73,11 +106,11 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 
     .. code-block:: cpp
 
-		#include <compress/image.h>
+		#include <compressed/image.h>
 
 		auto image = compressed::image<uint8_t>::read("/some/file/path");
 		// Retrieve the red channel from the image
-		auto channel_r = image.channel("R"); // could also get it via image.channel(0)
+		auto& channel_r = image.channel("R"); // could also get it via image.channel(0)
 
 		// Iterate over the chunks in the channel, this will decompress the chunk and recompress it on the fly.
 		for (auto chunk_r : channel_r)
@@ -95,9 +128,10 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 
     .. code-block:: python
             
+		import numpy as np
 		import compressed_image as cimg
 
-		image = cimg.Image.read("/some/file/path")
+		image = cimg.Image.read(np.uint8, "/some/file/path")
 		channel_r: cimg.Channel = image[0]
 
 		# Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data
@@ -108,7 +142,7 @@ with the channels. For more detailed examples have a look at the :ref:`examples`
 			# modify chunk as you wish
 
 			# set the chunk back again, this will recompress the data
-			channel_r.set_chunk(chunk, chunk_idx)
+			channel_r.set_chunk(chunk_idx, chunk)
 
 		# If you instead wish to decompress the buffer as one you can do that too:
 		channel_r_decompressed = channel_r.get_decompressed()

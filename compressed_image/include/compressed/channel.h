@@ -1,586 +1,1309 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <execution>
+#include <thread>
+#include <utility>
 #include <vector>
 #include <span>
 #include <memory>
 #include <optional>
 #include <limits>
-#include <execution>
 
 #include "blosc2.h"
 #include "nlohmann/json.hpp"
 
 #include "macros.h"
-#include "enums.h"
 #include "fwd.h"
+#include "enums.h"
 #include "blosc2/wrapper.h"
 #include "blosc2/typedefs.h"
 #include "blosc2/schunk.h"
 #include "blosc2/lazyschunk.h"
 #include "constants.h"
+#include "context.h"
+#include "logger.h"
 #include "util.h"
-#include "json_alias.h"
 #include "detail/scoped_timer.h"
-#include "iterators/iterator.h"
+#include "detail/scratch_buffer_pool.h"
+#include "iterators/channel.h"
 
 
-namespace NAMESPACE_COMPRESSED_IMAGE
+namespace
+NAMESPACE_COMPRESSED_IMAGE
 {
+    namespace detail
+    {
+        /// The codec that actually runs: a gpu codec without a usable gpu falls back to its cpu equivalent (with a
+        /// warning), so that the gpu codecs are safe to select on any machine.
+        inline enums::codec effective_codec(const enums::codec codec)
+        {
+            if (!enums::is_gpu_codec(codec) || cuda::is_available())
+            {
+                return codec;
+            }
+            const auto fallback = enums::s_gpu_codec_fallback.at(codec);
+            get_logger()->warn(
+                "Unable to use the provided gpu codec '{}': {}. Falling back to cpu codec '{}'.",
+                enums::to_string(codec),
+                cuda::unavailable_reason().value_or("the gpu path is unavailable"),
+                enums::to_string(fallback)
+            );
+            return fallback;
+        }
 
-	template <typename T>
-	struct channel : public std::ranges::view_interface<channel<T>>
-	{
-		using value_type = T;
-		using iterator = channel_iterator<T>;
-		using const_iterator = channel_iterator<const T>;
+        /// Throw std::invalid_argument for block / chunk sizes that cannot be compressed: an empty block (the gpu path
+        /// divides by it), or a cpu (blosc2) block or chunk that does not fit blosc2's 32-bit size fields.
+        inline void validate_sizes(const enums::codec codec, const size_t block_size, const size_t chunk_size)
+        {
+            if (block_size == 0)
+            {
+                throw std::invalid_argument("The block size must be greater than zero.");
+            }
+            constexpr auto max_cpu_bytes = static_cast<size_t>(std::numeric_limits<int32_t>::max()) - BLOSC2_MAX_OVERHEAD;
+            if (!enums::is_gpu_codec(codec) && (block_size > max_cpu_bytes || chunk_size > max_cpu_bytes))
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "A block size of {:L} and chunk size of {:L} exceed the 2 GB limit of the cpu codecs (blosc2).",
+                        block_size,
+                        chunk_size
+                    )
+                );
+            }
+        }
 
-		channel(channel&& other)
-		{
-			m_Schunk = std::move(other.m_Schunk);
-			m_Codec = other.m_Codec;
-			m_Nthreads = other.m_Nthreads;			
-			m_CompressionContext = std::move(other.m_CompressionContext);
-			m_DecompressionContext = std::move(other.m_DecompressionContext);
-			m_CompressionLevel = other.m_CompressionLevel;
-			m_Width = other.m_Width;
-			m_Height = other.m_Height;
-		};
-		channel& operator=(channel&& other)
-		{
-			if (this != &other)
-			{
-				m_Schunk = std::move(other.m_Schunk);
-				m_Codec = other.m_Codec;
-				m_Nthreads = other.m_Nthreads;
-				m_CompressionContext = std::move(other.m_CompressionContext);
-				m_DecompressionContext = std::move(other.m_DecompressionContext);
-				m_CompressionLevel = other.m_CompressionLevel;
-				m_Width = other.m_Width;
-				m_Height = other.m_Height;
-			}
-			return *this;
-		};
-		channel(const channel&) = delete;
-		channel& operator=(const channel&) = delete;
-			
+        /// \brief Create a cpu or gpu compression context for `codec`.
+        ///
+        /// \param codec The compression codec, the type of context to initialize is inferred from this.
+        /// \param num_threads The compression/decompression threads. Only used when the codec is cpu-based
+        /// \param compression_level The compression level. Only used when the codec is cpu-based
+        /// \param block_size The block size for the compressed data.
+        /// \param gpu_device The GPU device to use for compression/decompression. Only used when the codec is gpu-based
+        /// \param row_stride The scanline stride passed to the gpu filter pipeline. 0 leaves it unset.
+        template <typename T>
+        compression_context_var create_compression_context(
+            const enums::codec codec,
+            const size_t num_threads,
+            const size_t compression_level,
+            const size_t block_size,
+            const int gpu_device,
+            const size_t row_stride = 0
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            if (enums::is_gpu_codec(codec))
+            {
+                return gpu_compression_context{
+                    .ctx = cuda::make_compression_context<T>(codec, gpu_device, block_size, row_stride)
+                };
+            }
+            return cpu_compression_context{
+                .compression_ctx = blosc2::create_compression_context<T>(
+                    num_threads,
+                    codec,
+                    static_cast<uint8_t>(compression_level),
+                    block_size
+                ),
+                .decompression_ctx = blosc2::create_decompression_context(num_threads),
+                .nthreads = num_threads
+            };
+        }
 
-		/// Default ctor, ensures the schunk and compression/decompression contexts are always initialized
-		/// into valid states. This will not generate a valid channel however and the ctor taking data or the static
-		/// functions `zeros` and `full` are preferred.
-		channel()
-		{
-			m_Schunk = std::make_shared<blosc2::schunk_var<T>>(blosc2::lazy_schunk<T>(0, 1, s_default_blocksize, s_default_chunksize));
-			m_CompressionContext = blosc2::create_compression_context<T>(
-				std::thread::hardware_concurrency() / 2,
-				enums::codec::lz4,
-				9,
-				s_default_blocksize
-			);
-			m_DecompressionContext = blosc2::create_decompression_context(std::thread::hardware_concurrency() / 2);
-		};
+        /// `params` with every field filled in, for the codec that actually runs.
+        struct resolved_params
+        {
+            enums::codec codec;
+            uint8_t level;
+            size_t block_bytes;
+            size_t chunk_bytes;
+            /// The device of a gpu codec, 0 for a cpu codec.
+            int gpu_device;
 
-		/// Initialize the channel with the given data.
-		/// 
-		/// \param data The span of input data to be compressed.
-		/// \param width The width of the image channel.
-		/// \param height The height of the image channel.
-		/// \param compression_codec The compression codec to be used (default is lz4).
-		/// \param compression_level The compression level (default is 5).
-		/// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to 
-		///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle 
-		///					  larger blocks feel free to up this number although this may not increase performance
-		/// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel. 
-		///					  This should be tweaked to be no larger than the size of the usual images you are expecting  
-		///					  to compress for optimal performance but this could be upped which might give better compression
-		///					  ratios. Must be a multiple of sizeof(T).
-		channel(
-			const std::span<const T> data,
-			size_t width,
-			size_t height,
-			enums::codec compression_codec = enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = s_default_blocksize,
-			size_t chunk_size = s_default_chunksize
-		)
-		{
-			_COMPRESSED_PROFILE_FUNCTION();
-			m_Width = width;
-			m_Height = height;
-			m_Codec = compression_codec;
-			m_CompressionLevel = util::ensure_compression_level(compression_level);
-			if (data.size() != width * height)
-			{
-				throw std::runtime_error(
-					std::format(
-						"Invalid channel data passed. Expected its size to match up to width * height ({} * {}) which would be {:L}." \
-						" Instead received {:L}",
-						width, height, width * height, data.size()
-					)
-				);
-			}
+            /// Back to `params`, to hand on to a constructor that resolves again (resolving is idempotent).
+            params as_params() const
+            {
+                return {
+                    .codec = codec,
+                    .level = level,
+                    .block_bytes = block_bytes,
+                    .chunk_bytes = chunk_bytes,
+                    .gpu_device = gpu_device
+                };
+            }
+        };
 
-			// c-blosc2 chunks can at most be 2 gigabytes so the set chunk size should not exceed this.
-			assert(chunk_size < std::numeric_limits<int32_t>::max());
-			assert(block_size < chunk_size);
+        /// Resolve `p`: the codec that actually runs (`effective_codec`, `default_codec` when unset) and its
+        /// `get_codec_defaults` for every unset field.
+        ///
+        /// \throws std::invalid_argument for a level above 9, invalid block / chunk sizes or an invalid gpu device.
+        inline resolved_params resolve_params(const params& p, const enums::codec default_codec)
+        {
+            const auto codec = effective_codec(p.codec.value_or(default_codec));
+            const auto defaults = get_codec_defaults(codec);
+            resolved_params resolved{
+                .codec = codec,
+                .level = p.level.value_or(defaults.level),
+                .block_bytes = p.block_bytes.value_or(defaults.block_bytes),
+                .chunk_bytes = p.chunk_bytes.value_or(defaults.chunk_bytes),
+                .gpu_device = 0
+            };
+            if (resolved.level > 9)
+            {
+                throw std::invalid_argument(
+                    std::format("The compression level must be in [0, 9], got {}.", resolved.level)
+                );
+            }
+            validate_sizes(resolved.codec, resolved.block_bytes, resolved.chunk_bytes);
+            if (enums::is_gpu_codec(resolved.codec))
+            {
+                // An invalid device is the caller's mistake, so it fails instead of silently picking another one.
+                if (p.gpu_device && (*p.gpu_device < 0 || *p.gpu_device >= cuda::device_count()))
+                {
+                    throw std::invalid_argument(
+                        std::format(
+                            "Invalid GPU device index {}, expected a value in [0, {}).",
+                            *p.gpu_device,
+                            cuda::device_count()
+                        )
+                    );
+                }
+                resolved.gpu_device = p.gpu_device.value_or(cuda::current_device());
+            }
+            return resolved;
+        }
 
-			m_CompressionContext = blosc2::create_compression_context<T>(std::thread::hardware_concurrency() / 2, m_Codec, m_CompressionLevel, block_size);
-			m_DecompressionContext = blosc2::create_decompression_context(std::thread::hardware_concurrency() / 2);
+        /// Compress whole channels on the gpu (`resolved.codec` must be a gpu codec): every chunk of every channel goes
+        /// through batched nvcomp calls, which small images need to give the gpu enough blocks. The chunks are cut
+        /// along whole scanlines and are identical to compressing each channel on its own.
+        ///
+        /// \param channels Host (`std::span<const T>`) or device (`cuda::device_span<const T>`) buffers.
+        /// \param stream   Device inputs only: read them after the work already enqueued on this stream.
+        template <typename T, typename Span>
+        std::vector<schunk<T>> compress_gpu(
+            const std::span<const Span> channels,
+            const size_t width,
+            const resolved_params& resolved,
+            const std::optional<cudaStream_t> stream = std::nullopt
+        )
+        {
+            const size_t chunk_aligned = util::align_chunk_to_scanlines_bytes<T>(width, resolved.chunk_bytes);
+            const size_t chunk_elems = chunk_aligned / sizeof(T);
+            std::vector<Span> pieces;
+            std::vector<size_t> first_piece;
+            for (const auto& channel : channels)
+            {
+                first_piece.push_back(pieces.size());
+                for (size_t offset = 0; offset < channel.size(); offset += chunk_elems)
+                {
+                    pieces.push_back(channel.subspan(offset, std::min(chunk_elems, channel.size() - offset)));
+                }
+            }
+            first_piece.push_back(pieces.size());
 
-			// Align the chunks to the scanlines, makes our lifes a lot easier on read/write.
-			auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_Width, chunk_size);
-			m_Schunk = std::make_shared<blosc2::schunk_var<T>>(blosc2::schunk<T>(data, block_size, chunk_size_aligned, m_CompressionContext));
-		}
+            const auto context = cuda::make_compression_context<T>(
+                resolved.codec,
+                resolved.gpu_device,
+                resolved.block_bytes,
+                width
+            );
+            std::vector<cuda::compressed_chunk<T>> chunks;
+            auto compressor = cuda::make_compressor<T>(resolved.codec);
+            std::visit(
+                [&](auto& _compressor)
+                {
+                    if constexpr (std::is_same_v<Span, std::span<const T>>)
+                    {
+                        chunks = _compressor.compress_batch(std::span<const Span>(pieces), context);
+                    }
+                    else
+                    {
+                        chunks = _compressor.compress_batch(std::span<const Span>(pieces), context, stream);
+                    }
+                },
+                compressor
+            );
 
+            std::vector<schunk<T>> schunks;
+            schunks.reserve(channels.size());
+            for (size_t idx = 0; idx < channels.size(); ++idx)
+            {
+                schunk<T> result(resolved.block_bytes, chunk_aligned);
+                result.resize(first_piece[idx + 1] - first_piece[idx]);
+                for (size_t piece = first_piece[idx]; piece < first_piece[idx + 1]; ++piece)
+                {
+                    result.set_chunk(std::move(chunks[piece]), piece - first_piece[idx]);
+                }
+                result.validate_chunk_sizes();
+                schunks.push_back(std::move(result));
+            }
+            return schunks;
+        }
+    } // namespace detail
 
-		/// Initialize the channel with the given data.
-		/// 
-		/// \param schunk The initialized super-chunk.
-		/// \param width The width of the image channel.
-		/// \param height The height of the image channel.
-		/// \param compression_codec The compression codec to be used.
-		/// \param compression_level The compression level (default is 5).
-		/// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to 
-		///					  comfortably fit into the L1 cache of most modern CPUs. If you know your cpu can handle 
-		///					  larger blocks feel free to up this number although this may not increase performance
-		/// \param chunk_size The size of each individual chunk, defaults to 4MB which is enough to hold a 2048x2048 channel. 
-		///					  This should be tweaked to be no larger than the size of the usual images you are expecting  
-		///					  to compress for optimal performance but this could be upped which might give better compression
-		///					  ratios. Must be a multiple of sizeof(T).
-		channel(
-			blosc2::schunk_var<T> schunk,
-			size_t width,
-			size_t height,
-			enums::codec compression_codec = enums::codec::lz4,
-			uint8_t compression_level = 9
-		)
-		{
-			_COMPRESSED_PROFILE_FUNCTION();
-			m_Codec = compression_codec;
-			m_CompressionLevel = util::ensure_compression_level(compression_level);
+    template <typename T>
+    struct channel
+    {
+        /// \name Types
+        ///@{
 
-			if (std::holds_alternative<blosc2::schunk<T>>(schunk))
-			{
-				if (std::get<blosc2::schunk<T>>(schunk).size() != width * height)
-				{
-					throw std::invalid_argument(
-						std::format(
-							"Invalid schunk passed to compressed::channel constructor. Expected a size of {:L} but instead got {:L}",
-							width * height,
-							std::get<blosc2::schunk<T>>(schunk).size()
-						)
-					);
-				}
-			}
-			else if (std::holds_alternative<blosc2::lazy_schunk<T>>(schunk))
-			{
-				if (std::get<blosc2::lazy_schunk<T>>(schunk).size() != width * height)
-				{
-					throw std::invalid_argument(
-						std::format(
-							"Invalid schunk passed to compressed::channel constructor. Expected a size of {:L} but instead got {:L}",
-							width * height,
-							std::get<blosc2::schunk<T>>(schunk).size()
-						)
-					);
-				}
-			}
+        using value_type = T;
+        using iterator = channel_iterator<T>;
+        using const_iterator = channel_iterator<const T>;
+        ///@}
 
-			m_Schunk = std::make_shared<blosc2::schunk_var<T>>(std::move(schunk));
-			m_Width = width;
-			m_Height = height;
+        /// \name Construction
+        ///@{
 
-			// Store the compression and decompression contexts, retrieving the block size from the underlying schunk
-			// wrapper
-			std::visit([&](auto& schunk)
-				{
-					m_CompressionContext = blosc2::create_compression_context<T>(std::thread::hardware_concurrency() / 2, m_Codec, m_CompressionLevel, schunk.max_block_size());
-					m_DecompressionContext = blosc2::create_decompression_context(std::thread::hardware_concurrency() / 2);
-				}, *m_Schunk);
-			
-		}
+        channel(channel&& other) noexcept
+        {
+            m_schunk = std::move(other.m_schunk);
+            m_scratch_pool = std::move(other.m_scratch_pool);
+            m_codec = other.m_codec;
+            m_compression_level = other.m_compression_level;
+            m_num_threads = other.m_num_threads;
+            m_width = other.m_width;
+            m_height = other.m_height;
+        };
 
+        channel& operator=(channel&& other) noexcept
+        {
+            if (this != &other)
+            {
+                m_schunk = std::move(other.m_schunk);
+                m_scratch_pool = std::move(other.m_scratch_pool);
+                m_codec = other.m_codec;
+                m_compression_level = other.m_compression_level;
+                m_num_threads = other.m_num_threads;
+                m_width = other.m_width;
+                m_height = other.m_height;
+            }
+            return *this;
+        };
+        channel(const channel&) = delete;
+        channel& operator=(const channel&) = delete;
 
-		/// Create a channel filled with zeros.
-		///
-		/// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-		/// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way 
-		/// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
-		/// 
-		/// \param width The width of the image channel.
-		/// \param height The height of the image channel.
-		/// \param compression_codec The compression codec to be used.
-		/// \param compression_level The compression level (default is 9).
-		/// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB which is enough to 
-		///                   comfortably fit into the L1 cache of most modern CPUs.
-		/// \param chunk_size The size of each individual chunk, defaults to 4MB. Should be no larger than the expected image size 
-		///                   for optimal performance and must be a multiple of sizeof(T).
-		/// \return A channel instance with all values initialized to zero.
-		static channel zeros(
-			size_t width, 
-			size_t height,
-			enums::codec compression_codec = enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = s_default_blocksize,
-			size_t chunk_size = s_default_chunksize
-		)
-		{
-			return channel<T>::full(width, height, static_cast<T>(0), compression_codec, compression_level, block_size, chunk_size);
-		}
-
-		/// Create a zero-initialized channel with the same shape and compression parameters as another channel.
-		///
-		/// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-		/// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way 
-		/// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
-		/// 
-		/// \param other The reference channel from which to copy shape and compression settings.
-		/// \return A new channel instance with the same dimensions and compression settings as \p other, filled with zeros.
-		static channel zeros_like(const channel& other)
-		{
-			return channel<T>::zeros(
-				other.width(), 
-				other.height(), 
-				other.compression(), 
-				other.compression_level(), 
-				other.block_size(), 
-				other.chunk_size()
-			);
-		}
-
-		/// Create a channel filled with a specific value.
-		///
-		/// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-		/// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way 
-		/// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
-		/// 
-		/// \param width The width of the image channel.
-		/// \param height The height of the image channel.
-		/// \param fill_value The value to fill the channel with.
-		/// \param compression_codec The compression codec to be used.
-		/// \param compression_level The compression level (default is 9).
-		/// \param block_size The size of the blocks stored inside the chunks, defaults to 32KB.
-		/// \param chunk_size The size of each individual chunk, defaults to 4MB. Should be no larger than the expected image size 
-		///                   for optimal performance and must be a multiple of sizeof(T).
-		/// \return A channel instance with all values initialized to \p fill_value.
-		static channel full(
-			size_t width,
-			size_t height,
-			T fill_value,
-			enums::codec compression_codec = enums::codec::lz4,
-			uint8_t compression_level = 9,
-			size_t block_size = s_default_blocksize,
-			size_t chunk_size = s_default_chunksize
-		)
-		{
-			const size_t chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(width, chunk_size);
-			const size_t num_elements = width * height;
-
-			auto schunk = blosc2::lazy_schunk<T>(fill_value, num_elements, block_size, chunk_size_aligned);
-			return channel(std::move(schunk), width, height, compression_codec, compression_level);
-		}
-
-
-		/// Create a channel filled with a specific value and the same shape and compression settings as another channel.
-		///
-		/// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-		/// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way 
-		/// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
-		/// 
-		/// \param other The reference channel from which to copy shape and compression settings.
-		/// \param fill_value The value to fill the channel with.
-		/// \return A new channel instance filled with \p fill_value and the same dimensions and compression settings as \p other.
-		static channel full_like(const channel& other, T fill_value)
-		{
-			return channel<T>::full(
-				other.width(),
-				other.height(),
-				fill_value,
-				other.compression(),
-				other.compression_level(),
-				other.block_size(),
-				other.chunk_size()
-			);
-		}
-
-		/// Returns an iterator pointing to the beginning of the compressed data.
-		///
-		/// \return An iterator to the beginning of the compressed data.
-		iterator begin()
-		{
-			return iterator(m_Schunk, m_CompressionContext.get(), m_DecompressionContext.get(), 0, m_Width, m_Height);
-		}
-
-		/// Returns an iterator pointing to the end of the compressed data.
-		///
-		/// \return An iterator to the end of the compressed data.
-		iterator end()
-		{
-			if (m_Schunk)
-			{
-				return std::visit([&](auto& schunk)
-					{
-						return iterator(m_Schunk, m_CompressionContext.get(), m_DecompressionContext.get(), schunk.num_chunks(), m_Width, m_Height);
-					}, *m_Schunk);
-			}
-			throw std::runtime_error("Internal Error: Unable to create end iterator as m_Schunk is uninitialized.");
-		}
-
-		/// Retrieve a view to the compression context. In most cases users will not have to modify this.
-		///
-		/// \return A pointer to the compression context.
-		blosc2::context_raw_ptr compression_context() { return m_CompressionContext.get(); }
-
-		/// Retrieve a view to the decompression context. In most cases users will not have to modify this.
-		///
-		/// \return A pointer to the decompression context.
-		blosc2::context_raw_ptr decompression_context() { return m_DecompressionContext.get(); }
-
-		/// Update the number of threads used internally by c-blosc2 for compression and decompression.
-		/// 
-		/// \param nthreads The number of threads to use for compression and decompression.
-		/// \param block_size The block size to compress to
-		void update_nthreads(size_t nthreads, size_t block_size = s_default_blocksize)
-		{
-			m_CompressionContext = blosc2::create_compression_context<T>(nthreads, m_Codec, m_CompressionLevel, block_size);
-			m_DecompressionContext = blosc2::create_decompression_context(nthreads);
-			m_Nthreads = nthreads;
-		}
-
-		/// The channel width.
-		///
-		/// \return The width of the channel.
-		size_t width() const noexcept { return m_Width; }
-
-		/// The channel height.
-		///
-		/// \return The height of the channel.
-		size_t height() const noexcept { return m_Height; }
-		
-		/// Retrieve the compression codec used.
-		///
-		/// \return The compression codec.
-		enums::codec compression() const noexcept { return m_Codec; }
-
-		/// Retrieve the compression level used.
-		///
-		/// \return The compression level (typically from 1-9).
-		uint8_t compression_level() const noexcept
-		{
-			return m_CompressionLevel;
-		}
-
-		/// Retrieve the compressed data size.
-		///
-		/// \return The size of the compressed data in bytes.
-		size_t compressed_bytes() const
-		{
-			if (!m_Schunk)
-			{
-				throw std::runtime_error("Channel instance is not properly initialized, unable to get decompressed data");
-			}
-
-			if (std::holds_alternative<blosc2::schunk<T>>(*m_Schunk))
-			{
-				return std::get<blosc2::schunk<T>>(*m_Schunk).csize();
-			}
-			else if (std::holds_alternative<blosc2::lazy_schunk<T>>(*m_Schunk))
-			{
-				return std::get<blosc2::lazy_schunk<T>>(*m_Schunk).csize();
-			}
-			return {};
-		}
-		
-		/// Retrieve the uncompressed data size.
-		///
-		/// \return The size of the uncompressed data in elements.
-		size_t uncompressed_size() const
-		{
-			if (!m_Schunk)
-			{
-				throw std::runtime_error("Channel instance is not properly initialized, unable to get decompressed data");
-			}
-
-			if (std::holds_alternative<blosc2::schunk<T>>(*m_Schunk))
-			{
-				return std::get<blosc2::schunk<T>>(*m_Schunk).size();
-			}
-			else if (std::holds_alternative<blosc2::lazy_schunk<T>>(*m_Schunk))
-			{
-				return std::get<blosc2::lazy_schunk<T>>(*m_Schunk).size();
-			}
-			return {};
-		}
-		
-		/// Retrieve the total number of chunks the channel stores.
-		///
-		/// \return The number of chunks.
-		size_t num_chunks() const 
-		{ 
-			assert(m_Schunk != nullptr);
-
-			if (std::holds_alternative<blosc2::schunk<T>>(*m_Schunk))
-			{
-				return std::get<blosc2::schunk<T>>(*m_Schunk).num_chunks();
-			}
-			else if (std::holds_alternative<blosc2::lazy_schunk<T>>(*m_Schunk))
-			{
-				return std::get<blosc2::lazy_schunk<T>>(*m_Schunk).num_chunks();
-			}
-			return {};
-		}
-
-		/// \brief Retrieve the block size (in bytes) of the channel
-		///
-		/// The internal blosc2 implementation reserves changing this value on compression so it may be possible
-		/// that this is not the value you initially set.
-		/// 
-		/// \return The block size (in bytes).
-		size_t block_size() const
-		{
-			assert(m_Schunk != nullptr);
-			return std::visit([&](auto& schunk)
-				{
-					return schunk.max_block_size();
-				}, *m_Schunk);
-		}
-
-		/// \brief Retrieve the chunk size (in bytes) of the channel
-		/// 
-		/// This will be all of the chunk sizes except for the last chunk. The last chunk may be smaller so to accurately
-		/// capture it you should use the override with a size_t
-		/// 
-		/// \return The chunk size (in bytes).
-		size_t chunk_size() const noexcept
-		{
-			assert(m_Schunk != nullptr);
-			return std::visit([&](auto& schunk)
-				{
-					return schunk.chunk_bytes();
-				}, *m_Schunk);
-		}
-
-		size_t chunk_elems() const
-		{
-			auto chunk_size = this->chunk_size();
-			assert(chunk_size % sizeof(T) == 0);
-			return chunk_size / sizeof(T);
-		}
-
-		/// \brief Retrieve the chunk size (in bytes) of the channel at the given chunk index.
-		/// 
-		/// \return The chunk size (in bytes) at index `chunk_index`.
-		/// 
-		/// \throws std::out_of_range if the chunk index is invalid
-		size_t chunk_size(size_t chunk_index) const
-		{
-			assert(m_Schunk != nullptr);
-			return std::visit([&](auto& schunk)
-				{
-					return schunk.chunk_bytes(chunk_index);
-				}, *m_Schunk);
-		}
-
-		size_t chunk_elems(size_t chunk_index) const
-		{
-			auto chunk_size = this->chunk_size(chunk_index);
-			assert(chunk_size % sizeof(T) == 0);
-			return chunk_size / sizeof(T);
-		}
+        /// \brief Create an independent, cheap deep copy of this channel.
+        ///
+        /// The channel's compressed chunk data is copied directly (the underlying schunk stores the
+        /// already-compressed bytes), so this is no more expensive than copying those bytes - it does
+        /// NOT decompress and recompress. For chunks compressed with a GPU codec the compressed bytes
+        /// live in device memory, so the copy is a device-to-device memcpy rather than a host one.
+        /// The returned channel shares no mutable state with this one.
+        ///
+        /// Copy construction is deliberately deleted to avoid accidental copies that *look* free; use
+        /// this named method when a copy is actually intended.
+        ///
+        /// \return A new channel holding an independent copy of this channel's data.
+        [[nodiscard]] channel clone() const
+        {
+            channel copy;
+            if (m_schunk)
+            {
+                copy.m_schunk = std::make_shared<schunk_var<T>>(
+                    std::visit(
+                        [](const auto& schunk_) -> schunk_var<T>
+                        {
+                            return schunk_.clone();
+                        },
+                        *m_schunk
+                    )
+                );
+            }
+            copy.m_scratch_pool = m_scratch_pool;
+            copy.m_codec = m_codec;
+            copy.m_compression_level = m_compression_level;
+            copy.m_num_threads = m_num_threads;
+            copy.m_width = m_width;
+            copy.m_height = m_height;
+            return copy;
+        }
 
 
-		/// Retrieves and decompresses a chunk of data into the provided buffer.
-		///
-		/// This function retrieves the chunk at the given index from the internal `schunk`,
-		/// decompresses it using the current decompression context, and stores the result in `buffer`.
-		///
-		/// \param buffer A span representing the destination buffer to store the decompressed data.
-		///               Must be large enough to hold one chunk of decompressed data.
-		/// \param chunk_idx The index of the chunk to retrieve.
-		///
-		/// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
-		void get_chunk(std::span<T> buffer, size_t chunk_idx) const
-		{
-			if (!m_Schunk)
-			{
-				throw std::runtime_error("Internal Error: Channel instance is not properly initialized, unable to get decompressed data");
-			}
+        /// Default ctor, ensures the schunk and compression/decompression contexts are always initialized
+        /// into valid states. This will not generate a valid channel however, and the ctor taking data or the static
+        /// functions `zeros` and `full` are preferred.
+        channel()
+        {
+            m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
+            m_schunk = std::make_shared<schunk_var<T>>(
+                detail::lazy_schunk<T>(0, 1, s_default_block_bytes, s_default_chunk_bytes)
+            );
+        };
 
-			return std::visit([&](const auto& schunk)
-				{
-					// We cheat a little bit here by creating this compression ctx on the fly, unfortunately this is 
-					// necessary as blosc2 will actually modify the ctx on decompression.
-					auto decomp_ctx = blosc2::create_decompression_context(m_Nthreads);
-					return schunk.chunk(decomp_ctx, buffer, chunk_idx);
-				}, *m_Schunk);
-		}
+        /// Initialize the channel with the given data.
+        ///
+        /// \param data The span of input data to be compressed.
+        /// \param width The width of the image channel.
+        /// \param height The height of the image channel.
+        /// \param compression How to compress; the codec defaults to `lz4`.
+        ///
+        /// \throws std::invalid_argument on a size mismatch or invalid `compression` parameters.
+        channel(
+            const std::span<const T> data,
+            const size_t width,
+            const size_t height,
+            const params& compression = {}
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            if (data.size() != width * height)
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "Invalid channel data passed. Expected its size to match up to width * height ({} * {}) which would be {:L}."
+                        " Instead received {:L}",
+                        width,
+                        height,
+                        width * height,
+                        data.size()
+                    )
+                );
+            }
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4);
+            m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
+            m_width = width;
+            m_height = height;
+            m_codec = resolved.codec;
+            m_compression_level = resolved.level;
+            m_num_threads = std::thread::hardware_concurrency() / 2;
 
-		/// Compresses and sets a chunk of data from the provided buffer at the specified index.
-		///
-		/// This function compresses the data in the provided buffer using the current compression
-		/// context and writes it into the internal `schunk` at the given index.
-		///
-		/// \param buffer A span representing the source data to be compressed and stored.
-		/// \param chunk_idx The index of the chunk to overwrite or set with the compressed data.
-		///
-		/// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
-		void set_chunk(std::span<T> buffer, size_t chunk_idx)
-		{
-			if (!m_Schunk)
-			{
-				throw std::runtime_error("Internal Error: Channel instance is not properly initialized, unable to set data");
-			}
+            // Align the chunks to the scanlines, makes our life a lot easier on read / write.
+            const auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_width, resolved.chunk_bytes);
+            auto compression_ctx = detail::create_compression_context<T>(
+                m_codec,
+                m_num_threads,
+                m_compression_level,
+                resolved.block_bytes,
+                resolved.gpu_device,
+                m_width
+            );
 
-			return std::visit([&](auto& schunk)
-				{
-					return schunk.set_chunk(m_CompressionContext, buffer, chunk_idx);
-				}, *m_Schunk);
-		}
+            m_schunk = std::make_shared<schunk_var<T>>(
+                detail::schunk<T>(data, resolved.block_bytes, chunk_size_aligned, std::move(compression_ctx))
+            );
+            this->log_skipped_hilbert();
+        }
 
-		/// Get the decompressed data as a vector.
-		///
-		/// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
-		/// 
-		/// \return A vector containing the decompressed data.
-		std::vector<T> get_decompressed() const
-		{
-			if (!m_Schunk)
-			{
-				throw std::runtime_error("Internal Error: Channel instance is not properly initialized, unable to get decompressed data");
-			}
-			return std::visit([&](const auto& schunk)
-				{
-					// We cheat a little bit here by creating this compression ctx on the fly, unfortunately this is 
-					// necessary as blosc2 will actually modify the ctx on decompression.
-					auto decomp_ctx = blosc2::create_decompression_context(m_Nthreads);
-					return schunk.to_uncompressed(decomp_ctx);
-				}, *m_Schunk);
-		}
 
-		/// Equality operators, compares pointers to check for equality
-		bool operator==(const channel<T>& other) const noexcept
-		{
-			return this == &other;
-		}
+        /// \brief Compress a channel straight from device (gpu) memory, e.g. a render or kernel output.
+        ///
+        /// With a gpu codec the data never leaves the device (see compressor::compress_batch for the device
+        /// inputs); with a cpu codec it is downloaded and compressed on the host.
+        ///
+        /// \param data        Device buffer of width * height elements; only read.
+        /// \param width       The width of the image channel.
+        /// \param height      The height of the image channel.
+        /// \param compression How to compress; the codec defaults to `lz4_gpu`.
+        /// \param stream      If given, `data` is read only after the work already enqueued on this stream.
+        ///
+        /// \throws std::invalid_argument if `data` has the wrong size or is not device memory, or on invalid
+        ///         `compression` parameters.
+        channel(
+            const cuda::device_span<const T> data,
+            const size_t width,
+            const size_t height,
+            const params& compression = {},
+            std::optional<cudaStream_t> stream = std::nullopt
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            cuda::validate_device_span(data, width * height, "compressed::channel");
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4_gpu);
+            m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
+            m_width = width;
+            m_height = height;
+            m_codec = resolved.codec;
+            m_compression_level = resolved.level;
+            m_num_threads = std::thread::hardware_concurrency() / 2;
 
-	private:
-		/// The storage for the internal data, stored contiguously in a compressed data format
-		blosc2::schunk_var_ptr<T> m_Schunk = nullptr;
-		enums::codec m_Codec = enums::codec::lz4;
+            if (enums::is_gpu_codec(m_codec))
+            {
+                auto schunks = detail::compress_gpu<T>(
+                    std::span<const cuda::device_span<const T>>(&data, 1),
+                    m_width,
+                    resolved,
+                    stream
+                );
+                m_schunk = std::make_shared<schunk_var<T>>(std::move(schunks.front()));
+                this->log_skipped_hilbert();
+                return;
+            }
 
-		size_t m_Nthreads = std::thread::hardware_concurrency() / 2;
+            // A cpu codec: download, then compress on the host exactly like the host constructor.
+            util::default_init_vector<T> host(data.size());
+            const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
+            cuda::cuda_api::instance().memcpy_async(host.data(), data.data(), data.size_bytes(), cudaMemcpyDeviceToHost, copy_stream);
+            cuda::cuda_api::instance().stream_synchronize(copy_stream);
+            auto compression_ctx = detail::create_compression_context<T>(
+                m_codec,
+                m_num_threads,
+                m_compression_level,
+                resolved.block_bytes,
+                0,
+                m_width
+            );
+            const auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_width, resolved.chunk_bytes);
+            m_schunk = std::make_shared<schunk_var<T>>(
+                detail::schunk<T>(std::span<const T>(host.data(), host.size()), resolved.block_bytes, chunk_size_aligned, std::move(compression_ctx))
+            );
+        }
 
-		/// We store a compression and decompression context here to allow us to reuse them rather than having
-		/// to reinitialize them on launch. May be nullptr;
-		blosc2::context_ptr m_CompressionContext = nullptr;
-		blosc2::context_ptr m_DecompressionContext = nullptr;
+        /// Initialize the channel with an already compressed super-chunk.
+        ///
+        /// \param schunk The initialized super-chunk.
+        /// \param width The width of the image channel.
+        /// \param height The height of the image channel.
+        /// \param compression The codec and level the super-chunk was compressed with; its block and chunk sizes are
+        ///                    the super-chunk's own.
+        channel(
+            schunk_var<T> schunk,
+            const size_t width,
+            const size_t height,
+            const params& compression = {}
+        )
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4);
+            m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
+            m_codec = resolved.codec;
+            m_compression_level = resolved.level;
 
-		/// Compression level.
-		uint8_t m_CompressionLevel = 9;
+            if (std::holds_alternative<detail::schunk<T>>(schunk))
+            {
+                if (std::get<detail::schunk<T>>(schunk).size() != width * height)
+                {
+                    throw std::invalid_argument(
+                        std::format(
+                            "Invalid schunk passed to compressed::channel constructor. Expected a size of {:L} but instead got {:L}",
+                            width * height,
+                            std::get<detail::schunk<T>>(schunk).size()
+                        )
+                    );
+                }
+            }
+            else if (std::holds_alternative<detail::lazy_schunk<T>>(schunk))
+            {
+                if (std::get<detail::lazy_schunk<T>>(schunk).size() != width * height)
+                {
+                    throw std::invalid_argument(
+                        std::format(
+                            "Invalid schunk passed to compressed::channel constructor. Expected a size of {:L} but instead got {:L}",
+                            width * height,
+                            std::get<detail::lazy_schunk<T>>(schunk).size()
+                        )
+                    );
+                }
+            }
 
-		/// The width and height of the channel.
-		size_t m_Width = 1;
-		size_t m_Height = 1;
-	};
+            m_schunk = std::make_shared<schunk_var<T>>(std::move(schunk));
+            m_num_threads = std::thread::hardware_concurrency() / 2;
+            m_width = width;
+            m_height = height;
+            this->log_skipped_hilbert();
+        }
+        /// Create a channel filled with zeros.
+        ///
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
+        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
+        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        ///
+        /// \param width The width of the image channel.
+        /// \param height The height of the image channel.
+        /// \param compression How chunks set later are compressed; the codec defaults to `lz4`.
+        /// \return A channel instance with all values initialized to zero.
+        static channel zeros(const size_t width, const size_t height, const params& compression = {})
+        {
+            return channel<T>::full(width, height, static_cast<T>(0), compression);
+        }
 
+        /// Create a zero-initialized channel with the same shape and compression parameters as another channel.
+        ///
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
+        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
+        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        ///
+        /// \param other The reference channel from which to copy shape and compression settings.
+        /// \return A new channel instance with the same dimensions and compression settings as \p other, filled with zeros.
+        static channel zeros_like(const channel& other)
+        {
+            return channel<T>::full_like(other, static_cast<T>(0));
+        }
+
+        /// Create a channel filled with a specific value.
+        ///
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
+        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
+        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        ///
+        /// \param width The width of the image channel.
+        /// \param height The height of the image channel.
+        /// \param fill_value The value to fill the channel with.
+        /// \param compression How chunks set later are compressed; the codec defaults to `lz4`.
+        /// \return A channel instance with all values initialized to \p fill_value.
+        static channel full(const size_t width, const size_t height, const T fill_value, const params& compression = {})
+        {
+            // Lazy chunks hold no compressed data yet, so they can take the fallback codec without a gpu.
+            const auto resolved = detail::resolve_params(compression, enums::codec::lz4);
+            const size_t chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(width, resolved.chunk_bytes);
+            auto schunk = detail::lazy_schunk<T>(fill_value, width * height, resolved.block_bytes, chunk_size_aligned);
+            return channel(std::move(schunk), width, height, resolved.as_params());
+        }
+
+
+        /// Create a channel filled with a specific value and the same shape and compression settings as another channel.
+        ///
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
+        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
+        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        ///
+        /// \param other The reference channel from which to copy shape and compression settings.
+        /// \param fill_value The value to fill the channel with.
+        /// \return A new channel instance filled with \p fill_value and the same dimensions and compression settings as \p other.
+        static channel full_like(const channel& other, T fill_value)
+        {
+            return channel<T>::full(
+                other.width(),
+                other.height(),
+                fill_value,
+                {
+                    .codec = other.codec(),
+                    .level = other.level(),
+                    .block_bytes = other.block_bytes(),
+                    .chunk_bytes = other.chunk_bytes()
+                }
+            );
+        }
+        ///@}
+
+        /// \name Iteration
+        ///@{
+
+        /// Returns an iterator to the first decompressed chunk.
+        ///
+        /// Dereferencing it marks that chunk as modified, so it is compressed back once the iteration moves past it.
+        /// To only read, iterate a const channel (`std::as_const(channel)`, `cbegin()`), which compresses nothing back.
+        ///
+        /// The iterator does not allocate on construction. Its internal buffers and compression/decompression
+        /// context are initialized lazily when the first chunk is dereferenced.
+        iterator begin()
+        {
+            return this->make_iterator<iterator>(false);
+        }
+
+        /// Returns an iterator past the last decompressed chunk.
+        iterator end()
+        {
+            return this->make_iterator<iterator>(true);
+        }
+
+        /// Returns a read-only iterator to the first decompressed chunk; reading through it compresses nothing back.
+        const_iterator begin() const
+        {
+            return this->make_iterator<const_iterator>(false);
+        }
+
+        /// Returns a read-only iterator past the last decompressed chunk.
+        const_iterator end() const
+        {
+            return this->make_iterator<const_iterator>(true);
+        }
+
+        /// Returns a read-only iterator to the first decompressed chunk, see `begin() const`.
+        const_iterator cbegin() const
+        {
+            return this->begin();
+        }
+
+        /// Returns a read-only iterator past the last decompressed chunk.
+        const_iterator cend() const
+        {
+            return this->end();
+        }
+        ///@}
+
+        /// \name Performance tuning
+        ///@{
+
+        /// Update the number of threads used internally by c-blosc2 for compression and decompression. Only valid for
+        /// CPU compression/decompression
+        ///
+        /// \param nthreads The number of threads to use for compression and decompression.
+        void update_nthreads(size_t nthreads)
+        {
+            m_num_threads = nthreads;
+        }
+        ///@}
+
+        /// \name Channel properties
+        ///@{
+
+        /// The channel width.
+        ///
+        /// \return The width of the channel.
+        size_t width() const noexcept
+        {
+            return m_width;
+        }
+
+        /// The channel height.
+        ///
+        /// \return The height of the channel.
+        size_t height() const noexcept
+        {
+            return m_height;
+        }
+
+        /// Retrieve the compression codec used.
+        ///
+        /// \return The compression codec.
+        enums::codec codec() const noexcept
+        {
+            return m_codec;
+        }
+
+        /// Retrieve the compression level used.
+        ///
+        /// \return The compression level (typically from 1-9).
+        uint8_t level() const noexcept
+        {
+            return m_compression_level;
+        }
+        ///@}
+
+        /// \name Size and layout
+        ///@{
+
+        /// Retrieve the compressed data size.
+        ///
+        /// \return The size of the compressed data in bytes.
+        size_t compressed_bytes() const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Channel instance is not properly initialized, unable to get decompressed data"
+                );
+            }
+
+            if (std::holds_alternative<detail::schunk<T>>(*m_schunk))
+            {
+                return std::get<detail::schunk<T>>(*m_schunk).csize();
+            }
+            else if (std::holds_alternative<detail::lazy_schunk<T>>(*m_schunk))
+            {
+                return std::get<detail::lazy_schunk<T>>(*m_schunk).csize();
+            }
+            return {};
+        }
+
+        /// Retrieve the uncompressed data size.
+        ///
+        /// \return The size of the uncompressed data in bytes.
+        size_t uncompressed_bytes() const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Channel instance is not properly initialized, unable to get decompressed data"
+                );
+            }
+
+            if (std::holds_alternative<detail::schunk<T>>(*m_schunk))
+            {
+                return std::get<detail::schunk<T>>(*m_schunk).size() * sizeof(T);
+            }
+            else if (std::holds_alternative<detail::lazy_schunk<T>>(*m_schunk))
+            {
+                return std::get<detail::lazy_schunk<T>>(*m_schunk).size() * sizeof(T);
+            }
+            return {};
+        }
+
+        /// Retrieve the total number of chunks the channel stores.
+        ///
+        /// \return The number of chunks.
+        size_t num_chunks() const
+        {
+            assert(m_schunk != nullptr);
+
+            return std::visit(
+                [](const auto& schunk_)
+                {
+                    return schunk_.num_chunks();
+                },
+                *m_schunk
+            );
+        }
+
+        /// \brief Retrieve the block size (in bytes) of the channel
+        ///
+        /// The internal blosc2 implementation reserves changing this value on compression so it may be possible
+        /// that this is not the value you initially set.
+        ///
+        /// \return The block size (in bytes).
+        size_t block_bytes() const
+        {
+            assert(m_schunk != nullptr);
+            return std::visit(
+                [&](auto& schunk)
+                {
+                    return schunk.max_block_size();
+                },
+                *m_schunk
+            );
+        }
+
+        /// \brief Retrieve the chunk size (in bytes) of the channel
+        ///
+        /// This will be all of the chunk sizes except for the last chunk. The last chunk may be smaller so to accurately
+        /// capture it you should use the override with a size_t
+        ///
+        /// \return The chunk size (in bytes).
+        size_t chunk_bytes() const noexcept
+        {
+            assert(m_schunk != nullptr);
+            return std::visit(
+                [&](auto& schunk)
+                {
+                    return schunk.chunk_bytes();
+                },
+                *m_schunk
+            );
+        }
+
+        /// \brief Retrieve the number of elements stored in each chunk of the channel.
+        ///
+        /// \return The chunk size expressed in elements of `T` rather than in bytes.
+        size_t chunk_elems() const
+        {
+            auto chunk_size = this->chunk_bytes();
+            assert(chunk_size % sizeof(T) == 0);
+            return chunk_size / sizeof(T);
+        }
+
+        /// \brief Retrieve the chunk size (in bytes) of the channel at the given chunk index.
+        ///
+        /// \return The chunk size (in bytes) at index `chunk_index`.
+        ///
+        /// \throws std::out_of_range if the chunk index is invalid
+        size_t chunk_bytes(size_t chunk_index) const
+        {
+            assert(m_schunk != nullptr);
+            return std::visit(
+                [&](auto& schunk)
+                {
+                    return schunk.chunk_bytes(chunk_index);
+                },
+                *m_schunk
+            );
+        }
+
+        /// \brief Retrieve the number of elements stored in the chunk at the given chunk index.
+        ///
+        /// \return The number of elements of `T` held by the chunk at `chunk_index`.
+        ///
+        /// \throws std::out_of_range if the chunk index is invalid
+        size_t chunk_elems(size_t chunk_index) const
+        {
+            auto chunk_size = this->chunk_bytes(chunk_index);
+            assert(chunk_size % sizeof(T) == 0);
+            return chunk_size / sizeof(T);
+        }
+        ///@}
+
+
+        /// \name Data access
+        ///@{
+
+        /// Retrieves and decompresses a chunk of data into the provided buffer.
+        ///
+        /// This function retrieves the chunk at the given index from the internal `schunk`,
+        /// decompresses it using the current decompression context, and stores the result in `buffer`.
+        ///
+        /// \param chunk_idx The index of the chunk to retrieve.
+        /// \param buffer A span representing the destination buffer to store the decompressed data.
+        ///               Must be large enough to hold one chunk of decompressed data.
+        ///
+        /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
+        void get_chunk(size_t chunk_idx, std::span<T> buffer) const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
+                );
+            }
+
+            std::visit(
+                [&](const auto& schunk)
+                {
+                    // By chunk, not codec: the lazy chunks of a gpu channel are cpu chunks.
+                    if (schunk.is_gpu_chunk(chunk_idx))
+                    {
+                        schunk.chunk(buffer, chunk_idx);
+                    }
+                    else
+                    {
+                        schunk.chunk(
+                            thread_decompression_context(this->decompression_threads()).decompression_ctx.get(),
+                            buffer,
+                            chunk_idx
+                        );
+                    }
+                },
+                *m_schunk
+            );
+        }
+
+        /// Compresses and sets a chunk of data from the provided buffer at the specified index.
+        ///
+        /// This function compresses the data in the provided buffer using the current compression
+        /// context and writes it into the internal `schunk` at the given index.
+        ///
+        /// \param chunk_idx The index of the chunk to overwrite or set with the compressed data.
+        /// \param buffer A span representing the source data to be compressed and stored.
+        ///
+        /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
+        void set_chunk(size_t chunk_idx, std::span<const T> buffer)
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Internal Error: Channel instance is not properly initialized, unable to set data"
+                );
+            }
+
+            std::visit(
+                [&](auto& schunk)
+                {
+                    if (buffer.size() != schunk.chunk_elements(chunk_idx))
+                    {
+                        throw std::invalid_argument(
+                            std::format(
+                                "Invalid chunk passed to `set_chunk`. Expected this to contain exactly {} elements."
+                                " Instead it holds {}. This is likely due to having not correctly checked the number"
+                                " of elements.",
+                                schunk.chunk_elements(chunk_idx),
+                                buffer.size()
+                            )
+                        );
+                    }
+
+                    if (enums::is_gpu_codec(m_codec))
+                    {
+                        auto compression_context = detail::create_compression_context<T>(
+                            m_codec,
+                            m_num_threads,
+                            m_compression_level,
+                            this->block_bytes(),
+                            cuda::current_device(),
+                            m_width
+                        );
+
+                        schunk.set_chunk(
+                            std::get<gpu_compression_context>(compression_context).ctx,
+                            buffer,
+                            chunk_idx
+                        );
+                    }
+                    else
+                    {
+                        auto compression_context = detail::create_compression_context<T>(
+                            m_codec,
+                            m_num_threads,
+                            m_compression_level,
+                            this->block_bytes(),
+                            0
+                        );
+
+                        schunk.set_chunk(
+                            std::get<cpu_compression_context>(compression_context).compression_ctx,
+                            buffer,
+                            chunk_idx
+                        );
+                    }
+                },
+                *m_schunk
+            );
+        }
+
+        /// \brief Decompress the whole channel straight into device (gpu) memory.
+        ///
+        /// Gpu-compressed chunks are decompressed on the device and never touch the host; cpu-compressed (and lazy)
+        /// channels are decompressed on the host and uploaded.
+        ///
+        /// \param output Device buffer of exactly width * height elements.
+        /// \param stream If given, the call is asynchronous: ordered after the work already enqueued on this stream,
+        ///               and work enqueued on it afterwards sees the result. Without it the call returns once the
+        ///               output is ready. Per-block status checks only happen in the synchronous form.
+        ///
+        /// \throws std::invalid_argument if `output` has the wrong size or is not device memory.
+        void get_decompressed(cuda::device_span<T> output, std::optional<cudaStream_t> stream = std::nullopt) const
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            cuda::validate_device_span(output, m_width * m_height, "compressed::channel::get_decompressed");
+            if (std::vector<const cuda::compressed_chunk<T>*> chunks; this->gpu_chunks(chunks))
+            {
+                std::vector<cuda::device_span<T>> outputs;
+                size_t offset = 0;
+                for (const auto* chunk : chunks)
+                {
+                    outputs.push_back(output.subspan(offset, chunk->size()));
+                    offset += chunk->size();
+                }
+                auto compressor = cuda::make_compressor<T>(m_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        _compressor.decompress_batch(
+                            std::span<const cuda::compressed_chunk<T>* const>(chunks),
+                            std::span<const cuda::device_span<T>>(outputs),
+                            stream
+                        );
+                    },
+                    compressor
+                );
+                return;
+            }
+
+            const auto host = this->get_decompressed();
+            const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
+            // A pageable upload returns once the data is staged, so `host` may go out of scope right after.
+            cuda::cuda_api::instance().memcpy_async(output.data(), host.data(), output.size_bytes(), cudaMemcpyHostToDevice, copy_stream);
+            if (!stream)
+            {
+                cuda::cuda_api::instance().stream_synchronize(copy_stream);
+            }
+        }
+
+        /// \brief Decompress the whole channel into host memory owned by the caller.
+        ///
+        /// Gpu-compressed chunks are decompressed in batched calls; cpu-compressed chunks in parallel, one task per
+        /// chunk. Nothing is written to `output` before its chunk is decoded, so an uninitialized (e.g. numpy.empty)
+        /// buffer is first touched by the decoder, and a reused buffer costs no page faults at all.
+        ///
+        /// \param output Host buffer of exactly width * height elements.
+        ///
+        /// \throws std::invalid_argument if `output` has the wrong size.
+        void get_decompressed(std::span<T> output) const
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            this->decompress_into(output, false);
+        }
+
+        /// \brief Decompress the whole channel into a new vector.
+        ///
+        /// \note The vector is value-initialized (zero-filled) before decoding; to skip that, pass your own buffer to
+        ///       the span overload.
+        ///
+        /// \throws std::runtime_error if the internal `schunk` pointer is not initialized.
+        ///
+        /// \return A vector containing the decompressed data.
+        std::vector<T> get_decompressed() const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
+                );
+            }
+
+            if (std::holds_alternative<detail::schunk<T>>(*m_schunk))
+            {
+                std::vector<T> result(m_width * m_height);
+                this->decompress_into(std::span<T>(result), true);
+                return result;
+            }
+
+            return std::visit(
+                [&](const auto& schunk)
+                {
+                    if (enums::is_gpu_codec(m_codec))
+                    {
+                        auto compression_context = detail::create_compression_context<T>(
+                            m_codec,
+                            m_num_threads,
+                            m_compression_level,
+                            this->block_bytes(),
+                            cuda::current_device(),
+                            m_width
+                        );
+                        return schunk.to_uncompressed(std::get<gpu_compression_context>(compression_context));
+                    }
+                    return schunk.to_uncompressed(thread_decompression_context(this->decompression_threads()));
+                },
+                *m_schunk
+            );
+        }
+        ///@}
+
+        /// \name Advanced
+        ///@{
+
+        /// \brief The compressed storage of this channel: the regular or lazy super-chunk holding its chunks.
+        ///
+        /// Read-only, for diagnostics and tests (e.g. checking that a move hands over the compressed buffers instead
+        /// of copying them).
+        ///
+        /// \throws std::runtime_error if the channel holds no storage (a moved-from channel).
+        const schunk_var<T>& storage() const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error("Internal Error: Channel instance is not properly initialized.");
+            }
+            return *m_schunk;
+        }
+        ///@}
+
+    private
+    :
+        friend struct image<T>;
+
+        /// An iterator (mutable or read-only) at the first chunk, or past the last one if `at_end`.
+        template <typename Iterator>
+        Iterator make_iterator(const bool at_end) const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error("Internal Error: Unable to create a channel iterator as m_schunk is uninitialized.");
+            }
+            return Iterator(
+                m_schunk,
+                at_end ? this->num_chunks() : 0,
+                this->num_chunks(),
+                m_width,
+                m_height,
+                m_codec,
+                m_compression_level,
+                m_num_threads,
+                this->block_bytes(),
+                this->chunk_bytes()
+            );
+        }
+
+        /// \brief The span overload of get_decompressed. `outputs_zeroed`: `output` already holds zero bytes (the
+        /// vector API's value-initialized vector), so constant chunks of zero bits are not written again.
+        /// image routes its own vector API through it.
+        void decompress_into(std::span<T> output, const bool outputs_zeroed) const
+        {
+            if (!m_schunk)
+            {
+                throw std::runtime_error(
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
+                );
+            }
+            if (output.size() != m_width * m_height)
+            {
+                throw std::invalid_argument(
+                    std::format(
+                        "compressed::channel::get_decompressed: expected {} elements, got {}",
+                        m_width * m_height,
+                        output.size()
+                    )
+                );
+            }
+
+            if (std::vector<const cuda::compressed_chunk<T>*> chunks; this->gpu_chunks(chunks))
+            {
+                std::vector<std::span<T>> outputs;
+                size_t offset = 0;
+                for (const auto* chunk : chunks)
+                {
+                    outputs.push_back(output.subspan(offset, chunk->size()));
+                    offset += chunk->size();
+                }
+                auto compressor = cuda::make_compressor<T>(m_codec);
+                std::visit(
+                    [&](auto& _compressor)
+                    {
+                        _compressor.decompress_batch(
+                            std::span<const cuda::compressed_chunk<T>* const>(chunks),
+                            std::span<const std::span<T>>(outputs),
+                            outputs_zeroed
+                        );
+                    },
+                    compressor
+                );
+                return;
+            }
+
+            if (this->is_regular_cpu())
+            {
+                const auto tasks = this->cpu_chunk_tasks(output);
+                // Few chunks: each keeps its multi-threaded blosc2 decompression; many: one thread per chunk.
+                const size_t nthreads = tasks.size() >= std::thread::hardware_concurrency()
+                    ? size_t{1}
+                    : this->decompression_threads();
+                std::for_each(
+                    std::execution::par,
+                    tasks.begin(),
+                    tasks.end(),
+                    [&](const auto& task)
+                    {
+                        this->decompress_cpu_chunk(task.second, task.first, nthreads);
+                    }
+                );
+                return;
+            }
+
+            // Lazy channels fill their constant chunks themselves; rare, not worth a separate path.
+            const auto decompressed = this->get_decompressed();
+            std::copy(std::execution::par_unseq, decompressed.begin(), decompressed.end(), output.begin());
+        }
+
+        /// \brief Collect this channel's chunks if every one of them is a gpu chunk in a regular schunk.
+        ///
+        /// \return false (leaving `chunks` unspecified) for cpu or lazy channels.
+        bool gpu_chunks(std::vector<const cuda::compressed_chunk<T>*>& chunks) const
+        {
+            if (!enums::is_gpu_codec(m_codec) || !cuda::is_available())
+            {
+                return false;
+            }
+            const auto* schunk = std::get_if<detail::schunk<T>>(m_schunk.get());
+            if (!schunk)
+            {
+                return false;
+            }
+            chunks.clear();
+            for (size_t idx = 0; idx < schunk->num_chunks(); ++idx)
+            {
+                const auto* chunk = schunk->gpu_chunk_at(idx);
+                if (!chunk)
+                {
+                    return false;
+                }
+                chunks.push_back(chunk);
+            }
+            return true;
+        }
+
+        /// \brief Info log, once per channel, when its gpu chunks went through the hilbert filter but hold no full
+        /// tile: the filter then copies them unchanged, so this channel gets none of the reorder's ratio gain.
+        void log_skipped_hilbert() const
+        {
+            std::vector<const cuda::compressed_chunk<T>*> chunks;
+            if (!this->gpu_chunks(chunks) || chunks.empty())
+            {
+                return;
+            }
+            const auto& filters = chunks.front()->filters;
+            const bool hilbert = std::any_of(
+                filters.begin(),
+                filters.end(),
+                [](const auto& filter) { return filter.type == cuda::enums::filter::hilbert; }
+            );
+            constexpr size_t tile = cuda::filter::hilbert::s_tile;
+            const size_t rows = this->chunk_bytes() / (m_width * sizeof(T));
+            if (!hilbert || (m_width >= tile && rows >= tile))
+            {
+                return;
+            }
+            if (m_width < tile)
+            {
+                get_logger()->info(
+                    std::format(
+                        "compressed::channel ({} x {}): narrower than one {} x {} tile, so the hilbert filter copies"
+                        " its chunks unchanged.",
+                        m_width,
+                        m_height,
+                        tile,
+                        tile
+                    )
+                );
+                return;
+            }
+            get_logger()->info(
+                std::format(
+                    "compressed::channel ({} x {}): chunks of {} rows hold no full {} x {} tile, so the hilbert filter"
+                    " copies them unchanged. A chunk_size of at least {} bytes enables it.",
+                    m_width,
+                    m_height,
+                    rows,
+                    tile,
+                    tile,
+                    m_width * tile * sizeof(T)
+                )
+            );
+        }
+
+        /// \brief Whether this channel is cpu-compressed in a regular (non-lazy) schunk.
+        bool is_regular_cpu() const
+        {
+            return !enums::is_gpu_codec(m_codec) && std::holds_alternative<detail::schunk<T>>(*m_schunk);
+        }
+
+        /// \brief (chunk index, destination subspan) for every chunk of this channel, in order.
+        std::vector<std::pair<size_t, std::span<T>>> cpu_chunk_tasks(std::span<T> output) const
+        {
+            const auto& schunk = std::get<detail::schunk<T>>(*m_schunk);
+            std::vector<std::pair<size_t, std::span<T>>> tasks;
+            tasks.reserve(schunk.num_chunks());
+            size_t offset = 0;
+            for (size_t idx = 0; idx < schunk.num_chunks(); ++idx)
+            {
+                const size_t elements = schunk.chunk_elements(idx);
+                tasks.emplace_back(idx, output.subspan(offset, elements));
+                offset += elements;
+            }
+            return tasks;
+        }
+
+        /// \brief Decompress cpu chunk `idx` into `output` with `nthreads` blosc2 threads (on the calling thread's
+        /// own context, so any number of chunks can decode concurrently).
+        void decompress_cpu_chunk(std::span<T> output, const size_t idx, const size_t nthreads) const
+        {
+            const auto& schunk = std::get<detail::schunk<T>>(*m_schunk);
+            schunk.chunk(thread_decompression_context(nthreads).decompression_ctx.get(), output, idx);
+        }
+
+        /// \brief The calling thread's blosc2 decompression context, created once and reused.
+        ///
+        /// A context with nthreads > 1 owns a thread pool; creating one per call cost more than the decompression
+        /// itself (up to 7x slower on small chunks). Reused per thread, decompression can use several cores, and
+        /// no locking is needed because a context is only ever used by its own thread.
+        static cpu_compression_context& thread_decompression_context(const size_t nthreads)
+        {
+            // Separate single- and multi-threaded slots, so alternating between small and large channels does not
+            // rebuild a context (and its thread pool) every call.
+            thread_local std::array<std::optional<cpu_compression_context>, 2> contexts;
+            auto& context = contexts[nthreads > 1 ? 1 : 0];
+            if (!context || context->nthreads != nthreads)
+            {
+                context = cpu_compression_context{
+                    .compression_ctx = nullptr,
+                    .decompression_ctx = blosc2::create_decompression_context(nthreads),
+                    .nthreads = nthreads
+                };
+            }
+            return *context;
+        }
+
+        /// \brief Threads for decompressing this channel's chunks.
+        ///
+        /// Threads only pay off on large chunks: waking a pool for a small one costs more than decompressing it
+        /// (16 threads on a 0.5 MB lz4 chunk measured +67%, while 2 MB zstd chunks got 37% faster).
+        size_t decompression_threads() const
+        {
+            return this->chunk_bytes() >= (size_t{1} << 20) ? std::max<size_t>(1, m_num_threads) : size_t{1};
+        }
+
+        /// The storage for the internal data, stored contiguously in a compressed data format
+        schunk_var_ptr<T> m_schunk = nullptr;
+        /// Keeps the globally discoverable scratch pool alive for as long as this channel exists.
+        std::shared_ptr<detail::scratch_buffer_pool> m_scratch_pool = nullptr;
+        /// The compression codec in use.
+        enums::codec m_codec = enums::codec::lz4;
+        /// Compression level.
+        uint8_t m_compression_level = 9;
+        /// The number of threads used for cpu compression/decompression (blosc2 only).
+        size_t m_num_threads = std::thread::hardware_concurrency() / 2;
+
+        /// The width and height of the channel.
+        size_t m_width = 1;
+        size_t m_height = 1;
+    };
 } // NAMESPACE_COMPRESSED_IMAGE

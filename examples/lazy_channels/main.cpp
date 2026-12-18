@@ -32,7 +32,8 @@ auto main() -> int
 	// One should instead do the following:
 
 	// Generate a vector with uninitialized data since we'll set it directly after.
-	compressed::util::default_init_vector<uint16_t> chunk_buffer(channel_zeros.chunk_size());
+	// chunk_elems() is in elements; chunk_size() would be the size in bytes.
+	compressed::util::default_init_vector<uint16_t> chunk_buffer(channel_zeros.chunk_elems());
 
 	for (size_t chunk_idx = 0; chunk_idx < channel_zeros.num_chunks(); ++chunk_idx)
 	{
@@ -43,11 +44,11 @@ auto main() -> int
 			// than the rest of the chunks in the channel, this way we don't have to worry about the chunk size.
 			std::span<uint16_t> chunk_span(chunk_buffer.data(), channel_zeros.chunk_elems(chunk_idx));
 
-			channel_zeros.get_chunk(chunk_span, chunk_idx);
+			channel_zeros.get_chunk(chunk_idx, chunk_span);
 
 			// modify the data to your hearts content
 
-			channel_zeros.set_chunk(chunk_span, chunk_idx);
+			channel_zeros.set_chunk(chunk_idx, chunk_span);
 		}
 	}
 

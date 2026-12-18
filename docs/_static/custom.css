@@ -1,0 +1,21 @@
+/* Doxygen member-group headings (\name groups) rendered by Breathe.
+ *
+ * Breathe emits these as <p class="rubric"> inside the class' <dd>, where furo's
+ * `dd p.rubric` rule resets them to small, non-bold, uppercase text - which makes
+ * them disappear among the members. Restore them to real section headings. */
+.breathe-sectiondef > p.breathe-sectiondef-title.rubric {
+    margin: 2rem 0 0.9rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--color-background-border);
+    font-size: 1.05em;
+    font-weight: 700;
+    line-height: 1.25;
+    text-transform: none;
+    color: var(--color-content-foreground);
+}
+
+/* The first group sits directly under the class description, so it needs less
+ * space above it than the groups that follow a member list. */
+.breathe-sectiondef:first-of-type > p.breathe-sectiondef-title.rubric {
+    margin-top: 0.75rem;
+}
