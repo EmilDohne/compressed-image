@@ -79,7 +79,7 @@ jobs:
       actions: read
       contents: read
 
-    name: ${{ matrix.variant }}-${{ matrix.python }}-${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'macos' || 'linux' }}
+    name: ${{ matrix.variant == 'cpu' && 'cpu' || format('gpu-{0}', matrix.variant) }}-${{ matrix.python }}-${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'macos' || 'linux' }}
     runs-on: ${{ matrix.os }}
     needs: [select-variants]
     # Toolkit versions per gpu variant, read as `fromJSON(env.CUDA_TOOLKITS)[matrix.variant]` (empty for cpu).
