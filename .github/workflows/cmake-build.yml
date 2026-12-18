@@ -116,7 +116,7 @@ jobs:
              multiline-separator: \
              sub-packages: '["nvcc", "cudart-dev", "crt", "cccl"]'
            # The image's default MSVC (14.52) crashes nvcc's cudafe++ (0xC0000005); CUDA 13.3 does not support it
-           # yet. The image also installs the v143 toolset (MSVC 14.44), selected with -T. From CUDA 13 on cicc is
+           # yet. The image also installs the v143 toolset (MSVC 14.44), selected below. From CUDA 13 on cicc is
            # in its own nvvm sub-package (on linux apt pulls it in with nvcc).
            - os: windows-latest
              compiler: msvc
@@ -138,17 +138,14 @@ jobs:
         method: network
         sub-packages: ${{ matrix.sub-packages }}
 
-    # -T v143 makes MSBuild look for the CUDA integration in the v143 toolset's folder (VC\v170), but the installer
-    # only fills Visual Studio 2026's own (VC\v180): copy it over.
-    - name: CUDA MSBuild integration for the v143 toolset
-      if: matrix.toolset == 'v143'
+    # `cuda=<path>` in the -T toolset makes MSBuild import the CUDA integration from the toolkit itself instead of the
+    # Visual Studio install. Passed as -T below: plain cmake ignores a CMAKE_GENERATOR_TOOLSET env var unless
+    # CMAKE_GENERATOR is set too.
+    - name: MSVC toolset and CUDA integration
+      if: matrix.toolset
       shell: pwsh
       run: |
-        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-        $dst = Join-Path $vs 'MSBuild\Microsoft\VC\v170\BuildCustomizations'
-        New-Item -ItemType Directory -Force $dst | Out-Null
-        Copy-Item "$env:CUDA_PATH\extras\visual_studio_integration\MSBuildExtensions\*" $dst -Force
-        Get-ChildItem $dst
+        "VS_TOOLSET=${{ matrix.toolset }},cuda=" + ($env:CUDA_PATH -replace '\\', '/') >> $env:GITHUB_ENV
 
     - name: Restore vcpkg cache
       id: vcpkg-cache
@@ -172,7 +169,7 @@ jobs:
             -DCOMPRESSED_IMAGE_EXTENDED_WARNINGS=ON ${{ matrix.multiline-separator}}
             -DCOMPRESSED_IMAGE_BUILD_TESTS=ON       ${{ matrix.multiline-separator}}
             -DCOMPRESSED_IMAGE_GPU_VARIANT=cu13     ${{ matrix.multiline-separator}}
-            ${{ matrix.toolset && format('-T {0}', matrix.toolset) }} ${{ matrix.multiline-separator}}
+            ${{ matrix.toolset && format('-T "{0}"', env.VS_TOOLSET) }} ${{ matrix.multiline-separator}}
             -DCMAKE_CUDA_ARCHITECTURES=all-major
 
     - name: Build ${{ matrix.os }}

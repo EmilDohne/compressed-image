@@ -50,6 +50,8 @@ COMPRESSED_IMAGE_EXTENDED_WARNINGS = true
 [tool.cibuildwheel]
 archs = "auto64"
 manylinux-x86_64-image = "quay.io/pypa/manylinux_2_34_x86_64:latest"
+# No musllinux: vcpkg cannot bootstrap on Alpine, and the gpu variants install CUDA with dnf.
+skip = "*-musllinux*"
 test-requires = "pytest"
 # Run our unittests as well as the python examples to ensure these actually work.
 test-command = "python -u {project}/examples/lazy_channels/main.py && python -u {project}/examples/modifying_image/main.py && python -u {project}/examples/read_from_file/main.py && python -m pytest {project}/python/test"

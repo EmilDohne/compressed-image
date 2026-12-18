@@ -130,22 +130,20 @@ jobs:
         sub-packages: ${{ toJSON(fromJSON(env.CUDA_TOOLKITS)[matrix.variant].win_subpackages) }}
 
     # windows-latest's default MSVC (14.52) crashes nvcc's cudafe++, which CUDA 12.9 / 13.3 do not support yet; the
-    # image also has the v143 toolset (MSVC 14.44). scikit-build-core uses the Visual Studio generator, which takes the
-    # toolset from CMAKE_GENERATOR_TOOLSET, and MSBuild then looks for the CUDA integration in the v143 toolset's
-    # folder (VC\v170), which the installer leaves empty. All windows variants use v143, so the cpu wheels of every
-    # pull request test the toolset switch.
+    # image also has the v143 toolset (MSVC 14.44). scikit-build-core picks the Visual Studio generator through the
+    # CMAKE_GENERATOR env var, so CMake takes the toolset from CMAKE_GENERATOR_TOOLSET. Its `cuda=<path>` makes MSBuild
+    # import the CUDA integration from the toolkit itself instead of the VS install, where only installers that know this
+    # VS version put it (12.9 predates VS 18). All windows variants use v143, so the cpu wheels of every pull request test
+    # the toolset switch.
     - name: MSVC v143 toolset (windows)
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
-        "CMAKE_GENERATOR_TOOLSET=v143" >> $env:GITHUB_ENV
+        $toolset = "v143"
         if ("${{ matrix.variant }}" -ne "cpu") {
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $dst = Join-Path $vs 'MSBuild\Microsoft\VC\v170\BuildCustomizations'
-          New-Item -ItemType Directory -Force $dst | Out-Null
-          Copy-Item "$env:CUDA_PATH\extras\visual_studio_integration\MSBuildExtensions\*" $dst -Force
-          Get-ChildItem $dst
+          $toolset += ",cuda=" + ($env:CUDA_PATH -replace '\\', '/')
         }
+        "CMAKE_GENERATOR_TOOLSET=$toolset" >> $env:GITHUB_ENV
 
     # Rewrites the project name in pyproject.toml (PEP 621 forbids a dynamic name) and
     # exports SKBUILD_CMAKE_DEFINE / COMPRESSED_IMAGE_WHEEL_VARIANT for the build.

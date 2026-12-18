@@ -138,7 +138,9 @@ class TestBuildVariant(unittest.TestCase):
         # is the whole point of shipping it. The name carries the major on both platforms.
         major = variant[2:]
         self.assertIn(major, os.path.basename(paths["cudart"]))
-        self.assertEqual(compressed_image.cuda.runtime_version()[0], int(major))
+        # Windows cudart cannot report its version without a driver (the CI runners have none).
+        if compressed_image.cuda.driver_version()[0]:
+            self.assertEqual(compressed_image.cuda.runtime_version()[0], int(major))
 
 
 class TestCudaDevices(unittest.TestCase):

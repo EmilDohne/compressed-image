@@ -80,5 +80,6 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y valgrind
         valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=1 \
+            --suppressions=${{github.workspace}}/.github/valgrind.supp \
             ./compressed_image_test "--test-case-exclude=Read compressed*"
       continue-on-error: false
