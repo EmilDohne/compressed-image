@@ -211,6 +211,15 @@ if (COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS)
          "falling back to '${CMAKE_CUDA_ARCHITECTURES}'. Pass -DCMAKE_CUDA_ARCHITECTURES=... to override.")
    endif ()
 
+   # CUDA 12's CCCL hands long2 fields to inline PTX as 64-bit ("l") operands, and long is 32 bits on Windows, so
+   # every kernel that includes cub fails to compile for sm_100+ (CUDA 13 uses longlong2). Leave those out: Blackwell
+   # JITs the sm_90 PTX. A literal list, because the wheels can only pass "all-major" (no semicolons in
+   # SKBUILD_CMAKE_DEFINE).
+   # ponytail: no Blackwell SASS in cu12 windows builds; a CCCL >= 3.0 ahead of the toolkit's headers would restore it.
+   if (WIN32 AND CUDAToolkit_VERSION VERSION_LESS 13 AND CMAKE_CUDA_ARCHITECTURES STREQUAL "all-major")
+      set(CMAKE_CUDA_ARCHITECTURES "50-real;60-real;70-real;80-real;90")
+   endif ()
+
    message(STATUS "compressed-image: CUDA architectures = ${CMAKE_CUDA_ARCHITECTURES}")
 endif ()
 
