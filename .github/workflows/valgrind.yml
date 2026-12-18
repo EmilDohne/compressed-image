@@ -1,6 +1,10 @@
 name: valgrind
 
 on:
+  # Weekly on master (schedules only run on the default branch): catches runner and toolchain drift and keeps
+  # master's vcpkg caches, which every branch and pull request can read, from expiring.
+  schedule:
+    - cron: '0 6 * * 1'
   workflow_dispatch:
   push:
     branches:

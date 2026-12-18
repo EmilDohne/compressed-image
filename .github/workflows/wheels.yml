@@ -11,6 +11,10 @@
 name: wheels
 
 on:
+  # Weekly on master (schedules only run on the default branch): catches runner and toolchain drift and keeps
+  # master's vcpkg caches, which every branch and pull request can read, from expiring.
+  schedule:
+    - cron: '0 6 * * 1'
   workflow_dispatch:
     inputs:
       variants:
@@ -174,7 +178,7 @@ jobs:
         # find_package(CUDAToolkit) is disabled by the variant defines anyway).
         CIBW_ENVIRONMENT_PASS_LINUX: SKBUILD_CMAKE_DEFINE COMPRESSED_IMAGE_WHEEL_VARIANT
         CIBW_ENVIRONMENT_LINUX: >
-            VCPKG_FEATURE_FLAG="binarycaching"
+            VCPKG_FEATURE_FLAGS="binarycaching"
             VCPKG_BINARY_SOURCES="clear;files,/output/.vcpkg-cache,readwrite"
             CUDAToolkit_ROOT=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}
             CUDACXX=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}/bin/nvcc
