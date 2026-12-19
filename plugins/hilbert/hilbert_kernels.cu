@@ -1,5 +1,8 @@
 #include <cuda_runtime.h>
+#include <array>
 #include <cstdint>
+#include <map>
+#include <mutex>
 
 #include "common/segments.cuh"
 
@@ -7,82 +10,267 @@
 // hilbert Kernels (compressed_hilbert_plugin)
 //
 // Reorders each segment (chunk) of scanlines (row_stride elements wide) so that pixels that are close in 2D are
-// close in the output: the chunk is cut into bands of s_tile rows, each band into s_tile x s_tile tiles that are walked
-// left to right, and the pixels of a tile follow a Hilbert curve. Columns right of the last full tile and rows
-// below the last full band keep raster order. A pure permutation: lossless for any data, typesize 1/2/4/8.
+// close in the output. The chunk's R rows are cut into bands of s_tile rows (fewer than s_tile rows: one band; the
+// last band absorbs the remainder, s_tile .. 2 s_tile - 1 rows), each band into tiles of s_tile columns the same way,
+// walked left to right. The pixels of a w x h tile follow Cerveny's generalized Hilbert curve ("gilbert"), which for
+// 64 x 64 is exactly the classic Hilbert curve. A trailing partial row keeps its place. A pure permutation: lossless
+// for any data, typesize 1/2/4/8.
 //
 // Runs after the predictor and sign fold, before bitshuffle: the residuals of a 2D region then sit together,
 // which the codec's matcher and the bit planes exploit (flat regions become long zero runs).
 // row_stride == 0 (unknown width) passes the data through unchanged.
+//
+// The curve positions come from per-shape device tables (one uint16 per pixel, x | y << 7), built on the device the
+// first time a tile width is used (every height 1..127 at once, at most 2 MB) and kept for the process: a lookup is
+// ~3x faster than evaluating gilbert_d2xy per element.
 // ##########################################################################
 
 namespace
 {
-    constexpr uint32_t s_tile = 64;  // must match filter::hilbert::s_tile (hilbert.h)
-    constexpr uint32_t s_tile_elements = s_tile * s_tile;
+    constexpr uint32_t s_tile = 64;
+    /// Tiles and bands have at most 2 s_tile - 1 = 127 columns / rows.
+    constexpr uint32_t s_max_side = 2 * s_tile - 1;
+    /// The table directory: entry w * s_dir_side + h is the w x h table.
+    constexpr uint32_t s_dir_side = 128;
 
-    /// Hilbert curve index -> (x, y) inside an s_tile x s_tile tile.
-    __device__ __forceinline__ void hilbert_d2xy(uint32_t d, uint32_t& x, uint32_t& y)
+    __host__ __device__ __forceinline__ int sgn(const int v)
     {
-        x = 0;
-        y = 0;
-        for (uint32_t s = 1; s < s_tile; s *= 2)
+        return (v > 0) - (v < 0);
+    }
+
+    __host__ __device__ __forceinline__ int iabs(const int v)
+    {
+        return v < 0 ? -v : v;
+    }
+
+    /// \brief Position d of the gilbert curve over a w x h rectangle -> (x, y).
+    ///
+    /// The recursive gilbert2d (github.com/jakubcerveny/gilbert) as a loop: every step descends into the one
+    /// sub-rectangle holding d (abetusk's gilbert_d2xy). `>> 1` is the floor division of the reference (C++20 defines
+    /// it on negative values), which the negative axes rely on.
+    __device__ void gilbert_d2xy(const uint32_t d, const int w, const int h, uint32_t& out_x, uint32_t& out_y)
+    {
+        int x = 0;
+        int y = 0;
+        int ax = w >= h ? w : 0;
+        int ay = w >= h ? 0 : h;
+        int bx = w >= h ? 0 : w;
+        int by = w >= h ? h : 0;
+        int di = static_cast<int>(d);
+        while (true)
         {
-            const uint32_t rx = 1u & (d / 2);
-            const uint32_t ry = 1u & (d ^ rx);
-            if (ry == 0)
+            const int width = iabs(ax + ay);
+            const int height = iabs(bx + by);
+            const int dax = sgn(ax);
+            const int day = sgn(ay);
+            const int dbx = sgn(bx);
+            const int dby = sgn(by);
+            if (height == 1)
             {
-                if (rx == 1)
-                {
-                    x = s - 1 - x;
-                    y = s - 1 - y;
-                }
-                const uint32_t t = x;
-                x = y;
-                y = t;
+                out_x = static_cast<uint32_t>(x + dax * di);
+                out_y = static_cast<uint32_t>(y + day * di);
+                return;
             }
-            x += s * rx;
-            y += s * ry;
-            d /= 4;
+            if (width == 1)
+            {
+                out_x = static_cast<uint32_t>(x + dbx * di);
+                out_y = static_cast<uint32_t>(y + dby * di);
+                return;
+            }
+            int ax2 = ax >> 1;
+            int ay2 = ay >> 1;
+            int bx2 = bx >> 1;
+            int by2 = by >> 1;
+            if (2 * width > 3 * height)
+            {
+                // long case: two halves along the major axis, preferring even steps
+                if ((iabs(ax2 + ay2) & 1) != 0 && width > 2)
+                {
+                    ax2 += dax;
+                    ay2 += day;
+                }
+                const int first = iabs((ax2 + ay2) * (bx + by));
+                if (di < first)
+                {
+                    ax = ax2;
+                    ay = ay2;
+                    continue;
+                }
+                di -= first;
+                x += ax2;
+                y += ay2;
+                ax -= ax2;
+                ay -= ay2;
+                continue;
+            }
+            // standard case: one step up, one long horizontal, one step down
+            if ((iabs(bx2 + by2) & 1) != 0 && height > 2)
+            {
+                bx2 += dbx;
+                by2 += dby;
+            }
+            const int first = iabs((bx2 + by2) * (ax2 + ay2));
+            if (di < first)
+            {
+                ax = bx2;
+                ay = by2;
+                bx = ax2;
+                by = ay2;
+                continue;
+            }
+            di -= first;
+            const int second = iabs((ax + ay) * ((bx - bx2) + (by - by2)));
+            if (di < second)
+            {
+                x += bx2;
+                y += by2;
+                bx -= bx2;
+                by -= by2;
+                continue;
+            }
+            di -= second;
+            x += (ax - dax) + (bx2 - dbx);
+            y += (ay - day) + (by2 - dby);
+            const int next_bx = -(ax - ax2);
+            const int next_by = -(ay - ay2);
+            ax = -bx2;
+            ay = -by2;
+            bx = next_bx;
+            by = next_by;
         }
     }
 
-    /// Source (raster) index of output position k.
-    __device__ __forceinline__ size_t hilbert_position(size_t k, size_t width, size_t full_bands)
+    /// Element offset of the w x h table inside the pool of one tile width (the heights 1..127 back to back).
+    __host__ __device__ __forceinline__ size_t table_offset(const uint32_t w, const uint32_t h)
     {
-        const size_t band_elements = static_cast<size_t>(s_tile) * width;
-        if (k >= full_bands * band_elements)
+        return static_cast<size_t>(w) * h * (h - 1) / 2;
+    }
+
+    /// Fills the tables of tile width w for every height (blockIdx.y + 1) and their directory entries.
+    static __global__ void build_tables_kernel(uint16_t* pool, const uint16_t** directory, const uint32_t w)
+    {
+        const uint32_t h = blockIdx.y + 1;
+        const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
+        uint16_t* table = pool + table_offset(w, h);
+        if (d == 0)
         {
-            return k; // rows below the last full band keep raster order
+            directory[w * s_dir_side + h] = table;
         }
-
-        const size_t band = k / band_elements;
-        const size_t offset = k % band_elements;
-        const size_t tiles_x = width / s_tile;
-        const size_t band_row0 = band * s_tile;
-
-        if (offset < tiles_x * s_tile_elements)
+        if (d < w * h)
         {
-            const size_t tile = offset / s_tile_elements;
             uint32_t x = 0;
             uint32_t y = 0;
-            hilbert_d2xy(static_cast<uint32_t>(offset % s_tile_elements), x, y);
-            return (band_row0 + y) * width + tile * s_tile + x;
+            gilbert_d2xy(d, static_cast<int>(w), static_cast<int>(h), x, y);
+            table[d] = static_cast<uint16_t>(x | (y << 7));
         }
-
-        // the columns right of the last full tile, raster order inside the band
-        const size_t rest_width = width % s_tile;
-        const size_t rest = offset - tiles_x * s_tile_elements;
-        return (band_row0 + rest / rest_width) * width + tiles_x * s_tile + rest % rest_width;
     }
 
-    /// A segment with no full tile (fewer than s_tile rows or columns) is left in raster order: hilbert_position
-    /// is then the identity, so the kernels below copy it.
+    /// The tables of one device: the directory and the tile widths built so far.
+    struct device_tables
+    {
+        const uint16_t** directory = nullptr;
+        std::array<bool, s_dir_side> built{};
+    };
+
+    /// \brief The table directory of the current device with the tables of every tile width of `width` built.
+    ///
+    /// Built once per device and tile width, then shared by every launch on any stream: the build is synchronized
+    /// before the tables are published. Intentionally never freed (no device calls at plugin unload, where they can
+    /// hang the process).
+    cudaError_t tables_for(const size_t width, const cudaStream_t stream, const uint16_t* const*& directory)
+    {
+        static std::mutex mutex;
+        static auto* cache = new std::map<int, device_tables>();
+        int device = 0;
+        if (const cudaError_t err = cudaGetDevice(&device); err != cudaSuccess)
+        {
+            return err;
+        }
+        const std::lock_guard lock(mutex);
+        device_tables& tables = (*cache)[device];
+        if (tables.directory == nullptr)
+        {
+            void* memory = nullptr;
+            const size_t bytes = s_dir_side * s_dir_side * sizeof(const uint16_t*);
+            if (const cudaError_t err = cudaMalloc(&memory, bytes); err != cudaSuccess)
+            {
+                return err;
+            }
+            if (const cudaError_t err = cudaMemset(memory, 0, bytes); err != cudaSuccess)
+            {
+                return err;
+            }
+            tables.directory = static_cast<const uint16_t**>(memory);
+        }
+        // Tile widths: the whole width if narrower than a tile, else s_tile and the last tile's.
+        const std::array<uint32_t, 2> widths = {
+            static_cast<uint32_t>(width < s_tile ? width : s_tile),
+            static_cast<uint32_t>(width < s_tile ? width : s_tile + width % s_tile)
+        };
+        for (const uint32_t w : widths)
+        {
+            if (tables.built[w])
+            {
+                continue;
+            }
+            void* pool = nullptr;
+            if (const cudaError_t err = cudaMalloc(&pool, table_offset(w, s_max_side + 1) * sizeof(uint16_t));
+                err != cudaSuccess)
+            {
+                return err;
+            }
+            constexpr uint32_t threads = 256;
+            const dim3 grid((w * s_max_side + threads - 1) / threads, s_max_side);
+            build_tables_kernel<<<grid, threads, 0, stream>>>(static_cast<uint16_t*>(pool), tables.directory, w);
+            if (const cudaError_t err = cudaStreamSynchronize(stream); err != cudaSuccess)
+            {
+                return err;
+            }
+            tables.built[w] = true;
+        }
+        directory = tables.directory;
+        return cudaSuccess;
+    }
+
+    /// Pieces of s_tile when cutting n rows or columns, the last absorbing the remainder; n < s_tile is one piece.
+    __device__ __forceinline__ size_t pieces(const size_t n)
+    {
+        return n < s_tile ? 1 : n / s_tile;
+    }
+
+    /// Source (raster) index of output position k in a segment of `rows` full rows of `width`.
+    __device__ __forceinline__ size_t hilbert_position(const size_t k,
+                                                       const size_t width,
+                                                       const size_t rows,
+                                                       const uint16_t* const* directory)
+    {
+        if (rows < 2 || k >= rows * width)
+        {
+            return k; // one row, or the trailing partial row
+        }
+        const size_t bands = pieces(rows);
+        const size_t band_guess = k / (s_tile * width);
+        const size_t band = band_guess < bands - 1 ? band_guess : bands - 1;
+        const size_t row0 = band * s_tile;
+        const size_t band_rows = band + 1 < bands ? s_tile : rows - row0;
+        const size_t offset = k - row0 * width;
+
+        const size_t tiles = pieces(width);
+        const size_t tile_guess = offset / (s_tile * band_rows);
+        const size_t tile = tile_guess < tiles - 1 ? tile_guess : tiles - 1;
+        const size_t col0 = tile * s_tile;
+        const size_t tile_cols = tile + 1 < tiles ? s_tile : width - col0;
+
+        const uint16_t xy = directory[tile_cols * s_dir_side + band_rows][offset - col0 * band_rows];
+        return (row0 + (xy >> 7)) * width + col0 + (xy & 127u);
+    }
+
     template <typename T>
     __global__ void hilbert_forward_kernel(const uint8_t* __restrict__ d_input,
                                            uint8_t* __restrict__ d_output,
                                            const plugin::segments segs,
                                            const size_t width,
+                                           const uint16_t* const* directory,
                                            const size_t first)
     {
         const size_t s = first + blockIdx.y;
@@ -92,7 +280,7 @@ namespace
         {
             const T* input = reinterpret_cast<const T*>(d_input + segs.offset(s));
             T* output = reinterpret_cast<T*>(d_output + segs.offset(s));
-            output[k] = input[hilbert_position(k, width, num_elements / width / s_tile)];
+            output[k] = input[hilbert_position(k, width, num_elements / width, directory)];
         }
     }
 
@@ -101,6 +289,7 @@ namespace
                                             uint8_t* __restrict__ d_output,
                                             const plugin::segments segs,
                                             const size_t width,
+                                            const uint16_t* const* directory,
                                             const size_t first)
     {
         const size_t s = first + blockIdx.y;
@@ -110,7 +299,7 @@ namespace
         {
             const T* input = reinterpret_cast<const T*>(d_input + segs.offset(s));
             T* output = reinterpret_cast<T*>(d_output + segs.offset(s));
-            output[hilbert_position(k, width, num_elements / width / s_tile)] = input[k];
+            output[hilbert_position(k, width, num_elements / width, directory)] = input[k];
         }
     }
 
@@ -123,17 +312,24 @@ namespace
                                bool forward,
                                cudaStream_t stream)
     {
+        const uint16_t* const* directory = nullptr;
+        if (const cudaError_t err = tables_for(width, stream, directory); err != cudaSuccess)
+        {
+            return err;
+        }
         constexpr size_t threads = 256;
         const unsigned int blocks = plugin::blocks_for(max_length / sizeof(T), threads);
         return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
         {
             if (forward)
             {
-                hilbert_forward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, width, first);
+                hilbert_forward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(
+                    d_input, d_output, segs, width, directory, first);
             }
             else
             {
-                hilbert_backward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, width, first);
+                hilbert_backward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(
+                    d_input, d_output, segs, width, directory, first);
             }
         });
     }
@@ -147,9 +343,9 @@ namespace
                             bool forward,
                             cudaStream_t stream)
     {
-        if (row_stride == 0 || row_stride < s_tile)
+        if (row_stride == 0)
         {
-            // no full tile in any segment: the permutation is the identity
+            // unknown width: the permutation is the identity
             return plugin::copy_segments(d_input, d_output, segs, max_length, stream);
         }
         switch (type_size)
@@ -174,10 +370,9 @@ namespace
         {
             return cudaErrorInvalidValue;
         }
-        const size_t num_elements = length_bytes / type_size;
-        if (row_stride == 0 || num_elements / row_stride < s_tile || row_stride < s_tile)
+        if (row_stride == 0 || length_bytes / type_size / row_stride < 2)
         {
-            // no full tile: the permutation is the identity
+            // fewer than two rows: the permutation is the identity
             return cudaMemcpyAsync(d_output, d_input, length_bytes, cudaMemcpyDeviceToDevice, stream);
         }
         return run_hilbert(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length_bytes}, length_bytes,

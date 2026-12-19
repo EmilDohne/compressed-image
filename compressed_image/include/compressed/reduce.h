@@ -1,0 +1,102 @@
+#pragma once
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <type_traits>
+
+#include "macros.h"
+#include "enums.h"
+
+namespace NAMESPACE_COMPRESSED_IMAGE
+{
+    namespace detail
+    {
+        // ####################################################################################################
+        // One 2x2 step, the same bits on every compiler: no FMA contraction, canonical NaN outputs.
+        // ####################################################################################################
+
+        /// Mean of four floats as (a/4 + b/4) + (c/4 + d/4): never overflows; exact but for denormal results.
+#if defined(__GNUC__) && !defined(__clang__)
+        __attribute__((optimize("fp-contract=off")))
+#endif
+        inline float quarter_sum(const float a, const float b, const float c, const float d) noexcept
+        {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+            constexpr float quarter = 0.25f;
+            return (a * quarter + b * quarter) + (c * quarter + d * quarter);
+        }
+
+        template <typename T>
+        T box4(const T a, const T b, const T c, const T d) noexcept
+        {
+            if constexpr (std::is_integral_v<T>)
+            {
+                // Rounded half up (signed: an arithmetic shift, i.e. floor of (sum + 2) / 4).
+                using wide = std::conditional_t<std::is_signed_v<T>, int64_t, std::conditional_t<(sizeof(T) < 4), uint32_t, uint64_t>>;
+                return static_cast<T>((wide{a} + wide{b} + wide{c} + wide{d} + 2) >> 2);
+            }
+            else
+            {
+                // half goes through float and back with round-to-nearest-even.
+                const float mean = quarter_sum(static_cast<float>(a), static_cast<float>(b), static_cast<float>(c), static_cast<float>(d));
+                if (std::isnan(mean))
+                {
+                    T canonical;
+                    if constexpr (sizeof(T) == 4)
+                    {
+                        const uint32_t bits = 0x7FC00000u;
+                        std::memcpy(&canonical, &bits, sizeof(T));
+                    }
+                    else
+                    {
+                        const uint16_t bits = 0x7E00u;
+                        std::memcpy(&canonical, &bits, sizeof(T));
+                    }
+                    return canonical;
+                }
+                return static_cast<T>(mean);
+            }
+        }
+
+        /// One 2x2 step of a width x height image into ceil(width / 2) x ceil(height / 2) pixels. An odd last row or
+        /// column is clamped (reused), so the edge pixel is the mean of the pixels that exist.
+        template <typename T>
+        void reduce2x(
+            const std::span<const T> source,
+            const size_t width,
+            const size_t height,
+            const std::span<T> destination,
+            const enums::reduction method
+        ) noexcept
+        {
+            const size_t out_width = (width + 1) / 2;
+            const size_t out_height = (height + 1) / 2;
+            for (size_t out_y = 0; out_y < out_height; ++out_y)
+            {
+                const T* row0 = source.data() + 2 * out_y * width;
+                const T* row1 = source.data() + std::min(2 * out_y + 1, height - 1) * width;
+                T* out = destination.data() + out_y * out_width;
+                if (method == enums::reduction::nearest)
+                {
+                    for (size_t out_x = 0; out_x < out_width; ++out_x)
+                    {
+                        out[out_x] = row0[2 * out_x];
+                    }
+                    continue;
+                }
+                for (size_t out_x = 0; out_x < out_width; ++out_x)
+                {
+                    const size_t x0 = 2 * out_x;
+                    const size_t x1 = std::min(x0 + 1, width - 1);
+                    out[out_x] = box4(row0[x0], row0[x1], row1[x0], row1[x1]);
+                }
+            }
+        }
+    } // namespace detail
+} // NAMESPACE_COMPRESSED_IMAGE

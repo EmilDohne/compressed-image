@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 #include <cuda/std/array>
+#include <cuda/std/type_traits>
 #include <cstdint>
 
 #include "common/segments.cuh"
@@ -92,6 +93,31 @@ namespace
         }
     }
 
+    /// Four adjacent elements of a lane in one aligned load / store (s_lane_columns == 4); none for 8-byte elements.
+    template <typename T>
+    struct lane_vector
+    {
+        using type = void;
+    };
+
+    template <>
+    struct lane_vector<uint8_t>
+    {
+        using type = uint32_t;
+    };
+
+    template <>
+    struct lane_vector<uint16_t>
+    {
+        using type = uint2;
+    };
+
+    template <>
+    struct lane_vector<uint32_t>
+    {
+        using type = uint4;
+    };
+
     template <typename T>
     __global__ void med_backward_kernel(const uint8_t* __restrict__ d_input,
                                         uint8_t* __restrict__ d_output,
@@ -100,6 +126,10 @@ namespace
                                         const size_t strips,
                                         const size_t first)
     {
+        using lane_values = cuda::std::array<T, s_lane_columns>;
+        using vector = typename lane_vector<T>::type;
+        static_assert(s_lane_columns == 4, "lane_vector holds four elements");
+
         const size_t s = first + blockIdx.y;
         const size_t num_elements = segs.bytes(s) / sizeof(T);
         const size_t strip = static_cast<size_t>(blockIdx.x) * s_warps_per_block + threadIdx.x / 32;
@@ -113,12 +143,19 @@ namespace
         const uint32_t lane = threadIdx.x % 32;
         const size_t first_col = strip * s_strip + lane * s_lane_columns;
         const size_t rows = (num_elements + width - 1) / width;
+        const size_t last_row = num_elements - (rows - 1) * width;
+        // This lane's columns inside a full row and inside the last (possibly partial) row.
+        const uint32_t cols = first_col < width ? static_cast<uint32_t>(width - first_col < s_lane_columns ? width - first_col : s_lane_columns) : 0;
+        const uint32_t last_cols = first_col < last_row ? static_cast<uint32_t>(last_row - first_col < cols ? last_row - first_col : cols) : 0;
+        // Column first_col starts a strip (predicts from N) only for lane 0; the row start is aligned for vectors when
+        // the width is a multiple of the lane's four columns (segments are 256-byte aligned).
+        const bool strip_first = lane == 0;
+        const bool aligned = !cuda::std::is_void_v<vector> && width % s_lane_columns == 0;
 
         const size_t steps = rows + 31;
 
         // Residuals are loaded s_prefetch steps ahead: the wavefront is a chain of dependent steps, so a load
         // issued in its own step would put a full memory latency on every one of them.
-        using lane_values = cuda::std::array<T, s_lane_columns>;
         const auto load_row = [&](size_t step, lane_values& dst)
         {
             if (step < lane || step - lane >= rows)
@@ -126,12 +163,22 @@ namespace
                 return;
             }
             const size_t row = step - lane;
+            const uint32_t n = row + 1 == rows ? last_cols : cols;
+            const T* src = input + row * width + first_col;
+            if constexpr (!cuda::std::is_void_v<vector>)
+            {
+                if (aligned && n == s_lane_columns)
+                {
+                    const vector v = *reinterpret_cast<const vector*>(src);
+                    memcpy(dst.data(), &v, sizeof(v));
+                    return;
+                }
+            }
             for (uint32_t j = 0; j < s_lane_columns; ++j)
             {
-                const size_t index = row * width + first_col + j;
-                if (first_col + j < width && index < num_elements)
+                if (j < n)
                 {
-                    dst[j] = input[index];
+                    dst[j] = src[j];
                 }
             }
         };
@@ -163,21 +210,53 @@ namespace
                 if (step >= lane && step - lane < rows)
                 {
                     const size_t row = step - lane;
+                    const uint32_t n = row + 1 == rows ? last_cols : cols;
                     T w = from_left;
                     T nw = up_left;
+                    lane_values values{};
+#pragma unroll
                     for (uint32_t j = 0; j < s_lane_columns; ++j)
                     {
-                        const size_t col = first_col + j;
-                        const size_t index = row * width + col;
-                        if (col >= width || index >= num_elements)
+                        if (j < n)
                         {
-                            break;
+                            // predict(): row 0 from W (0 at a strip start), a strip start from N, else MED.
+                            T prediction;
+                            if (j == 0 && strip_first)
+                            {
+                                prediction = row == 0 ? static_cast<T>(0) : up[j];
+                            }
+                            else
+                            {
+                                prediction = row == 0 ? w : med_predict(w, up[j], nw);
+                            }
+                            const T value = static_cast<T>(ring[d][j] + prediction);
+                            values[j] = value;
+                            nw = up[j];
+                            up[j] = value;
+                            w = value;
                         }
-                        const T value = static_cast<T>(ring[d][j] + predict(row, col, w, up[j], nw));
-                        output[index] = value;
-                        nw = up[j];
-                        up[j] = value;
-                        w = value;
+                    }
+                    T* dst = output + row * width + first_col;
+                    bool stored = false;
+                    if constexpr (!cuda::std::is_void_v<vector>)
+                    {
+                        if (aligned && n == s_lane_columns)
+                        {
+                            vector v;
+                            memcpy(&v, values.data(), sizeof(v));
+                            *reinterpret_cast<vector*>(dst) = v;
+                            stored = true;
+                        }
+                    }
+                    if (!stored)
+                    {
+                        for (uint32_t j = 0; j < s_lane_columns; ++j)
+                        {
+                            if (j < n)
+                            {
+                                dst[j] = values[j];
+                            }
+                        }
                     }
                     published = w;
                     up_left = from_left;

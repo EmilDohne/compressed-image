@@ -217,6 +217,10 @@ class GpuSettings:
     """Output bytes per batched decompress call."""
     staging_bytes: int
     """Bytes of each of the two pinned host staging slots per device and lane; fixed once they exist."""
+    f2h: bool
+    """float32 chunks holding half data take the f2h filter instead of fmap, per colour group (default on)."""
+    parent_cache_bytes: int
+    """Device bytes of decoded cross-channel parents kept for the next calls that need them; 0 = off (default 256 MB)."""
 
     def __init__(self) -> None:
         ...

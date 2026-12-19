@@ -1,4 +1,4 @@
-set(COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS bytedelta delta xordelta shuffle fmap zigzag signmag bitshuffle med hilbert gather)
+set(COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS bytedelta delta xordelta shuffle fmap zigzag signmag bitshuffle med hilbert planepack f2h gather reduce cross)
 
 # Copy a single filter plugin next to an executable/module target. A no-op if the plugin
 # target does not exist (cpu variant, or the kernels switched off).

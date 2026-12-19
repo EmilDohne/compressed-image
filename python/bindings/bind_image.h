@@ -40,7 +40,8 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                     std::optional<compressed::enums::codec>,
                     std::optional<uint8_t>,
                     std::optional<size_t>,
-                    std::optional<size_t>>(),
+                    std::optional<size_t>,
+                    compressed::enums::levels>(),
                 py::arg("dtype"),
                 py::arg("channels"),
                 py::arg("width"),
@@ -51,6 +52,7 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                 py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
+                py::arg("levels") = compressed::enums::levels::none,
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
 into compressed_image.Channel instances. The compresion settings can be controlled with 
@@ -79,6 +81,9 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                    - **Large enough** to saturate available cores when divided by `block_bytes`.
                    
                    These defaults are tuned for good performance on a wide range of systems.
+:param levels: Downsampled levels to build while compressing, for fast reads with ``get_decompressed(scale=...)``.
+                   ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes); with a gpu codec they are reduced on
+                   the gpu inside the compression. Default ``Levels.none``; see also `build_levels`.
             )doc")
             .def_static("read", &compressed_py::dynamic_image::read,
                 py::arg("dtype"),
@@ -91,6 +96,9 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                 py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
+                py::arg("levels") = compressed::enums::levels::none,
+                py::arg("cross_channel") = py::none(),
+                py::arg("predict_layers") = false,
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading
@@ -130,6 +138,16 @@ with the image metadata.
                    - **Large enough** to saturate available cores when divided by `block_bytes`.
 
                    These defaults are tuned for good performance on a wide range of systems.
+:param levels: Downsampled levels to build while compressing, for fast reads with ``get_decompressed(scale=...)``.
+                   ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes); with a gpu codec they are reduced on
+                   the gpu inside the compression. Default ``Levels.none``; see also `build_levels`.
+:param cross_channel: gpu codecs only: predict the R, G, B (or X, Y, Z) channels of a layer from each other where
+                      that compresses better, chosen per chunk. Decoding such a channel on its own then also decodes
+                      the channels it is predicted from. None (default): on, except for cascaded_gpu.
+:param predict_layers: gpu codecs with cross_channel only, opt-in (default False): also predict the R, G, B channels of
+                       every other layer (render pass) from the beauty's where that compresses better, chosen per chunk.
+                       Decoding such a channel on its own then also decodes its beauty channel; chunks edited later are
+                       compressed without it.
             )doc")
 
             .def_static("read_from_memory", &compressed_py::dynamic_image::read_from_memory,
@@ -144,6 +162,7 @@ with the image metadata.
                 py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
+                py::arg("levels") = compressed::enums::levels::none,
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
 it via OpenImageIO without touching the filesystem. This is the in-memory counterpart to `read`.
@@ -158,6 +177,7 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param level: Compression level (default: None, the codec's tuned default).
 :param block_bytes: Block size for compression (None: the codec's tuned default).
 :param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
+:param levels: Downsampled levels to build while compressing, see `read`.
 :returns: The decoded, compressed image.
             )doc")
 
@@ -314,6 +334,12 @@ Retrieve a channel by its name
 :returns: The channel, this may be modified in-place and will be updated on the containing image.
             )doc")
 
+            .def("compressed_bytes", &compressed_py::dynamic_image::compressed_bytes,
+                R"doc(
+The compressed size of all channels in bytes. Chunks that share their compressed bytes (identical channels) count
+once, so this can be less than the sum over the channels.
+            )doc")
+
             .def("channels", py::overload_cast<>(&compressed_py::dynamic_image::channels),
                 R"doc(
 Retrieve a reference to all the channels of the image, the compressed_image.Channel instances may be modified
@@ -352,10 +378,34 @@ which discards the channel, this hands ownership of the (still compressed) chann
             )doc")
 
             .def("get_decompressed", &compressed_py::dynamic_image::get_decompressed,
+                py::kw_only(),
+                py::arg("region") = py::none(),
+                py::arg("channels") = py::none(),
+                py::arg("scale") = 1,
                 R"doc(
-Retrieve all the channels as a list of numpy.ndarrays. These are guaranteed to be in the same order as the
-underlying channels so it is safe to access these by their logical index.
+Retrieve all the channels, or a region of them, as a list of 2D ``(height, width)`` numpy.ndarrays. These are
+guaranteed to be in the same order as the underlying channels so it is safe to access these by their logical index.
+
+:param region: ``(x, y, width, height)`` in pixels: only the chunks this region overlaps are decompressed. None
+    (default) decompresses everything.
+:param channels: Logical channel indices to decompress, in the order to return them. None (default): every channel.
+:param scale: A power of two: return the region downsampled by it, each array ``ceil((x + width) / scale) - x // scale``
+    wide (likewise high). Read from the finest stored level at or below the scale (see `build_levels`) and reduced the
+    rest of the way: IDs, cryptomatte ranks and depth take the top-left pixel, everything else the mean.
+:raises IndexError: if the region exceeds the image.
+:raises ValueError: if scale is not a power of two.
             )doc")
+
+            .def("build_levels", &compressed_py::dynamic_image::build_levels,
+                py::arg("mode") = compressed::enums::levels::sparse,
+                R"doc(
+Store downsampled levels of every channel for fast reads with ``get_decompressed(scale=...)``: ``Levels.sparse``
+(4x, 16x, 64x ...) or ``Levels.full`` (every power of two), until the coarsest fits 256 pixels. Decodes the whole image
+on the host; passing ``levels=`` when reading or constructing builds them during compression instead.
+            )doc")
+
+            .def_property_readonly("level_scales", &compressed_py::dynamic_image::level_scales,
+                R"doc(The scales of the stored levels, ascending (e.g. ``[4, 16, 64]``); empty without levels.)doc")
 
             .def_static("from_cuda", &compressed_py::dynamic_image::from_cuda,
                 py::arg("arrays"),
@@ -378,6 +428,8 @@ With a gpu codec every channel is compressed on the device in batched calls and 
 
             .def("decompress_into", &compressed_py::dynamic_image::decompress_into,
                 py::arg("outs"),
+                py::kw_only(),
+                py::arg("region") = py::none(),
                 R"doc(
 Decompress every channel into preallocated arrays, one per channel (channel order), each with the image's dtype and
 ``width * height`` elements. Either all numpy arrays (C-contiguous, writeable) or all CUDA arrays (CuPy, PyTorch
@@ -391,6 +443,9 @@ With CUDA arrays that all name the same stream the call is asynchronous on it; o
 array is ready.
 
 :param outs: The arrays to write into, one per channel.
+:param region: ``(x, y, width, height)``: only decompress this region of every channel, each array then holding
+    ``width * height`` elements row by row. None (default): the whole image.
+:raises IndexError: if the region exceeds the image.
             )doc")
 
             .def("channel_index", &compressed_py::dynamic_image::channel_index,

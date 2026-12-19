@@ -19,6 +19,7 @@ class TestPublicNamespace(unittest.TestCase):
     def test_public_api_is_exported(self):
         for name in (
             "Codec",
+            "Levels",
             "Channel",
             "Image",
             "cuda",

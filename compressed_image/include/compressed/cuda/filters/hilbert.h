@@ -45,9 +45,10 @@ NAMESPACE_COMPRESSED_IMAGE
             /// This filter is dynamically loaded and hooked as a plugin. It can only be loaded if the plugin
             /// `s_plugin_name` is found on the search path.
             ///
-            /// It reorders the chunk so 2D neighbours stay adjacent: 64 x 64 tiles walked left to right per band of 64
-            /// rows, a Hilbert curve inside each tile, the remainder in raster order. A pure permutation, using
-            /// row_stride as the scanline width; passes the data through when row_stride is 0. Runs before bitshuffle.
+            /// It reorders the chunk so 2D neighbours stay adjacent: tiles of 64 columns walked left to right per band
+            /// of 64 rows (the last tile and band absorb the remainder, a chunk of fewer rows is one band), a
+            /// generalized Hilbert curve inside each tile. A pure permutation, using row_stride as the scanline width;
+            /// passes the data through when row_stride is 0. Runs before bitshuffle.
             struct hilbert
             {
                 constexpr static cuda::enums::filter filter_type()
@@ -120,10 +121,6 @@ NAMESPACE_COMPRESSED_IMAGE
                     size_t typesize,
                     size_t row_stride,
                     cudaStream_t stream) const;
-
-                /// Side length of the Hilbert tiles; must match s_tile in plugins/hilbert/hilbert_kernels.cu. A chunk
-                /// with fewer rows or columns holds no tile and is copied unchanged (see channel::log_skipped_hilbert).
-                static constexpr size_t s_tile = 64;
 
                 /// Singleton, so no copy, move, etc.
                 hilbert(const hilbert&) = delete;

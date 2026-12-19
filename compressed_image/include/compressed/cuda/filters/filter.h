@@ -1,6 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
+#include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "compressed/macros.h"
@@ -18,6 +21,8 @@
 #include "compressed/cuda/filters/bitshuffle.h"
 #include "compressed/cuda/filters/med.h"
 #include "compressed/cuda/filters/hilbert.h"
+#include "compressed/cuda/filters/planepack.h"
+#include "compressed/cuda/filters/f2h.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE
@@ -116,6 +121,12 @@ NAMESPACE_COMPRESSED_IMAGE
                     return fn(filter::med::instance());
                 case enums::filter::hilbert:
                     return fn(filter::hilbert::instance());
+                case enums::filter::f2h:
+                    return fn(filter::f2h::instance());
+                case enums::filter::planepack:
+                    // Not a length-preserving filter: the compressor runs it (pack_forward / unpack_backward).
+                    get_logger()->critical("planepack must be the last filter and is applied by the compressor");
+                    return false;
                 }
                 get_logger()->critical(std::format("Unknown filter type: {}", enums::to_string(filter.type)));
                 return false;
@@ -123,8 +134,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Whether `filter` leaves a buffer of this layout unchanged, so it need not run at all.
             ///
-            /// hilbert holds no full tile in a chunk with fewer than s_tile rows or columns, med passes data of unknown
-            /// width through. Both are the identity in either direction, so skipping them writes the same bytes as
+            /// hilbert leaves a chunk of fewer than two rows in place, med passes data of unknown width through. Both are the identity in either direction, so skipping them writes the same bytes as
             /// running them (which used to cost one device-to-device copy per chunk).
             [[nodiscard]] inline bool is_identity(const gpu_filter& filter,
                                                   const size_t length,
@@ -133,8 +143,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 if (filter.type == enums::filter::hilbert)
                 {
-                    constexpr size_t tile = filter::hilbert::s_tile;
-                    return row_stride < tile || length / type_size / row_stride < tile;
+                    return row_stride == 0 || length / type_size / row_stride < 2;
                 }
                 if (filter.type == enums::filter::med)
                 {
@@ -264,7 +273,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 void* dst = b;
                 for (auto it = begin; it != end; ++it)
                 {
-                    if (is_identity(*it, layout, sizeof(T), row_stride))
+                    if (it->type == enums::filter::planepack || is_identity(*it, layout, sizeof(T), row_stride))
                     {
                         continue;
                     }
@@ -358,6 +367,84 @@ NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             return detail::ping_pong<T>(filters.rbegin(), filters.rend(), false, input, output, segments, row_stride,
                                         stream);
+        }
+
+
+        // ##########################################################################
+        // planepack: the length-changing last stage, run by the compressors around the nvcomp call
+        // ##########################################################################
+
+        /// \brief Whether `filters` ends in planepack. planepack anywhere else is an error.
+        inline bool ends_in_planepack(const std::vector<gpu_filter>& filters)
+        {
+            for (size_t i = 0; i + 1 < filters.size(); ++i)
+            {
+                if (filters[i].type == enums::filter::planepack)
+                {
+                    throw std::invalid_argument("planepack must be the last filter of a pipeline");
+                }
+            }
+            return !filters.empty() && filters.back().type == enums::filter::planepack;
+        }
+
+        /// \brief Pack every segment of `input` into `output` (same offsets) and lay out its codec blocks, on the
+        /// device and asynchronously on cudaStreamPerThread: the host never waits for the packed lengths.
+        ///
+        /// Segment s keeps its ceil(length / block_size) blocks, entries `first_block[s]...` (host) of `block_ptrs` /
+        /// `block_bytes` (device, the nvcomp call's arrays, overwritten). They cut its packed stream into equal parts,
+        /// so the blocks of one chunk sit back to back. A segment that would not shrink is stored as is with the plain
+        /// block layout (a chunk's block bytes add up to its packed length). Returns false without the plugin
+        /// (logged): nothing is packed or written.
+        template <typename T>
+        bool pack_forward(const std::byte* input,
+                          std::byte* output,
+                          const segment_table& segments,
+                          const size_t block_size,
+                          std::span<const size_t> first_block,
+                          void** block_ptrs,
+                          size_t* block_bytes)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            auto& inst = filter::planepack::instance();
+            if (!inst.available())
+            {
+                get_logger()->warn("CUDA planepack filter unavailable, likely because of a missing shared library. "
+                                   "Skipping this filter.");
+                return false;
+            }
+            auto device_first_block = cuda_device_buffer_async<size_t>::from_host(first_block);
+            auto packed_lengths = make_device_buffer_async<size_t>(segments.size());
+            inst.pack(reinterpret_cast<const uint8_t*>(input + segments.base()),
+                      reinterpret_cast<uint8_t*>(output + segments.base()),
+                      segments.device(), sizeof(T), packed_lengths.get(), block_size, device_first_block.get(),
+                      block_ptrs, block_bytes, cudaStreamPerThread);
+            return true;
+        }
+
+        /// \brief The inverse of pack_forward: `segments` holds the unpacked lengths, `packed_lengths` the lengths the
+        /// codec restored. Returns the buffer holding the unpacked data (`input` if no segment was packed).
+        template <typename T>
+        std::byte* unpack_backward(std::byte* input,
+                                   std::byte* output,
+                                   const segment_table& segments,
+                                   const std::vector<size_t>& packed_lengths)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            if (packed_lengths == segments.lengths())
+            {
+                return input;
+            }
+            auto& inst = filter::planepack::instance();
+            if (!inst.available())
+            {
+                throw std::runtime_error("Data packed with planepack needs the planepack plugin to decompress, but it "
+                                         "is not loaded.");
+            }
+            auto device_packed = cuda_device_buffer_async<size_t>::from_host(std::span<const size_t>(packed_lengths));
+            inst.unpack(reinterpret_cast<const uint8_t*>(input + segments.base()),
+                        reinterpret_cast<uint8_t*>(output + segments.base()),
+                        segments.device(), sizeof(T), device_packed.get(), cudaStreamPerThread);
+            return output;
         }
     }
 }

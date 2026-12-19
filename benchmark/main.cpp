@@ -44,10 +44,26 @@ static const std::optional<size_t> s_chunk_size = env_optional("COMPRESSED_BENCH
 static const std::optional<uint8_t> s_clevel = [] { const auto v = env_optional("COMPRESSED_BENCH_CLEVEL");
     return v ? std::optional<uint8_t>(static_cast<uint8_t>(*v)) : std::nullopt; }();
 
+/// COMPRESSED_BENCH_LEVELS=1: every compressed image builds sparse levels (params::levels) while it is compressed.
+static const bool s_levels = env_optional("COMPRESSED_BENCH_LEVELS").value_or(0) != 0;
+/// Cross-channel prediction of the colour groups (gpu codecs): COMPRESSED_BENCH_CROSS_CHANNEL=0 turns it off.
+static const std::optional<bool> s_cross_channel = [] { const auto v = env_optional("COMPRESSED_BENCH_CROSS_CHANNEL");
+    return v ? std::optional<bool>(*v != 0) : std::nullopt; }();
+/// Cross-layer prediction (params::predict_layers): COMPRESSED_BENCH_PREDICT_LAYERS=1 turns it on.
+static const bool s_predict_layers = env_optional("COMPRESSED_BENCH_PREDICT_LAYERS").value_or(0) != 0;
+
 /// The compression parameters of every benchmark of `codec`, with the overrides above.
 compressed::params bench_params(const compressed::enums::codec codec)
 {
-    return {.codec = codec, .level = s_clevel, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size};
+    return {
+        .codec = codec,
+        .level = s_clevel,
+        .block_bytes = s_block_size,
+        .chunk_bytes = s_chunk_size,
+        .levels = s_levels ? compressed::enums::levels::sparse : compressed::enums::levels::none,
+        .cross_channel = s_cross_channel,
+        .predict_layers = s_predict_layers
+    };
 }
 
 template <typename T>
@@ -67,6 +83,8 @@ struct planar_image
     size_t width = 0;
     size_t height = 0;
     std::vector<std::vector<T>> channels;
+    /// The file's channel names: colour groups are found by name (cross-channel prediction).
+    std::vector<std::string> names;
 };
 
 /// Single-entry setup caches (key -> type-erased value), shared by every type. Benchmarks run in registration order,
@@ -94,6 +112,7 @@ std::shared_ptr<const planar_image<T>> cached_planar(const std::filesystem::path
         auto image = std::make_shared<planar_image<T>>();
         image->width = static_cast<size_t>(spec.width);
         image->height = static_cast<size_t>(spec.height);
+        image->names = spec.channelnames;
         std::vector<T> pixels(image->width * image->height * spec.nchannels);
         image->channels.assign(spec.nchannels, std::vector<T>(image->width * image->height));
         input_ptr->read_image(0, 0, 0, spec.nchannels, compressed::enums::get_type_desc<T>(), pixels.data());
@@ -123,7 +142,7 @@ std::shared_ptr<compressed::image<T>> cached_compressed(const std::filesystem::p
         s_compressed_cache = {
             key,
             std::make_shared<compressed::image<T>>(
-                spans, planar->width, planar->height, std::vector<std::string>{}, bench_params(Codec)
+                spans, planar->width, planar->height, planar->names, bench_params(Codec)
             )
         };
     }
@@ -256,7 +275,7 @@ void bench_construct_image_mem(benchmark::State& state, const std::filesystem::p
         [&]()
         {
             compressed::image<T> image(
-                spans, planar->width, planar->height, {}, bench_params(Codec)
+                spans, planar->width, planar->height, planar->names, bench_params(Codec)
             );
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
@@ -299,6 +318,58 @@ void bench_decompress_device(benchmark::State& state, const std::filesystem::pat
             image->get_decompressed(std::span<const compressed::cuda::device_span<T>>(outputs));
         }
     );
+}
+
+/// Decompress every channel of a colour group on its own, one call per channel (host vectors, or device buffers): what
+/// accessing single channels costs once a predicted one pulls in its parents (cross-channel prediction).
+template <typename T, compressed::enums::codec Codec, bool Device>
+void bench_decompress_group_channels(benchmark::State& state, const std::filesystem::path& image_path)
+{
+    if (Device && (!compressed::enums::is_gpu_codec(Codec) || !compressed::cuda::is_available()))
+    {
+        return;
+    }
+    const auto image = cached_compressed<T, Codec>(image_path);
+    if (!image)
+    {
+        return;
+    }
+    std::vector<size_t> members;
+    for (const auto& group : compressed::detail::colour_groups(image->channel_names()))
+    {
+        members.insert(members.end(), group.begin(), group.end());
+    }
+    if (members.empty())
+    {
+        state.SkipWithMessage("no colour groups");
+        return;
+    }
+    const size_t count = image->width() * image->height();
+    std::optional<compressed::cuda::cuda_device_buffer<T>> buffer;
+    if constexpr (Device)
+    {
+        buffer = compressed::cuda::make_device_buffer<T>(count);
+    }
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            for (const size_t c : members)
+            {
+                if constexpr (Device)
+                {
+                    image->channel(c).get_decompressed(compressed::cuda::device_span<T>(buffer->get(), count));
+                }
+                else
+                {
+                    auto pixels = image->channel(c).get_decompressed();
+                    benchmark::DoNotOptimize(pixels);
+                }
+            }
+        }
+    );
+    state.counters["channels"] = static_cast<double>(members.size());
 }
 
 /// Decompress every channel into new host vectors: the plain `get_decompressed()` call and nothing else, so its
@@ -346,6 +417,117 @@ void bench_decompress_host_reuse(benchmark::State& state, const std::filesystem:
         [&]()
         {
             image->get_decompressed(std::span<const std::span<T>>(outputs));
+            benchmark::ClobberMemory();
+        }
+    );
+}
+
+/// The region_* benchmarks: a centred 512 x 512 region of the first channel into device memory or a host buffer, of
+/// every channel into device memory, and a centred 256-wide full-height strip of every channel into host buffers.
+enum class region_case
+{
+    one_device,
+    one_host,
+    all_device,
+    strip_all_host
+};
+
+/// Region reads of an image compressed outside the timed region; outputs are allocated outside it too.
+template <typename T, compressed::enums::codec Codec>
+void bench_region(benchmark::State& state, const std::filesystem::path& image_path, const region_case which)
+{
+    const bool device = which == region_case::one_device || which == region_case::all_device;
+    if (device && !compressed::cuda::is_available())
+    {
+        return;
+    }
+    const auto image = cached_compressed<T, Codec>(image_path);
+    if (!image)
+    {
+        return;
+    }
+    const size_t width = image->width();
+    const size_t height = image->height();
+    compressed::region area;
+    if (which == region_case::strip_all_host)
+    {
+        area.width = std::min<size_t>(256, width);
+        area.height = height;
+    }
+    else
+    {
+        area.width = std::min<size_t>(512, width);
+        area.height = std::min<size_t>(512, height);
+    }
+    area.x = (width - area.width) / 2;
+    area.y = (height - area.height) / 2;
+    const size_t nch = which == region_case::one_device || which == region_case::one_host ? 1 : image->num_channels();
+
+    std::vector<compressed::cuda::cuda_device_buffer<T>> device_buffers;
+    std::vector<compressed::cuda::device_span<T>> device_outputs;
+    std::vector<compressed::util::default_init_vector<T>> host_buffers;
+    std::vector<std::span<T>> host_outputs;
+    for (size_t c = 0; c < nch; ++c)
+    {
+        if (device)
+        {
+            device_buffers.push_back(compressed::cuda::make_device_buffer<T>(area.size()));
+            device_outputs.emplace_back(device_buffers.back().get(), area.size());
+        }
+        else
+        {
+            host_buffers.emplace_back(area.size());
+            host_outputs.emplace_back(host_buffers.back());
+        }
+    }
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            switch (which)
+            {
+            case region_case::one_device:
+                image->channels().front().get_decompressed(area, device_outputs.front());
+                break;
+            case region_case::one_host:
+                image->channels().front().get_decompressed(area, host_outputs.front());
+                break;
+            case region_case::all_device:
+                image->get_decompressed(area, std::span<const compressed::cuda::device_span<T>>(device_outputs));
+                break;
+            case region_case::strip_all_host:
+                image->get_decompressed(area, std::span<const std::span<T>>(host_outputs));
+                break;
+            }
+            benchmark::ClobberMemory();
+        }
+    );
+}
+
+/// The whole image at 1/2^shift of its resolution into host buffers (allocated outside the timed region): from the
+/// stored level with COMPRESSED_BENCH_LEVELS=1, reduced on the fly from full resolution without.
+template <typename T, compressed::enums::codec Codec>
+void bench_scaled(benchmark::State& state, const std::filesystem::path& image_path, const size_t shift)
+{
+    const auto image = cached_compressed<T, Codec>(image_path);
+    if (!image || image->num_channels() == 0)
+    {
+        return;
+    }
+    const compressed::region all{.width = image->width(), .height = image->height()};
+    const size_t count = image->channels().front().scaled_region(all, shift).size();
+    std::vector<compressed::util::default_init_vector<T>> buffers(image->num_channels());
+    std::vector<std::span<T>> outputs;
+    for (auto& buffer : buffers)
+    {
+        buffer = compressed::util::default_init_vector<T>(count);
+        outputs.emplace_back(buffer);
+    }
+    bench_util::run_with_memory_sampling(
+        state,
+        [&]()
+        {
+            image->get_decompressed(all, shift, std::span<const std::span<T>>(outputs));
             benchmark::ClobberMemory();
         }
     );
@@ -434,7 +616,7 @@ void bench_construct_image_mem_pinned(benchmark::State& state, const std::filesy
         [&]()
         {
             compressed::image<T> image(
-                spans, planar->width, planar->height, {}, bench_params(Codec)
+                spans, planar->width, planar->height, planar->names, bench_params(Codec)
             );
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
@@ -480,7 +662,7 @@ void bench_construct_device(benchmark::State& state, const std::filesystem::path
         [&]()
         {
             compressed::image<T> image(
-                inputs, planar->width, planar->height, {}, bench_params(Codec)
+                inputs, planar->width, planar->height, planar->names, bench_params(Codec)
             );
             compressed_size = image.compressed_bytes();
             benchmark::DoNotOptimize(image);
@@ -525,7 +707,7 @@ std::optional<compressed::image<T>> make_compressed(const std::filesystem::path&
     }
     const std::vector<std::span<const T>> spans(planar->channels.begin(), planar->channels.end());
     return compressed::image<T>(
-        spans, planar->width, planar->height, std::vector<std::string>{}, bench_params(Codec)
+        spans, planar->width, planar->height, planar->names, bench_params(Codec)
     );
 }
 
@@ -734,8 +916,21 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
         )
         ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
 
+    benchmark::RegisterBenchmark(
+            std::format("decompress_group_channels_host<{}_{}>/{}", tname, cname, filename),
+            &bench_decompress_group_channels<T, codec, false>,
+            image
+        )
+        ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+
     if (compressed::enums::is_gpu_codec(codec))
     {
+        benchmark::RegisterBenchmark(
+                std::format("decompress_group_channels_device<{}_{}>/{}", tname, cname, filename),
+                &bench_decompress_group_channels<T, codec, true>,
+                image
+            )
+            ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
         benchmark::RegisterBenchmark(
                 std::format("decompress_device<{}_{}>/{}", tname, cname, filename),
                 &bench_decompress_device<T, codec>,
@@ -758,6 +953,33 @@ void register_codec_benchmarks_for_type(const std::filesystem::path& image,
                 std::format("construct_image_mem_pinned<{}_{}>/{}", tname, cname, filename),
                 &bench_construct_image_mem_pinned<T, codec>,
                 image
+            )
+            ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+    }
+
+    for (const auto& [name, which] : {
+             std::pair{"region_one_device", region_case::one_device},
+             std::pair{"region_one_host", region_case::one_host},
+             std::pair{"region_all_device", region_case::all_device},
+             std::pair{"region_strip_all_host", region_case::strip_all_host}
+         })
+    {
+        benchmark::RegisterBenchmark(
+                std::format("{}<{}_{}>/{}", name, tname, cname, filename),
+                &bench_region<T, codec>,
+                image,
+                which
+            )
+            ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
+    }
+
+    for (const size_t shift : {size_t{2}, size_t{4}})
+    {
+        benchmark::RegisterBenchmark(
+                std::format("scaled_host_{}<{}_{}>/{}", size_t{1} << shift, tname, cname, filename),
+                &bench_scaled<T, codec>,
+                image,
+                shift
             )
             ->Unit(benchmark::kMillisecond)->Iterations(s_iterations);
     }
@@ -853,6 +1075,14 @@ auto main(int argc, char** argv) -> int
     if (const auto mb = env_optional("COMPRESSED_GPU_STAGING_MB"))
     {
         gpu_settings.staging_bytes = *mb << 20;
+    }
+    if (const auto f2h = env_optional("COMPRESSED_GPU_F2H"))
+    {
+        gpu_settings.f2h = *f2h != 0;
+    }
+    if (const auto mb = env_optional("COMPRESSED_GPU_PARENT_CACHE_MB"))
+    {
+        gpu_settings.parent_cache_bytes = *mb << 20;
     }
     compressed::cuda::set_gpu_settings(gpu_settings);
 

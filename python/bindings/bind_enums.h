@@ -29,6 +29,13 @@ namespace compressed_py
 			.value("deflate_gpu", compressed::enums::codec::deflate_gpu, "(CUDA) GPU variant of deflate. Falls back to zstd.")
 			.value("gdeflate_gpu", compressed::enums::codec::gdeflate_gpu, "(CUDA) bit-swizzled deflate optimized for GPU. Falls back to zstd.")
 			.value("cascaded_gpu", compressed::enums::codec::cascaded_gpu, "(CUDA) RLE + bitpacking + delta scheme; strong on piecewise-constant data (IDs/masks). Falls back to lz4.");
+
+		py::enum_<compressed::enums::levels>(m, "Levels", R"pbdoc(
+		Which downsampled levels an image stores, for fast reads at a power-of-two ``scale``.
+		)pbdoc")
+			.value("none", compressed::enums::levels::none, "No levels: reads at a scale reduce on the fly from full resolution.")
+			.value("sparse", compressed::enums::levels::sparse, "Every second power of two (4x, 16x, 64x ...): about 6.7% more pixels.")
+			.value("full", compressed::enums::levels::full, "Every power of two: about 33% more pixels.");
 	}
 
 } // compressed_py

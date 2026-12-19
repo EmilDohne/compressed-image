@@ -13,6 +13,10 @@ __all__ = ['Codec', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_p
            'scratch_pool_cached_buffers']
 
 
+# (x, y, width, height) in pixels: the columns [x, x + width) of the rows [y, y + height).
+_Region: typing.TypeAlias = tuple[typing.SupportsInt, typing.SupportsInt, typing.SupportsInt, typing.SupportsInt]
+
+
 # Pybind11 does not generate enums inheriting from enum.Enum but for all intents and purposes this is an enum when
 # using it on the python side
 class Codec:
@@ -54,6 +58,30 @@ class Codec:
     def __setstate__(self, state: typing.SupportsInt) -> None:
         ...
     def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+
+
+class Levels:
+    """Which downsampled levels an image stores, for fast reads at a power-of-two ``scale``."""
+    none: typing.ClassVar[Levels]  # value = <Levels.none: 0>
+    sparse: typing.ClassVar[Levels]  # value = <Levels.sparse: 1>
+    full: typing.ClassVar[Levels]  # value = <Levels.full: 2>
+
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt) -> None:
+        ...
+    def __int__(self) -> int:
         ...
     @property
     def name(self) -> str:
@@ -125,6 +153,20 @@ class Channel:
         ...
 
     @property
+    def ndim(self) -> int:
+        """Always 2."""
+        ...
+
+    @property
+    def chunks(self) -> tuple[int, int]:
+        """(rows per chunk, width): the decode unit; ``dask.array.from_array(channel)`` aligns to it."""
+        ...
+
+    def __getitem__(self, key: typing.Any) -> numpy.ndarray:
+        """numpy basic indexing over (y, x): only the chunks the slice touches are decompressed."""
+        ...
+
+    @property
     def width(self) -> int:
         ...
 
@@ -174,7 +216,8 @@ class Channel:
     def set_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray) -> None:
         ...
 
-    def get_decompressed(self) -> numpy.ndarray:
+    def get_decompressed(self, *, region: _Region | None = None) -> numpy.ndarray:
+        """The channel, or only `region` of it (decompressing just the chunks it overlaps), as a (height, width) array."""
         ...
 
     @staticmethod
@@ -191,12 +234,16 @@ class Channel:
         """Compress a channel from a CUDA array (any __cuda_array_interface__ object: CuPy, PyTorch, Numba)."""
         ...
 
-    def decompress_into(self, out: typing.Any) -> None:
-        """Decompress into a numpy or CUDA array (__cuda_array_interface__) of the channel's dtype and width * height elements."""
+    def decompress_into(self, out: typing.Any, *, region: _Region | None = None) -> None:
+        """Decompress into a numpy or CUDA array (__cuda_array_interface__) of the channel's dtype and width * height elements (or the region's)."""
         ...
 
     def num_chunks(self) -> int:
         ...
+
+    @property
+    def tile(self) -> tuple[int, int] | None:
+        """``(tile_width, tile_height)`` if the chunks are tiles, else None (runs of whole scanlines)."""
 
     def update_nthreads(self, nthreads: typing.SupportsInt) -> None:
         ...
@@ -219,6 +266,7 @@ class Image:
         level: typing.SupportsInt | None = None,
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
+        levels: Levels = ...,
     ) -> None:
         ...
 
@@ -234,6 +282,9 @@ class Image:
         level: typing.SupportsInt | None = None,
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
+        levels: Levels = ...,
+        cross_channel: bool | None = None,
+        predict_layers: bool = False,
     ) -> Image:
         ...
 
@@ -250,6 +301,7 @@ class Image:
         level: typing.SupportsInt | None = None,
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
+        levels: Levels = ...,
     ) -> Image:
         ...
 
@@ -286,7 +338,13 @@ class Image:
     def extract_channel(self, name_or_index: str | int) -> Channel:
         ...
 
+    @typing.overload
     def __getitem__(self, key: str | int) -> Channel:
+        ...
+
+    @typing.overload
+    def __getitem__(self, key: tuple[typing.Any, ...]) -> numpy.ndarray:
+        """``image[channels, y, x]``: channels a name, index, list or slice; returns (C, H, W) or (H, W)."""
         ...
 
     def __contains__(self, name: str) -> bool:
@@ -304,6 +362,9 @@ class Image:
 
     @typing.overload
     def channel(self, name: str) -> Channel:
+        ...
+
+    def compressed_bytes(self) -> int:
         ...
 
     @typing.overload
@@ -362,7 +423,24 @@ class Image:
     def compression_ratio(self) -> float:
         ...
 
-    def get_decompressed(self) -> list[numpy.ndarray]:
+    def get_decompressed(
+        self,
+        *,
+        region: _Region | None = None,
+        channels: collections.abc.Sequence[int] | None = None,
+        scale: typing.SupportsInt = 1,
+    ) -> list[numpy.ndarray]:
+        """Every channel (or the logical indices `channels`, in that order), or only `region` of it, as (height, width)
+        arrays; downsampled by `scale` (a power of two) from the stored levels."""
+        ...
+
+    def build_levels(self, mode: Levels = ...) -> None:
+        """Store downsampled levels (sparse: 4x, 16x, 64x ...) for fast reads with `get_decompressed(scale=...)`."""
+        ...
+
+    @property
+    def level_scales(self) -> list[int]:
+        """The scales of the stored levels, ascending; empty without levels."""
         ...
 
     @staticmethod
@@ -378,8 +456,8 @@ class Image:
         """Construct an image from CUDA arrays, one 2D (height, width) __cuda_array_interface__ object per channel."""
         ...
 
-    def decompress_into(self, outs: collections.abc.Sequence[typing.Any]) -> None:
-        """Decompress every channel into its numpy or CUDA array (__cuda_array_interface__), one per channel in order."""
+    def decompress_into(self, outs: collections.abc.Sequence[typing.Any], *, region: _Region | None = None) -> None:
+        """Decompress every channel (or `region` of it) into its numpy or CUDA array (__cuda_array_interface__), one per channel in order."""
         ...
 
     def write(self, filepath: str | os.PathLike[str]) -> None:

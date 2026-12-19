@@ -43,8 +43,13 @@ Sept 2026 filter campaign (finding #11); ratio change vs the previous default on
 
 **zstd_gpu and snappy_gpu then go 2D (finding #12):** `delta` -> `med` and `hilbert` before `bitshuffle`, e.g. f16 =
 `fmap + med + zigzag + hilbert + bitshuffle`. Gain on top of the table above: zstd f16 +6.2%, f32 +5.7%, u16 +6.2%,
-u32 +6.4%, u8 +10.1%; snappy +6.9..8.4%. lz4 / deflate / gdeflate keep the 1D pipeline (they lose with 2D in their
-default nvcomp modes). The choice lives in `compressor<T>::get_default_filters()` (by `codec()`).
+u32 +6.4%, u8 +10.1%; snappy +6.9..8.4%.
+
+**Every nvcomp codec then ends in `planepack` instead of `bitshuffle`, all on the 2D pipeline (finding #13):** e.g. f16 =
+`fmap + med + zigzag + hilbert + planepack` (cascaded keeps its own). Real library bytes vs the finding #12 defaults,
+1024 mosaics / 3 full frames: zstd_gpu +2.9..4.2% / +5.8..6.5%, lz4_gpu +42..65% / +70..96%, snappy_gpu +38..68% /
++38..60%, deflate_gpu +36..56% / +44..72%, gdeflate_gpu +44..70% / +52..85%; no category negative. Ratio measured
+only; the compress/decompress timing gate (S3) is still open.
 
 ## Key empirical findings (do not re-litigate without new data)
 
@@ -194,6 +199,30 @@ default nvcomp modes). The choice lives in `compressor<T>::get_default_filters()
       Superseded Sept 29 by batched filter launches (one grid covers every strip of every chunk of a batch); the
       stream fan-out is gone.
     - Channels stay independent; chunks stay independent (row 0 of a chunk predicts from W, tiles never cross it).
+
+13. **`planepack` (sparse bit planes) replaces `bitshuffle`; context modelling does not pay (Dec 2026, research2/
+    context-model, lab `tools/research/lab_planepack.py`).** Format per
+    chunk of n elements (g = n / 8 groups): one class byte per group (bit length of the OR of its 8 residuals), then for
+    plane k one byte (bit k of the 8 elements) per group with class > k, then the n % 8 tail raw, zero-padded to the
+    element size. Decode = class histogram per 256-group block, one exclusive scan, a ballot-ranked gather: no
+    dependency chain. A chunk whose packed form would not be shorter is stored as is (`compressed_chunk::unpacked_bytes`
+    == 0), so output never exceeds input; the packed length is variable, so the compressors run it around the nvcomp
+    call (`pack_forward` / `unpack_backward` in filter.h, one length readback + sync per batch), not the ping-pong.
+    - Real library bytes (1024 mosaics, vs bitshuffle defaults): zstd u8 +4.2, u16 +2.9, u32 +2.9, f16 +3.1, f32 +3.1%
+      (lab replica within 0.5 pt); categories natural +0.4..1.9, beauty +2.0..3.5, smooth +3.0..5.2, IDs +41..107,
+      alpha +35..61%. Full frames zstd +5.8..6.5% (Opel +13.2, Monza +2.3, Blue_Lagoon +0.6%): Monza's 40-row chunks
+      skip Hilbert, and raster-order groups gain more (below). lz4 / snappy / deflate / gdeflate +36..70% overall: without an entropy stage (lz4, snappy) or with
+      a weak one (deflate algorithm 1) the codec cannot squeeze bitshuffle's sparse all-zero plane runs; planepack
+      removes them explicitly. With planepack the 2D stages also win for lz4 / deflate / gdeflate (+3.8..7.3% over 1D,
+      every category positive), which reverses the finding #12 caveat.
+    - Chunks under 64 rows (no Hilbert, raster groups of 8) gain more, not less: zstd +5.7..9.2% in raster order.
+    - Block size barely matters for planepack (zstd 16 KB within -0.5..+0.3 pt of 64 KB), unlike bitshuffle (16 KB
+      -2..-4%); the output averages 16-20% of the chunk (max 87%). Smaller blocks are a speed lever to test in S3.
+    - Tested and **lost**: per-context bias correction in MED (u8 +3.6% only; u16 -6.7, u32 -19, f32 -2%: destroys the
+      trailing-zero planes of quantised data), a causal JPEG-LS-like activity class (+0.6..2.9%, serial decode),
+      per-class byte streams (-11% zstd, -39% ANS), an ndzip-style non-zero-plane bitmap per group (f16 +1.6% vs +3.3%),
+      group sizes 4 / 16 / 32 (8 best). An ideal context-conditional arithmetic coder would give ~+9.7% on u8: out of
+      reach with nvcomp's coders.
 
 ## Perf / memory findings (A/B campaign, Sept 2026; do not re-litigate without new data)
 
@@ -357,9 +386,9 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
    split): measured +13-15% on RGB triples on top of the new defaults (finding #11) - now the biggest known
    lever. Simplest form: R-G, B-G in fmap space, chosen per channel; the grey-AOV case (R=G=B) alone is +200%.
    Needs channels of a group to be decoded together (the reference first).
-4. ~~2D prediction~~ **DONE for zstd/snappy** (finding #12: `med` + `hilbert`). Open follow-ups: nvcomp codec modes
-   (deflate `algorithm=2`, lz4 `data_type=char`) that would let lz4/deflate/gdeflate take the 2D pipeline too, and
-   per-chunk choice between MED and avg(W,N) for noisy beauty (+0.6..1.4%).
+4. ~~2D prediction~~ **DONE for every nvcomp codec** (finding #12 `med` + `hilbert`, finding #13 `planepack`). Open
+   follow-ups: lz4 `data_type=char` with planepack (lab +3..13% more on u32/f32), smaller nvcomp blocks with planepack
+   (speed), per-chunk choice between MED and avg(W,N) for noisy beauty (+0.6..1.4%).
 5. **If static pipelines stop sufficing**: per-AOV-name pipeline/codec table
    first; then sampled micro-trial (filter + compress ONE 64 KB block through
    the 2 candidate pipelines, pick the winner for the chunk — <1% overhead,

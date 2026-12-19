@@ -169,6 +169,17 @@ NAMESPACE_COMPRESSED_IMAGE
                 cudaMemcpyKind kind,
                 cudaStream_t stream = cudaStreamPerThread
             );
+            /// `height` rows of `width_bytes` each, from rows `src_pitch` bytes apart to rows `dst_pitch` bytes apart.
+            void memcpy_2d_async(
+                void* dst,
+                size_t dst_pitch,
+                const void* src,
+                size_t src_pitch,
+                size_t width_bytes,
+                size_t height,
+                cudaMemcpyKind kind,
+                cudaStream_t stream = cudaStreamPerThread
+            );
 
             void memset_async(void* ptr, int value, size_t count, cudaStream_t stream = cudaStreamPerThread);
 
@@ -240,6 +251,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // overload set and `&cudaMemcpyAsync` has no unique type to deduce from.
             using cuda_memcpy_async_t =
                 cudaError_t(CUDARTAPI*)(void*, const void*, size_t, enum cudaMemcpyKind, cudaStream_t);
+            using cuda_memcpy_2d_async_t =
+                cudaError_t(CUDARTAPI*)(void*, size_t, const void*, size_t, size_t, size_t, enum cudaMemcpyKind, cudaStream_t);
             using cuda_stream_sync_t = decltype(&cudaStreamSynchronize);
             // Spelled out: several of these gain C++ overloads or per-thread-stream variants in cuda_runtime.h.
             using cuda_memset_async_t = cudaError_t(CUDARTAPI*)(void*, int, size_t, cudaStream_t);
@@ -279,6 +292,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             cuda_memcpy_t memcpy_fn_ = nullptr;
             cuda_memcpy_async_t memcpy_async_fn_ = nullptr;
+            cuda_memcpy_2d_async_t memcpy_2d_async_fn_ = nullptr;
             cuda_stream_sync_t stream_sync_fn_ = nullptr;
             cuda_memset_async_t memset_async_fn_ = nullptr;
             cuda_event_create_t event_create_fn_ = nullptr;
@@ -513,6 +527,30 @@ NAMESPACE_COMPRESSED_IMAGE
             cuda_call(memcpy_async_fn_, "cudaMemcpyAsync", dst, src, count, kind, stream);
         }
 
+        inline void cuda_api::memcpy_2d_async(
+            void* dst,
+            size_t dst_pitch,
+            const void* src,
+            size_t src_pitch,
+            size_t width_bytes,
+            size_t height,
+            cudaMemcpyKind kind,
+            cudaStream_t stream)
+        {
+            cuda_call(
+                memcpy_2d_async_fn_,
+                "cudaMemcpy2DAsync",
+                dst,
+                dst_pitch,
+                src,
+                src_pitch,
+                width_bytes,
+                height,
+                kind,
+                stream
+            );
+        }
+
         inline cudaEvent_t cuda_api::event_create()
         {
             cudaEvent_t event = nullptr;
@@ -689,6 +727,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             LOAD(cudaMemcpy, memcpy_fn_);
             LOAD(cudaMemcpyAsync, memcpy_async_fn_);
+            LOAD(cudaMemcpy2DAsync, memcpy_2d_async_fn_);
             LOAD(cudaStreamSynchronize, stream_sync_fn_);
             LOAD(cudaMemsetAsync, memset_async_fn_);
             LOAD(cudaEventCreateWithFlags, event_create_fn_);

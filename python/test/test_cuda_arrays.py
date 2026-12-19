@@ -106,6 +106,23 @@ class TestCudaArrays(unittest.TestCase):
                     channel.decompress_into(out)
                     np.testing.assert_array_equal(_bits(out.to_numpy()), _bits(source))
 
+    def test_region_into_device_memory(self):
+        x, y, w, h = 17, 41, 333, 150
+        for codec in CODECS:
+            with self.subTest(codec=str(codec)):
+                channels = [_pattern(SHAPE, np.float32, 1), np.full(SHAPE, 3.0, np.float32)]
+                image = compressed_image.Image(
+                    np.float32, channels, SHAPE[1], SHAPE[0], ["R", "G"], codec=codec, chunk_bytes=65536
+                )
+                outs = [DeviceArray((h, w), np.float32) for _ in channels]
+                image.decompress_into(outs, region=(x, y, w, h))
+                for out, source in zip(outs, channels):
+                    np.testing.assert_array_equal(_bits(out.to_numpy()), _bits(source[y:y + h, x:x + w]))
+
+                out = DeviceArray((h, w), np.float32, stream=2)
+                image["R"].decompress_into(out, region=(x, y, w, h))
+                np.testing.assert_array_equal(_bits(out.to_numpy()), _bits(channels[0][y:y + h, x:x + w]))
+
     def test_image_round_trip_with_constant_channels(self):
         for dtype in DTYPES:
             with self.subTest(dtype=np.dtype(dtype).name):

@@ -35,6 +35,26 @@ NAMESPACE_COMPRESSED_IMAGE
             ///< (cuda) proprietary compression scheme built up by several simple compression schemes like rle, bitpacking and delta
         };
 
+        /// How a 2x2 block of pixels becomes one pixel of the next coarser level.
+        enum class reduction
+        {
+            /// The mean (beauty, AOVs, alpha, normals, position).
+            box,
+            /// The top-left pixel (IDs, cryptomatte ranks, depth): always a real sample, never a blend.
+            nearest,
+        };
+
+        /// Which downsampled levels an image stores.
+        enum class levels
+        {
+            /// None: reads at a scale reduce on the fly from full resolution.
+            none,
+            /// Every second power of two (4x, 16x, 64x ...): about 6.7% more pixels.
+            sparse,
+            /// Every power of two: about 33% more pixels.
+            full,
+        };
+
         [[nodiscard]] constexpr std::string_view to_string(const codec value)
         {
             switch (value)

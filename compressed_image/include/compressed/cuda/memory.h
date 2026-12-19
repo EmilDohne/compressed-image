@@ -353,6 +353,45 @@ NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] device_span subspan(size_t offset, size_t n) const noexcept { return {ptr + offset, n}; }
         };
 
+        /// \brief One chunk that is a rectangle of a larger row-major buffer (host memory; see device_pitched_span).
+        ///
+        /// The chunk holds `width` x `height` elements row by row. Its first `rows` rows hold `row_elems` elements
+        /// each, read from (compression) or written to (decompression) `data + r * pitch`. The rest of the chunk is
+        /// padding: compression repeats the last column and then the last row into it, decompression drops it.
+        /// This is how a tile of a tiled channel is cut from (and put back into) the channel's scanlines inside the
+        /// copies the engine makes anyway, with no tiled copy of the image.
+        template <typename T>
+        struct pitched_span
+        {
+            T* data = nullptr;
+            size_t row_elems = 0;
+            size_t rows = 0;
+            size_t pitch = 0;
+            size_t width = 0;
+            size_t height = 0;
+
+            /// A plain run of `count` elements: one row, no padding.
+            static pitched_span contiguous(T* begin, const size_t count) noexcept
+            {
+                return {begin, count, 1, count, count, 1};
+            }
+
+            [[nodiscard]] size_t size() const noexcept { return width * height; }
+            [[nodiscard]] size_t size_bytes() const noexcept { return this->size() * sizeof(T); }
+            [[nodiscard]] bool empty() const noexcept { return this->size() == 0; }
+            /// Whether the chunk is exactly `size()` consecutive elements at `data`.
+            [[nodiscard]] bool is_contiguous() const noexcept
+            {
+                return rows * row_elems == this->size() && (rows <= 1 || pitch == row_elems);
+            }
+        };
+
+        /// \brief A pitched_span over device (gpu) memory; a separate type for the same reason as device_span.
+        template <typename T>
+        struct device_pitched_span : pitched_span<T>
+        {
+        };
+
         /// \brief Check a user-provided device buffer before any work touches it.
         ///
         /// \throws std::invalid_argument if the size is not `expected_size` or the memory is not device memory
@@ -435,6 +474,14 @@ NAMESPACE_COMPRESSED_IMAGE
             /// Bytes of each of the two pinned host staging slots per device and lane. Fixed once the first slots are
             /// allocated: they live for the rest of the process.
             size_t staging_bytes = size_t{16} << 20;
+            /// float32 host chunks holding half data (all of 4096 sampled elements convert to half and back exactly)
+            /// take `f2h` instead of `fmap` at the head of the pipeline, decided per colour group (see compress_group).
+            /// Off: every chunk takes the default pipeline. Decoding f2h chunks needs the f2h plugin.
+            bool f2h = true;
+            /// Device bytes of decoded cross-channel parents kept for the next batches that need them (reading a colour
+            /// group one channel per call, the channel iterator's write-backs); 0 turns the cache off. Held until
+            /// replaced or until their chunks are freed and another batch makes room, see detail::parent_cache.
+            size_t parent_cache_bytes = size_t{256} << 20;
         };
 
         namespace detail
@@ -521,12 +568,26 @@ NAMESPACE_COMPRESSED_IMAGE
                 return *instance;
             }
 
-            /// \brief One host input destined for `device_base + offset` (see upload).
+            /// \brief How a piece maps to host memory when it is a rectangle of a larger buffer (see pitched_span):
+            /// `rows` host rows of `row_bytes`, `pitch` bytes apart, are the first rows of the piece, whose rows are
+            /// `piece_pitch` bytes. `row_bytes == 0`: the piece is contiguous host memory.
+            struct pitch2d
+            {
+                size_t row_bytes = 0;
+                size_t rows = 0;
+                size_t pitch = 0;
+                size_t piece_pitch = 0;
+                size_t elem_bytes = 0;
+            };
+
+            /// \brief One host input destined for `device_base + offset` (see upload); a 2D one has its padding (the
+            /// last column, then the last row, repeated) filled in the slot.
             struct piece
             {
                 size_t offset;
                 const std::byte* data;
                 size_t bytes;
+                pitch2d layout{};
             };
 
             /// \brief Upload pageable host pieces into one device buffer of `total_bytes`, enqueued on `stream`.
@@ -556,7 +617,17 @@ NAMESPACE_COMPRESSED_IMAGE
                             first = i + 1;
                             continue;
                         }
-                        split_task(slot.data + (begin - window), pieces[i].data + (begin - pieces[i].offset), end - begin, tasks);
+                        if (pieces[i].layout.row_bytes == 0)
+                        {
+                            split_task(slot.data + (begin - window), pieces[i].data + (begin - pieces[i].offset), end - begin, tasks);
+                        }
+                        else
+                        {
+                            split_task_2d(
+                                slot.data + (begin - window), pieces[i].data, pieces[i].layout, begin - pieces[i].offset,
+                                end - begin, true, tasks
+                            );
+                        }
                         used = end - window;
                         if (end == pieces[i].offset + pieces[i].bytes)
                         {
@@ -573,12 +644,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// \brief One host output taken from `device_base + offset` (see download).
+            /// \brief One host output taken from `device_base + offset` (see download); a 2D one drops its padding.
             struct out_piece
             {
                 size_t offset;
                 std::byte* data;
                 size_t bytes;
+                pitch2d layout{};
             };
 
             /// \brief Download a device buffer of `total_bytes` (ready in `stream` order) into pageable host pieces.
@@ -617,9 +689,16 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         const size_t begin = std::max(pieces[i].offset, window);
                         const size_t end = std::min(pieces[i].offset + pieces[i].bytes, window_end);
-                        if (end > begin)
+                        if (end > begin && pieces[i].layout.row_bytes == 0)
                         {
                             split_task(pieces[i].data + (begin - pieces[i].offset), slot.data + (begin - window), end - begin, tasks);
+                        }
+                        else if (end > begin)
+                        {
+                            split_task_2d(
+                                pieces[i].data, slot.data + (begin - window), pieces[i].layout, begin - pieces[i].offset,
+                                end - begin, false, tasks
+                            );
                         }
                         if (end == pieces[i].offset + pieces[i].bytes || end <= begin)
                         {
@@ -654,11 +733,16 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// A plain copy, or (`layout` set) the piece bytes [begin, begin + bytes) of a 2D piece: `upload` from the
+            /// host rectangle at `src` into the slot at `dst`, else from the slot at `src` into the rectangle at `dst`.
             struct copy_task
             {
                 std::byte* dst;
                 const std::byte* src;
                 size_t bytes;
+                const pitch2d* layout = nullptr;
+                size_t begin = 0;
+                bool upload = false;
             };
 
             /// Split a copy into <= 1 MB tasks: one thread tops out well below the link speed.
@@ -668,6 +752,75 @@ NAMESPACE_COMPRESSED_IMAGE
                 for (size_t done = 0; done < bytes; done += step)
                 {
                     tasks.push_back({dst + done, src + done, std::min(step, bytes - done)});
+                }
+            }
+
+            /// The 2D form of split_task: <= 1 MB tasks over the piece bytes [begin, begin + bytes) (many short rows
+            /// per task rather than one task per row).
+            static void split_task_2d(
+                std::byte* dst,
+                const std::byte* src,
+                const pitch2d& layout,
+                const size_t begin,
+                const size_t bytes,
+                const bool upload,
+                std::vector<copy_task>& tasks)
+            {
+                constexpr size_t step = size_t{1} << 20;
+                for (size_t done = 0; done < bytes; done += step)
+                {
+                    const size_t n = std::min(step, bytes - done);
+                    if (upload)
+                    {
+                        tasks.push_back({dst + done, src, n, &layout, begin + done, true});
+                    }
+                    else
+                    {
+                        tasks.push_back({dst, src + done, n, &layout, begin + done, false});
+                    }
+                }
+            }
+
+            /// Run a 2D task row by row: host bytes past the rectangle are padding (filled from the last element of
+            /// the row and the last row on upload, skipped on download).
+            static void run_task_2d(const copy_task& t)
+            {
+                const pitch2d& l = *t.layout;
+                const size_t end = t.begin + t.bytes;
+                for (size_t at = t.begin; at < end;)
+                {
+                    const size_t row = at / l.piece_pitch;
+                    const size_t column = at % l.piece_pitch;
+                    const size_t stop = std::min(end, (row + 1) * l.piece_pitch) - row * l.piece_pitch;
+                    const size_t valid = std::min(stop, l.row_bytes);
+                    if (t.upload)
+                    {
+                        std::byte* slot = t.dst + (at - t.begin);
+                        const std::byte* host = t.src + std::min(row, l.rows - 1) * l.pitch;
+                        if (column < valid)
+                        {
+                            std::memcpy(slot, host + column, valid - column);
+                        }
+                        // The padding repeats the row's last element: one period byte by byte (the task may start
+                        // inside an element), then doubling copies whose offsets stay multiples of the element.
+                        const std::byte* last = host + l.row_bytes - l.elem_bytes;
+                        const size_t pad_begin = std::max(column, l.row_bytes);
+                        const size_t pad = stop > pad_begin ? stop - pad_begin : 0;
+                        std::byte* fill = slot + (pad_begin - column);
+                        for (size_t c = 0; c < std::min(pad, l.elem_bytes); ++c)
+                        {
+                            fill[c] = last[(pad_begin + c - l.row_bytes) % l.elem_bytes];
+                        }
+                        for (size_t filled = l.elem_bytes; filled < pad; filled *= 2)
+                        {
+                            std::memcpy(fill + filled, fill, std::min(filled, pad - filled));
+                        }
+                    }
+                    else if (row < l.rows && column < valid)
+                    {
+                        std::memcpy(t.dst + row * l.pitch + column, t.src + (at - t.begin), valid - column);
+                    }
+                    at = row * l.piece_pitch + stop;
                 }
             }
 
@@ -682,7 +835,16 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::vector<copy_task> tasks;
                 for (const auto& piece : pieces)
                 {
-                    split_task(piece.data, piece.data, piece.bytes, tasks);
+                    if (piece.layout.row_bytes == 0)
+                    {
+                        split_task(piece.data, piece.data, piece.bytes, tasks);
+                        continue;
+                    }
+                    for (size_t row = 0; row < piece.layout.rows; ++row)
+                    {
+                        std::byte* line = piece.data + row * piece.layout.pitch;
+                        split_task(line, line, piece.layout.row_bytes, tasks);
+                    }
                 }
                 std::for_each(
                     std::execution::par,
@@ -701,17 +863,23 @@ NAMESPACE_COMPRESSED_IMAGE
 
             static void run_tasks(const std::vector<copy_task>& tasks)
             {
+                const auto run = [](const copy_task& t)
+                {
+                    if (t.layout)
+                    {
+                        run_task_2d(t);
+                    }
+                    else
+                    {
+                        std::memcpy(t.dst, t.src, t.bytes);
+                    }
+                };
                 if (tasks.size() == 1)
                 {
-                    std::memcpy(tasks[0].dst, tasks[0].src, tasks[0].bytes);
+                    run(tasks[0]);
                     return;
                 }
-                std::for_each(
-                    std::execution::par,
-                    tasks.begin(),
-                    tasks.end(),
-                    [](const copy_task& t) { std::memcpy(t.dst, t.src, t.bytes); }
-                );
+                std::for_each(std::execution::par, tasks.begin(), tasks.end(), run);
             }
 
             std::array<slot, 2> m_slots{};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <vector>
 #include <cstddef>
@@ -147,9 +148,22 @@ NAMESPACE_COMPRESSED_IMAGE
                 else
                 {
                     // Compression buffer we will continuously overwrite in our compression, the chunk data is then copied out
-                    // of this on initialization.
-                    util::default_init_vector<std::byte> compression_buffer(blosc2::min_compressed_size(chunk_size));
-                    auto compression_span = std::span<std::byte>(compression_buffer);
+                    // of this on initialization. From the channels' scratch pool when there is one, so the channels of an
+                    // image reuse one warm buffer instead of page-faulting a fresh one each.
+                    const size_t scratch_bytes = blosc2::min_compressed_size(chunk_size);
+                    std::optional<NAMESPACE_COMPRESSED_IMAGE::detail::scratch_buffer_lease> lease;
+                    util::default_init_vector<std::byte> compression_buffer;
+                    std::span<std::byte> compression_span;
+                    if (auto pool = NAMESPACE_COMPRESSED_IMAGE::detail::scratch_pool_registry::current())
+                    {
+                        lease.emplace(pool->acquire(scratch_bytes));
+                        compression_span = lease->span();
+                    }
+                    else
+                    {
+                        compression_buffer.resize(scratch_bytes);
+                        compression_span = std::span<std::byte>(compression_buffer);
+                    }
 
                     size_t data_offset = 0;
                     // Initialize the chunks by compressing them.
@@ -163,12 +177,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         );
 
                         // copy over a new vector containing all the elements from the compression span.
-                        this->m_chunks.push_back(
-                            util::default_init_vector<std::byte>(
-                                compression_span.begin(),
-                                compression_span.begin() + csize
-                            )
-                        );
+                        this->m_chunks.push_back(blosc2::copy_chunk(compression_span.first(csize)));
 
                         data_offset += this->chunk_elements();
                     }
@@ -182,12 +191,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         );
 
                         // copy over a new vector containing all the elements from the compression span.
-                        this->m_chunks.push_back(
-                            util::default_init_vector<std::byte>(
-                                compression_span.begin(),
-                                compression_span.begin() + csize
-                            )
-                        );
+                        this->m_chunks.push_back(blosc2::copy_chunk(compression_span.first(csize)));
 
                         // no need to move over the data_offset.
                     }

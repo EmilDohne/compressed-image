@@ -1,6 +1,7 @@
 from . import cuda as cuda
 from ._compressed_image import (
     Codec as Codec,
+    Levels as Levels,
     Channel as Channel,
     Image as Image,
     clear_scratch_pool as clear_scratch_pool,
@@ -8,5 +9,5 @@ from ._compressed_image import (
     scratch_pool_cached_buffers as scratch_pool_cached_buffers,
 )
 
-__all__ = ['Codec', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
+__all__ = ['Codec', 'Levels', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
            'scratch_pool_cached_buffers']

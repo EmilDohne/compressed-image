@@ -160,6 +160,13 @@ it the primitive for duplicating a channel or adding it to another image via `Im
                         R"doc(
 :return: Number of chunks in the compressed channel.
             )doc")
+                    .def_property_readonly("tile", &compressed_py::dynamic_channel::tile,
+                        R"doc(
+:return: ``(tile_width, tile_height)`` if the chunks are tiles, else None (runs of whole scanlines). The gpu codecs
+    store wide images (whose 1 MB chunks would hold fewer than 64 scanlines) as tiles. Chunk ``i`` is then the tile in
+    column ``i % ceil(width / tile_width)`` and row ``i // ceil(width / tile_width)``, row by row; tiles at the right
+    and bottom edges are padded past the image (the padding is never returned by the other reads).
+            )doc")
                     .def("block_bytes", &compressed_py::dynamic_channel::block_bytes,
                         R"doc(
 :return: Block size (bytes) used for compression.
@@ -245,8 +252,17 @@ Replace a chunk's contents with a new array. This array must hold exactly `chann
 :param array: 1D numpy array to set onto the chunk.
             )doc")
                     .def("get_decompressed", &compressed_py::dynamic_channel::get_decompressed,
+                        py::kw_only(),
+                        py::arg("region") = py::none(),
                         R"doc(
-:return: The full decompressed data as a 2D numpy array.
+Decompress the channel, or a region of it, into a new 2D ``(height, width)`` numpy array.
+
+Only the chunks a region overlaps are decompressed, so reading a small part of a large channel is cheap.
+
+:param region: ``(x, y, width, height)`` in pixels, the columns ``[x, x + width)`` of the rows ``[y, y + height)``.
+    None (default) decompresses the whole channel.
+:return: The decompressed data as a 2D numpy array.
+:raises IndexError: if the region exceeds the channel.
             )doc")
                     .def_static("from_cuda", &compressed_py::dynamic_channel::from_cuda,
                         py::arg("array"),
@@ -272,16 +288,21 @@ names a stream (as PyTorch and CuPy do), it is read only after the work already 
             )doc")
                     .def("decompress_into", &compressed_py::dynamic_channel::decompress_into,
                         py::arg("out"),
+                        py::kw_only(),
+                        py::arg("region") = py::none(),
                         R"doc(
-Decompress the channel into a preallocated array with the channel's dtype and ``width * height`` elements: a numpy
-array (C-contiguous, writeable) or a CUDA array (CuPy, PyTorch cuda tensor or any ``__cuda_array_interface__``
-object). Into a CUDA array, gpu-compressed data never touches the host.
+Decompress the channel into a preallocated array with the channel's dtype and ``width * height`` elements (or
+``region``'s ``width * height``): a numpy array (C-contiguous, writeable) or a CUDA array (CuPy, PyTorch cuda tensor
+or any ``__cuda_array_interface__`` object). Into a CUDA array, gpu-compressed data never touches the host.
 
 Reusing the same numpy array across calls is the fastest way to decompress to host memory. The GIL is released
 while decompressing. If a CUDA ``out`` names a stream (as PyTorch and CuPy do) the call is asynchronous on that
 stream: later work on it sees the result. Otherwise the call returns once ``out`` is ready.
 
 :param out: The numpy or CUDA array to write into.
+:param region: ``(x, y, width, height)``: only decompress this region, written row by row. None (default): the whole
+    channel.
+:raises IndexError: if the region exceeds the channel.
             )doc")
                     .def("update_nthreads", &compressed_py::dynamic_channel::update_nthreads,
                         py::arg("nthreads"),

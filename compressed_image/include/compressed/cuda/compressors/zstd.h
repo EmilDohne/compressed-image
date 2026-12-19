@@ -42,6 +42,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 return size_t{128} << 20;
             }
 
+            /// zstd's compression kernels fill the gpu: two lanes sharing the ~420 MB scratch lose no time and save
+            /// 500-650 MB of device memory on full frames.
+            [[nodiscard]] bool shares_compression_scratch() const noexcept override
+            {
+                return true;
+            }
+
         private:
             size_t get_temp_bytes(
                 size_t block_size,

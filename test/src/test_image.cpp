@@ -1271,3 +1271,56 @@ TEST_CASE("Images and channels are owning containers, not views")
     CHECK(&image.channel(0) == &image.channel("R"));
     CHECK(image.channel(0).get_decompressed() == data);
 }
+
+
+
+
+// -----------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------
+TEST_CASE("Identical gpu chunks share their compressed bytes")
+{
+    if (!compressed::cuda::is_available())
+    {
+        MESSAGE("CUDA unavailable, skipping");
+        return;
+    }
+    // A grey AOV written as R = G = B plus a different A; several chunks per channel.
+    constexpr size_t width = 512;
+    constexpr size_t height = 1200;
+    std::vector<float> grey(width * height);
+    std::vector<float> alpha(width * height);
+    for (size_t i = 0; i < grey.size(); ++i)
+    {
+        grey[i] = static_cast<float>((i % width) * 0.25 + (i / width) * 0.5);
+        alpha[i] = static_cast<float>(i % 7);
+    }
+    compressed::image<float> image(
+        std::vector<std::span<const float>>{grey, grey, grey, alpha},
+        width,
+        height,
+        {"R", "G", "B", "A"},
+        {.codec = compressed::enums::codec::zstd_gpu, .cross_channel = false}
+    );
+    REQUIRE(image.channel(0).num_chunks() > 1);
+    const size_t grey_bytes = image.channel(0).compressed_bytes();
+    CHECK(image.channel(1).compressed_bytes() == grey_bytes);
+    CHECK(image.channel(2).compressed_bytes() == grey_bytes);
+    CHECK(image.compressed_bytes() == grey_bytes + image.channel(3).compressed_bytes());
+    auto decompressed = image.get_decompressed();
+    CHECK(decompressed.at(0) == grey);
+    CHECK(decompressed.at(1) == grey);
+    CHECK(decompressed.at(2) == grey);
+    CHECK(decompressed.at(3) == alpha);
+
+    // Replacing an alias leaves the chunks it shared with untouched.
+    std::vector<float> replacement(image.channel(1).chunk_elems(0), 3.0f);
+    replacement[5] = 1.0f;
+    image.channel(1).set_chunk(0, std::span<const float>(replacement));
+    decompressed = image.get_decompressed();
+    CHECK(decompressed.at(0) == grey);
+    CHECK(decompressed.at(2) == grey);
+    CHECK(std::equal(replacement.begin(), replacement.end(), decompressed.at(1).begin()));
+    CHECK(std::equal(grey.begin() + static_cast<std::ptrdiff_t>(replacement.size()), grey.end(),
+                     decompressed.at(1).begin() + static_cast<std::ptrdiff_t>(replacement.size())));
+    CHECK(image.compressed_bytes() > grey_bytes + image.channel(3).compressed_bytes());
+}

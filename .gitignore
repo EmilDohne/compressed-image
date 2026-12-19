@@ -409,3 +409,4 @@ benchmark/images_small_zips/
 
 # chrome://tracing profiles written by compressed::detail::Instrumentor (tests, benchmarks)
 results.json
+tools/research/*_results/

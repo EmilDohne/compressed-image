@@ -69,7 +69,7 @@ namespace
         {
             if (const auto* gpu = schunk.gpu_chunk_at(idx))
             {
-                addresses.push_back(gpu->compressed_data.get());
+                addresses.push_back(gpu->compressed_data->get());
             }
             else
             {

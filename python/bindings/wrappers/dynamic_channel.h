@@ -19,6 +19,14 @@ namespace py = pybind11;
 
 namespace compressed_py
 {
+	/// A region as Python passes it: `(x, y, width, height)`, or None for the whole image.
+	using py_region = std::optional<std::tuple<size_t, size_t, size_t, size_t>>;
+
+	inline compressed::region to_region(const std::tuple<size_t, size_t, size_t, size_t>& area)
+	{
+		const auto [x, y, width, height] = area;
+		return compressed::region{.x = x, .y = y, .width = width, .height = height};
+	}
 
 	/// Dynamic, variant-based wrapper around a compressed::channel allowing us to bind only a single type
 	/// to python exposing the data in a more pythonic dynamic fashion that is more akin to a np.ndarray
@@ -261,6 +269,20 @@ namespace compressed_py
 			);
 		}
 
+		/// `(tile_width, tile_height)` if the chunks are tiles, else None (runs of whole scanlines).
+		std::optional<std::pair<size_t, size_t>> tile() const
+		{
+			return std::visit([](auto&& ch_ptr) -> std::optional<std::pair<size_t, size_t>>
+				{
+					if (!ch_ptr->tiled())
+					{
+						return std::nullopt;
+					}
+					return std::pair{ch_ptr->tile_width(), ch_ptr->tile_height()};
+				}, variant()
+			);
+		}
+
 		/// Returns the block size used for compression.
 		size_t block_bytes() const
 		{
@@ -445,17 +467,25 @@ namespace compressed_py
 				});
 		}
 
-		/// Decompress the channel into a numpy or CUDA array of the same dtype and width * height elements.
-		void decompress_into(const py::object& out) const
+		/// Decompress the channel, or `region` of it, into a numpy or CUDA array of the same dtype and size.
+		void decompress_into(const py::object& out, const py_region& region) const
 		{
 			if (is_host_array(out))
 			{
 				std::visit([&](auto&& ch_ptr)
 					{
 						using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
-						const auto span = host_array_span<T>(out, ch_ptr->width() * ch_ptr->height(), "Channel.decompress_into");
+						if (!region)
+						{
+							const auto span = host_array_span<T>(out, ch_ptr->width() * ch_ptr->height(), "Channel.decompress_into");
+							py::gil_scoped_release release;
+							ch_ptr->get_decompressed(span);
+							return;
+						}
+						const auto area = to_region(*region);
+						const auto span = host_array_span<T>(out, area.size(), "Channel.decompress_into");
 						py::gil_scoped_release release;
-						ch_ptr->get_decompressed(span);
+						ch_ptr->get_decompressed(area, span);
 					}, variant());
 				return;
 			}
@@ -470,29 +500,47 @@ namespace compressed_py
 								cuda.typestr, typestr_of<T>())
 						);
 					}
-					if (cuda.size() != ch_ptr->width() * ch_ptr->height())
+					const size_t expected = region ? to_region(*region).size() : ch_ptr->width() * ch_ptr->height();
+					if (cuda.size() != expected)
 					{
 						throw py::value_error(
-							std::format("Channel.decompress_into: expected {} elements, got {}",
-								ch_ptr->width() * ch_ptr->height(), cuda.size())
+							std::format("Channel.decompress_into: expected {} elements, got {}", expected, cuda.size())
 						);
 					}
 					py::gil_scoped_release release;
-					ch_ptr->get_decompressed(cuda.template span<T>(), cuda.stream);
+					if (region)
+					{
+						ch_ptr->get_decompressed(to_region(*region), cuda.template span<T>(), cuda.stream);
+					}
+					else
+					{
+						ch_ptr->get_decompressed(cuda.template span<T>(), cuda.stream);
+					}
 				}, variant());
 		}
 
-		py::array get_decompressed() const
+		/// The channel, or `region` of it, as a new 2D (height, width) numpy array.
+		py::array get_decompressed(const py_region& region) const
 		{
-			return std::visit([](auto&& ch_ptr) -> py::array
+			return std::visit([&](auto&& ch_ptr) -> py::array
 				{
 					using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
+					const auto area = region
+						? to_region(*region)
+						: compressed::region{.width = ch_ptr->width(), .height = ch_ptr->height()};
 					// numpy leaves new arrays uninitialized, so the decoder is the first to touch the memory.
-					py::array_t<T> result({ ch_ptr->height(), ch_ptr->width() });
-					const auto span = std::span<T>(result.mutable_data(), ch_ptr->width() * ch_ptr->height());
+					py::array_t<T> result({ area.height, area.width });
+					const auto span = std::span<T>(result.mutable_data(), area.size());
 					{
 						py::gil_scoped_release release;
-						ch_ptr->get_decompressed(span);
+						if (region)
+						{
+							ch_ptr->get_decompressed(area, span);
+						}
+						else
+						{
+							ch_ptr->get_decompressed(span);
+						}
 					}
 					return result;
 				}, variant());

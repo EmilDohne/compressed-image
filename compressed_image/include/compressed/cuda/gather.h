@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <span>
 #include <string>
 #include <string_view>
@@ -74,11 +75,50 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// \brief Copy rectangles between device buffers in one launch: `items` holds 6 values per rectangle (dst,
+            /// src, dst pitch, src pitch, row bytes, rows; addresses and pitches in bytes).
+            ///
+            /// The list is a host vector, uploaded stream-ordered.
+            void copy_2d(std::span<const size_t> items, cudaStream_t stream = cudaStreamPerThread) const
+            {
+                if (items.empty())
+                {
+                    return;
+                }
+                auto& api = cuda_api::instance();
+                const size_t n = items.size() / 6;
+                if (!gather_2d_fn_)
+                {
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const size_t* item = items.data() + i * 6;
+                        api.memcpy_2d_async(reinterpret_cast<void*>(item[0]), item[2], reinterpret_cast<const void*>(item[1]),
+                                            item[3], item[4], item[5], cudaMemcpyDeviceToDevice, stream);
+                    }
+                    return;
+                }
+                size_t max_bytes = 0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    max_bytes = std::max(max_bytes, items[i * 6 + 4] * items[i * 6 + 5]);
+                }
+                void* list = nullptr;
+                api.malloc_async(list, items.size_bytes(), stream);
+                api.memcpy_async(list, items.data(), items.size_bytes(), cudaMemcpyHostToDevice, stream);
+                const cudaError_t err = gather_2d_fn_(static_cast<const size_t*>(list), n, max_bytes, stream);
+                api.free_async(list, stream);
+                if (err != cudaSuccess)
+                {
+                    throw std::runtime_error(std::string("run_gather_2d failed: ") + api.get_error_string(err));
+                }
+            }
+
             gather(const gather&) = delete;
             gather& operator=(const gather&) = delete;
 
         private:
             using gather_function_t = cudaError_t(*)(const uint8_t* const*, uint8_t* const*, const size_t*, size_t, cudaStream_t);
+            using gather_2d_function_t = cudaError_t(*)(const size_t*, size_t, size_t, cudaStream_t);
 
             gather()
             {
@@ -86,11 +126,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 if (handle_)
                 {
                     gather_fn_ = proc::get_symbol<gather_function_t>(handle_, "run_gather", std::string(s_plugin_name));
+                    gather_2d_fn_ = proc::get_symbol<gather_2d_function_t>(handle_, "run_gather_2d", std::string(s_plugin_name));
                 }
             }
 
             proc::library_handle handle_ = nullptr;
             gather_function_t gather_fn_ = nullptr;
+            gather_2d_function_t gather_2d_fn_ = nullptr;
         };
     } // namespace cuda
 } // NAMESPACE_COMPRESSED_IMAGE

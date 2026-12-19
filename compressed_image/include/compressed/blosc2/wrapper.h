@@ -5,6 +5,7 @@
 #include "compressed/macros.h"
 #include "compressed/enums.h"
 #include "compressed/blosc2/util.h"
+#include "compressed/blosc2/filters.h"
 #include "compressed/detail/scoped_timer.h"
 #include "compressed/detail/scratch_buffer_pool.h"
 
@@ -14,7 +15,12 @@
 
 #include <BS_thread_pool.hpp>
 
+#include <algorithm>
+#include <cstring>
+#include <map>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE
@@ -23,17 +29,23 @@ NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            /// Runs blosc2's parallel jobs (one per context thread) on a single process-wide pool.
+            /// The single process-wide pool that runs blosc2's parallel jobs (`parallel_jobs`) and our own cpu work.
             ///
             /// Without it every blosc2 context with nthreads > 1 starts its own threads and joins them when freed:
             /// creating contexts per call is then expensive, and a context destroyed during process exit (e.g. a
             /// thread_local one) hangs, because the OS has already terminated its threads. The pool is intentionally
             /// never destroyed, so nothing is ever joined at exit.
+            inline BS::thread_pool<>& thread_pool()
+            {
+                static auto* pool = new BS::thread_pool<>(std::max(1u, std::thread::hardware_concurrency()));
+                return *pool;
+            }
+
+            /// Runs blosc2's parallel jobs (one per context thread) on the shared `thread_pool`.
             inline void parallel_jobs(void* /* callback_data */, void (*dojob)(void*), int numjobs, size_t jobdata_elsize, void* jobdata)
             {
-                static auto* pool = new BS::thread_pool(std::max(1u, std::thread::hardware_concurrency()));
                 auto* base = static_cast<std::byte*>(jobdata);
-                pool->submit_loop(0, numjobs, [&](const int job) { dojob(base + static_cast<size_t>(job) * jobdata_elsize); })
+                thread_pool().submit_loop(0, numjobs, [&](const int job) { dojob(base + static_cast<size_t>(job) * jobdata_elsize); })
                     .wait();
             }
 
@@ -44,7 +56,9 @@ NAMESPACE_COMPRESSED_IMAGE
             inline void init_filters()
             {
                 static const bool registered = (
+                    blosc2_init(),
                     register_filters(),
+                    register_user_filters(),
                     blosc2_set_threads_callback(&parallel_jobs, nullptr),
                     true
                 );
@@ -163,74 +177,167 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
 
-        /// Compress the `data` into `chunk` using the provided `context`.
-        ///
-        /// This function applies Blosc2 compression to the input `data` and stores the compressed
-        /// result in `chunk`. If compression fails, it throws a `std::runtime_error` with the
-        /// corresponding Blosc2 error code.
-        ///
-        /// \tparam T The data type of the input buffer.
-        /// \param context A raw pointer to the Blosc2 compression context.
-        /// \param data The input data to be compressed, provided as a `std::span<T>`.
-        /// \param chunk The output chunk where compressed data will be stored, provided as a `std::span<std::byte>`.
-        /// \returns The compressed byte size of the chunk. This size includes a header with metadata,
-        ///          which Blosc2 internally uses.
-        /// \throws std::runtime_error if compression fails, with the Blosc2 error code.
-        template <typename T>
-        size_t compress(context_raw_ptr context, std::span<T> data, std::span<std::byte> chunk)
+        namespace detail
         {
-            _COMPRESSED_PROFILE_FUNCTION();
-            detail::init_filters();
-            const auto cbytes = blosc2_compress_ctx(
-                context,
-                static_cast<const void*>(data.data()),
-                static_cast<int32_t>(data.size() * sizeof(T)),
-                static_cast<void*>(chunk.data()),
-                static_cast<int32_t>(chunk.size())
-            );
-            if (cbytes < 0)
+            /// Our default pipeline (see `set_filters`): such chunks choose per chunk between it and `shuffle_filters`.
+            inline bool is_adaptive(const blosc2_cparams& cparams)
             {
-                throw std::runtime_error(
-                    std::format("Unable to compress context using Blosc2 with error code {}", cbytes)
-                );
+                constexpr int last = BLOSC2_MAX_FILTERS - 1;
+                return cparams.filters[last] == s_residual_filter_id && (cparams.filters_meta[last] & s_residual_planes) != 0;
             }
 
-            return cbytes;
+            /// The byte-shuffle alternative to an adaptive `cparams`: shuffle, for floats with zstd / lz4hc followed by a
+            /// per-lane byte delta (the pipelines before the residual filter).
+            inline blosc2_cparams shuffle_filters(blosc2_cparams cparams)
+            {
+                const bool is_float = (cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] & s_residual_fmap) != 0;
+                std::fill(std::begin(cparams.filters), std::end(cparams.filters), uint8_t{BLOSC_NOFILTER});
+                std::fill(std::begin(cparams.filters_meta), std::end(cparams.filters_meta), uint8_t{0});
+                if (is_float && (cparams.compcode == BLOSC_ZSTD || cparams.compcode == BLOSC_LZ4HC))
+                {
+                    cparams.filters[BLOSC2_MAX_FILTERS - 2] = BLOSC_SHUFFLE;
+                    cparams.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_FILTER_BYTEDELTA;
+                    cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] = static_cast<uint8_t>(cparams.typesize);
+                }
+                else
+                {
+                    cparams.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_SHUFFLE;
+                }
+                return cparams;
+            }
+
+            /// A full-width context for `cparams`, one per parameter set and calling thread (blosc2 contexts are not
+            /// thread-safe). Freeing one at thread exit is safe: with our threads callback no context owns threads.
+            inline context_raw_ptr cached_context(const blosc2_cparams& cparams)
+            {
+                std::string key;
+                auto put = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+                put(cparams.compcode);
+                put(cparams.clevel);
+                put(cparams.typesize);
+                put(cparams.nthreads);
+                put(cparams.blocksize);
+                put(cparams.splitmode);
+                put(cparams.filters);
+                put(cparams.filters_meta);
+                thread_local std::map<std::string, context_ptr> cache;
+                auto& ctx = cache[key];
+                if (!ctx)
+                {
+                    blosc2_cparams copy = cparams;
+                    copy.schunk = nullptr;
+                    ctx = context_ptr(blosc2_create_cctx(copy));
+                }
+                return ctx.get();
+            }
+
+            /// Elements equal to their left neighbour, and elements compared, over the first `nbytes` at `src`.
+            template <typename U>
+            std::pair<size_t, size_t> equal_left(const std::byte* src, const size_t nbytes)
+            {
+                const size_t count = nbytes / sizeof(U);
+                size_t equal = 0;
+                U prev{};
+                std::memcpy(&prev, src, sizeof(U));
+                for (size_t i = 1; i < count; ++i)
+                {
+                    U cur{};
+                    std::memcpy(&cur, src + i * sizeof(U), sizeof(U));
+                    equal += cur == prev ? 1 : 0;
+                    prev = cur;
+                }
+                return {equal, count > 0 ? count - 1 : 0};
+            }
+
+            /// Whether byte shuffle beats the residual pipeline on a chunk: piecewise-constant data (ids, masks, alpha,
+            /// cryptomatte), seen as the share of elements equal to their left neighbour in the first 4 KB of 1 block in
+            /// 4 (up to 8). Tuned per typesize on the corpus (512-2048 mosaics and Blue/Monza full frames, every cpu
+            /// codec) against compressing each chunk both ways: within 0.6% of that oracle in total bytes for lz4, lz4hc
+            /// and zstd (2-4% on the small, AOV-heavy Opel mosaics; blosclz loses up to 18% on noisy floats). A trial
+            /// compression of sample blocks was as accurate but cost +41% construct time on small images.
+            inline bool prefer_shuffle(const std::byte* src, const size_t nbytes, const size_t block, const size_t typesize,
+                                       const int compcode)
+            {
+                constexpr size_t sample = 4096;
+                const size_t blocks = nbytes / block;
+                const size_t count = std::clamp<size_t>(blocks / 4, 1, 8);
+                size_t equal = 0;
+                size_t total = 0;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const size_t index = count == 1 ? blocks / 2 : i * (blocks - 1) / (count - 1);
+                    const std::byte* at = src + index * block;
+                    const size_t bytes = std::min(sample, block);
+                    const auto [e, n] = typesize == 1 ? equal_left<uint8_t>(at, bytes)
+                                      : typesize == 2 ? equal_left<uint16_t>(at, bytes)
+                                      : typesize == 4 ? equal_left<uint32_t>(at, bytes)
+                                                      : equal_left<uint64_t>(at, bytes);
+                    equal += e;
+                    total += n;
+                }
+                // Share of equal neighbours (per mille) from which byte shuffle wins: 975 for 1-byte, 955 for 2-byte
+                // (915 with lz4, which gains more from shuffle on half-flat beauty), 935 for 4-byte elements; 915 for
+                // 8-byte is extrapolated, not measured.
+                const size_t threshold = typesize == 1 ? 975
+                                       : typesize == 2 ? (compcode == BLOSC_LZ4 ? 915 : 955)
+                                       : typesize == 4 ? 935 : 915;
+                return total > 0 && equal * 1000 >= threshold * total;
+            }
+
+            /// Compress `nbytes` at `src` with `context` into `chunk`. An adaptive context (`is_adaptive`) compresses
+            /// piecewise-constant chunks (`prefer_shuffle`) with byte shuffle instead. The chunk header records the
+            /// filters that ran, so decoding needs no choice.
+            inline size_t compress_bytes(context_raw_ptr context, const std::byte* src, const size_t nbytes, std::span<std::byte> chunk)
+            {
+                init_filters();
+                blosc2_cparams cparams;
+                blosc2_ctx_get_cparams(context, &cparams);
+                const auto block = static_cast<size_t>(cparams.blocksize);
+                if (is_adaptive(cparams) && block > 0 && nbytes >= 2 * block
+                    && prefer_shuffle(src, nbytes, block, static_cast<size_t>(cparams.typesize), cparams.compcode))
+                {
+                    context = cached_context(shuffle_filters(cparams));
+                }
+                const int cbytes = blosc2_compress_ctx(
+                    context,
+                    static_cast<const void*>(src),
+                    static_cast<int32_t>(nbytes),
+                    static_cast<void*>(chunk.data()),
+                    static_cast<int32_t>(chunk.size())
+                );
+                if (cbytes < 0)
+                {
+                    throw std::runtime_error(
+                        std::format("Unable to compress context using Blosc2 with error code {}", cbytes)
+                    );
+                }
+                return static_cast<size_t>(cbytes);
+            }
         }
 
         /// Compress the `data` into `chunk` using the provided `context`.
         ///
-        /// This function applies Blosc2 compression to the input `data` and stores the compressed
-        /// result in `chunk`. If compression fails, it throws a `std::runtime_error` with the
-        /// corresponding Blosc2 error code.
+        /// Applies Blosc2 compression to `data` and stores the result in `chunk`; a context with our default
+        /// `residual` pipeline picks that or byte shuffle per chunk (`detail::compress_bytes`).
         ///
         /// \tparam T The data type of the input buffer.
         /// \param context A raw pointer to the Blosc2 compression context.
-        /// \param data The input data to be compressed, provided as a `std::span<T>`.
-        /// \param chunk The output chunk where compressed data will be stored, provided as a `std::span<std::byte>`.
-        /// \returns The compressed byte size of the chunk. This size includes a header with metadata,
-        ///          which Blosc2 internally uses.
+        /// \param data The input data to be compressed.
+        /// \param chunk The output chunk where compressed data will be stored.
+        /// \returns The compressed byte size of the chunk, including blosc2's header.
         /// \throws std::runtime_error if compression fails, with the Blosc2 error code.
         template <typename T>
         size_t compress(context_raw_ptr context, std::span<const T> data, std::span<std::byte> chunk)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            detail::init_filters();
-            const auto cbytes = blosc2_compress_ctx(
-                context,
-                static_cast<const void*>(data.data()),
-                static_cast<int32_t>(data.size() * sizeof(T)),
-                static_cast<void*>(chunk.data()),
-                static_cast<int32_t>(chunk.size())
-            );
-            if (cbytes < 0)
-            {
-                throw std::runtime_error(
-                    std::format("Unable to compress context using Blosc2 with error code {}", cbytes)
-                );
-            }
+            return detail::compress_bytes(context, reinterpret_cast<const std::byte*>(data.data()), data.size_bytes(), chunk);
+        }
 
-            return cbytes;
+        /// \copydoc compress(context_raw_ptr, std::span<const T>, std::span<std::byte>)
+        template <typename T>
+        size_t compress(context_raw_ptr context, std::span<T> data, std::span<std::byte> chunk)
+        {
+            return compress(context, std::span<const T>(data), chunk);
         }
 
         /// Compress the `data` into `chunk` using the provided `context`.
@@ -271,6 +378,26 @@ NAMESPACE_COMPRESSED_IMAGE
             return compress(context.get(), data, chunk);
         }
 
+        /// The compressed bytes of a chunk as a vector of exactly their size. Large chunks are copied in 1 MB slices on
+        /// the shared pool: the copy writes fresh pages, and their page faults on one thread made the copy-out cost
+        /// more than the compression itself.
+        inline util::default_init_vector<std::byte> copy_chunk(std::span<const std::byte> bytes)
+        {
+            constexpr size_t slice = size_t{1} << 20;
+            util::default_init_vector<std::byte> out(bytes.size());
+            if (bytes.size() < 2 * slice)
+            {
+                std::copy(bytes.begin(), bytes.end(), out.begin());
+                return out;
+            }
+            detail::thread_pool().submit_loop(size_t{0}, (bytes.size() + slice - 1) / slice, [&](const size_t i)
+            {
+                const size_t offset = i * slice;
+                std::memcpy(out.data() + offset, bytes.data() + offset, std::min(slice, bytes.size() - offset));
+            }).wait();
+            return out;
+        }
+
         template <typename T>
         util::default_init_vector<std::byte> compress_to_chunk(context_raw_ptr context, std::span<T> data)
         {
@@ -283,12 +410,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 auto lease = pool->acquire(required_size);
                 auto scratch = lease.span();
                 const auto csize = compress(context, data, scratch);
-                return util::default_init_vector<std::byte>(scratch.begin(), scratch.begin() + csize);
+                return copy_chunk(std::span<const std::byte>(scratch.data(), csize));
             }
 
             util::default_init_vector<std::byte> scratch(required_size);
             const auto csize = compress(context, data, std::span<std::byte>(scratch));
-            return util::default_init_vector<std::byte>(scratch.begin(), scratch.begin() + csize);
+            return copy_chunk(std::span<const std::byte>(scratch.data(), csize));
         }
 
         template <typename T>
@@ -303,12 +430,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 auto lease = pool->acquire(required_size);
                 auto scratch = lease.span();
                 const auto csize = compress(context, data, scratch);
-                return util::default_init_vector<std::byte>(scratch.begin(), scratch.begin() + csize);
+                return copy_chunk(std::span<const std::byte>(scratch.data(), csize));
             }
 
             util::default_init_vector<std::byte> scratch(required_size);
             const auto csize = compress(context, data, std::span<std::byte>(scratch));
-            return util::default_init_vector<std::byte>(scratch.begin(), scratch.begin() + csize);
+            return copy_chunk(std::span<const std::byte>(scratch.data(), csize));
         }
 
         template <typename T>
@@ -384,6 +511,18 @@ NAMESPACE_COMPRESSED_IMAGE
             return decompress(context.get(), buffer, chunk);
         }
 
+        /// Set the filter pipeline of `cparams` for elements of type T: our `residual` filter (fmap for floats, left
+        /// delta, sign fold, bit planes) for every codec; `detail::compress_bytes` swaps in byte shuffle for chunks where
+        /// that compresses better.
+        template <typename T>
+        void set_filters(blosc2_cparams& cparams)
+        {
+            std::fill(std::begin(cparams.filters), std::end(cparams.filters), uint8_t{BLOSC_NOFILTER});
+            std::fill(std::begin(cparams.filters_meta), std::end(cparams.filters_meta), uint8_t{0});
+            cparams.filters[BLOSC2_MAX_FILTERS - 1] = s_residual_filter_id;
+            cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] = residual_meta<T>();
+        }
+
         /// Create blosc2 compression parameters for the given input.
         template <typename T>
         blosc2_cparams create_blosc2_cparams(schunk_ptr& schunk,
@@ -415,19 +554,7 @@ NAMESPACE_COMPRESSED_IMAGE
             cparams.nthreads = static_cast<int16_t>(nthreads);
             cparams.schunk = schunk.get();
             cparams.compcode = codec_to_blosc2(codec);
-            if constexpr (!std::is_integral_v<T>)
-            {
-                // For the ratio-oriented codecs, mirror the gpu float pipeline (and blosc2's recommended one for
-                // floats): byte-shuffle, then a per-lane byte delta. Measured 1.5-5% smaller with zstd; skipped for
-                // lz4/blosclz where it bought <1% for ~7% slower decompression. Chunks record their filters, so data
-                // written either way still decodes.
-                if (codec == enums::codec::zstd || codec == enums::codec::lz4hc)
-                {
-                    cparams.filters[BLOSC2_MAX_FILTERS - 2] = BLOSC_SHUFFLE;
-                    cparams.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_FILTER_BYTEDELTA;
-                    cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] = static_cast<uint8_t>(sizeof(T));
-                }
-            }
+            set_filters<T>(cparams);
 
             return cparams;
         }
@@ -461,19 +588,7 @@ NAMESPACE_COMPRESSED_IMAGE
             cparams.clevel = compression_level;
             cparams.nthreads = static_cast<int16_t>(nthreads);
             cparams.compcode = codec_to_blosc2(codec);
-            if constexpr (!std::is_integral_v<T>)
-            {
-                // For the ratio-oriented codecs, mirror the gpu float pipeline (and blosc2's recommended one for
-                // floats): byte-shuffle, then a per-lane byte delta. Measured 1.5-5% smaller with zstd; skipped for
-                // lz4/blosclz where it bought <1% for ~7% slower decompression. Chunks record their filters, so data
-                // written either way still decodes.
-                if (codec == enums::codec::zstd || codec == enums::codec::lz4hc)
-                {
-                    cparams.filters[BLOSC2_MAX_FILTERS - 2] = BLOSC_SHUFFLE;
-                    cparams.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_FILTER_BYTEDELTA;
-                    cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] = static_cast<uint8_t>(sizeof(T));
-                }
-            }
+            set_filters<T>(cparams);
 
             return cparams;
         }

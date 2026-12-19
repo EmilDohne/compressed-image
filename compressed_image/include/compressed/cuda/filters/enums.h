@@ -23,6 +23,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 bitshuffle,
                 med,
                 hilbert,
+                planepack,
+                f2h,
             };
 
             constexpr std::string_view to_string(const filter _filter)
@@ -39,6 +41,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 case filter::bitshuffle: return "bitshuffle";
                 case filter::med: return "med";
                 case filter::hilbert: return "hilbert";
+                case filter::planepack: return "planepack";
+                case filter::f2h: return "f2h";
                 default: return "unknown";
                 }
             }

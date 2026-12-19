@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <filesystem>
 #include <vector>
 #include <variant>
@@ -50,6 +51,12 @@ namespace compressed_py
 				}, m_ClassVariant);
 		}
 
+		/// The compressed size of all channels; chunks that share their bytes count once.
+		size_t compressed_bytes() const
+		{
+			return std::visit([](const auto& img_ptr) { return img_ptr->compressed_bytes(); }, m_ClassVariant);
+		}
+
 		/// The index of the channel called `name`.
 		///
 		/// \throws std::out_of_range if there is none.
@@ -70,7 +77,8 @@ namespace compressed_py
 			std::optional<compressed::enums::codec> codec = std::nullopt,
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
-			std::optional<size_t> chunk_bytes = std::nullopt
+			std::optional<size_t> chunk_bytes = std::nullopt,
+			compressed::enums::levels levels = compressed::enums::levels::none
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -101,7 +109,7 @@ namespace compressed_py
 						width,
 						height,
 						channel_names,
-						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels}
 					);
 					base_variant_class::m_ClassVariant = image;
 				});
@@ -116,7 +124,10 @@ namespace compressed_py
 			std::optional<compressed::enums::codec> codec = std::nullopt,
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
-			std::optional<size_t> chunk_bytes = std::nullopt
+			std::optional<size_t> chunk_bytes = std::nullopt,
+			compressed::enums::levels levels = compressed::enums::levels::none,
+			std::optional<bool> cross_channel = std::nullopt,
+			bool predict_layers = false
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated
@@ -135,7 +146,8 @@ namespace compressed_py
 							.channel_names = channel_names.value_or(std::vector<std::string>{}),
 							.channel_indices = channel_indices.value_or(std::vector<int>{})
 						},
-						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
+						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels,
+						 .cross_channel = cross_channel, .predict_layers = predict_layers}
 					);
 					return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
 				});
@@ -151,7 +163,8 @@ namespace compressed_py
 			std::optional<compressed::enums::codec> codec = std::nullopt,
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
-			std::optional<size_t> chunk_bytes = std::nullopt
+			std::optional<size_t> chunk_bytes = std::nullopt,
+			compressed::enums::levels levels = compressed::enums::levels::none
 		)
 		{
 			auto dtype = py::dtype::from_args(dtype_);
@@ -175,7 +188,7 @@ namespace compressed_py
 							.channel_names = channel_names.value_or(std::vector<std::string>{}),
 							.channel_indices = channel_indices.value_or(std::vector<int>{})
 						},
-						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
+						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels}
 					);
 					return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
 				});
@@ -428,8 +441,9 @@ namespace compressed_py
 				});
 		}
 
-		/// Decompress every channel into its numpy or CUDA array (one per channel, in channel order, all of one kind).
-		void decompress_into(const std::vector<py::object>& outs) const
+		/// Decompress every channel, or `region` of it, into its numpy or CUDA array (one per channel, in channel
+		/// order, all of one kind).
+		void decompress_into(const std::vector<py::object>& outs, const py_region& region) const
 		{
 			const bool host = !outs.empty() && is_host_array(outs.front());
 			for (const auto& out : outs)
@@ -451,13 +465,21 @@ namespace compressed_py
 									image_ptr->num_channels(), outs.size())
 							);
 						}
+						const size_t count = region ? to_region(*region).size() : image_ptr->width() * image_ptr->height();
 						std::vector<std::span<T>> spans;
 						for (const auto& out : outs)
 						{
-							spans.push_back(host_array_span<T>(out, image_ptr->width() * image_ptr->height(), "Image.decompress_into"));
+							spans.push_back(host_array_span<T>(out, count, "Image.decompress_into"));
 						}
 						py::gil_scoped_release release;
-						image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
+						if (region)
+						{
+							image_ptr->get_decompressed(to_region(*region), std::span<const std::span<T>>(spans));
+						}
+						else
+						{
+							image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
+						}
 					}, base_variant_class::m_ClassVariant);
 				return;
 			}
@@ -477,6 +499,7 @@ namespace compressed_py
 								image_ptr->num_channels(), cuda.size())
 						);
 					}
+					const size_t count = region ? to_region(*region).size() : image_ptr->width() * image_ptr->height();
 					std::vector<compressed::cuda::device_span<T>> spans;
 					std::optional<cudaStream_t> stream = cuda.empty() ? std::nullopt : cuda.front().stream;
 					for (const auto& c : cuda)
@@ -488,11 +511,10 @@ namespace compressed_py
 									c.typestr, typestr_of<T>())
 							);
 						}
-						if (c.size() != image_ptr->width() * image_ptr->height())
+						if (c.size() != count)
 						{
 							throw py::value_error(
-								std::format("Image.decompress_into: expected {} elements per array, got {}",
-									image_ptr->width() * image_ptr->height(), c.size())
+								std::format("Image.decompress_into: expected {} elements per array, got {}", count, c.size())
 							);
 						}
 						spans.push_back(c.template span<T>());
@@ -512,33 +534,124 @@ namespace compressed_py
 						}
 					}
 					py::gil_scoped_release release;
-					image_ptr->get_decompressed(std::span<const compressed::cuda::device_span<T>>(spans), stream);
+					if (region)
+					{
+						image_ptr->get_decompressed(
+							to_region(*region), std::span<const compressed::cuda::device_span<T>>(spans), stream
+						);
+					}
+					else
+					{
+						image_ptr->get_decompressed(std::span<const compressed::cuda::device_span<T>>(spans), stream);
+					}
 				}, base_variant_class::m_ClassVariant);
 		}
 
-		std::vector<py::array> get_decompressed()
+		/// Every channel (or the logical indices `channels`), or `region` of it, as new 2D (height, width) numpy arrays.
+		std::vector<py::array> get_decompressed(const py_region& region, const std::optional<std::vector<size_t>>& channels, const size_t scale)
 		{
-			return std::visit([](auto&& image_ptr)
+			if (scale == 0 || !std::has_single_bit(scale))
+			{
+				throw py::value_error(std::format("scale must be a power of two, got {}", scale));
+			}
+			const auto shift = static_cast<size_t>(std::countr_zero(scale));
+			return std::visit([&](auto&& image_ptr)
 				{
 					using T = typename std::decay_t<decltype(*image_ptr)>::value_type;
+					const auto full = region
+						? to_region(*region)
+						: compressed::region{.width = image_ptr->width(), .height = image_ptr->height()};
+					if (shift > 0)
+					{
+						const size_t count = channels ? channels->size() : image_ptr->num_channels();
+						const auto scaled = compressed::channel<T>::level_size(full.x + full.width, shift) - (full.x >> shift);
+						const auto scaled_h = compressed::channel<T>::level_size(full.y + full.height, shift) - (full.y >> shift);
+						std::vector<py::array> out;
+						std::vector<std::span<T>> spans;
+						for (size_t idx = 0; idx < count; ++idx)
+						{
+							py::array_t<T> array({ full.height == 0 ? size_t{0} : scaled_h, full.width == 0 ? size_t{0} : scaled });
+							spans.emplace_back(array.mutable_data(), static_cast<size_t>(array.size()));
+							out.push_back(std::move(array));
+						}
+						{
+							py::gil_scoped_release release;
+							if (channels)
+							{
+								for (size_t idx = 0; idx < count; ++idx)
+								{
+									image_ptr->channel(channels->at(idx)).get_decompressed(full, shift, spans[idx]);
+								}
+							}
+							else
+							{
+								image_ptr->get_decompressed(full, shift, std::span<const std::span<T>>(spans));
+							}
+						}
+						return out;
+					}
+					const auto area = full;
 					// numpy leaves new arrays uninitialized, so the decoder is the first to touch the memory; one call for
 					// every channel lets gpu codecs batch the whole image.
 					std::vector<py::array> out;
 					std::vector<std::span<T>> spans;
-					for (size_t idx = 0; idx < image_ptr->num_channels(); ++idx)
+					const size_t count = channels ? channels->size() : image_ptr->num_channels();
+					for (size_t idx = 0; idx < count; ++idx)
 					{
-						py::array_t<T> array({ image_ptr->height(), image_ptr->width() });
-						spans.emplace_back(array.mutable_data(), image_ptr->width() * image_ptr->height());
+						py::array_t<T> array({ area.height, area.width });
+						spans.emplace_back(array.mutable_data(), area.size());
 						out.push_back(std::move(array));
 					}
 					{
 						py::gil_scoped_release release;
-						image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
+						if (channels)
+						{
+							// Only these channels are decompressed (the whole channel when `region` is None).
+							image_ptr->get_decompressed(
+								area, std::span<const size_t>(*channels), std::span<const std::span<T>>(spans)
+							);
+						}
+						else if (region)
+						{
+							image_ptr->get_decompressed(area, std::span<const std::span<T>>(spans));
+						}
+						else
+						{
+							image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
+						}
 					}
 					return out;
 				}, base_variant_class::m_ClassVariant);
 		}
 
+
+		void build_levels(const compressed::enums::levels mode)
+		{
+			std::visit([&](auto&& img_ptr)
+				{
+					py::gil_scoped_release release;
+					img_ptr->build_levels(mode);
+				}, base_variant_class::m_ClassVariant
+			);
+		}
+
+		/// The shifts of the stored levels (of the first channel), ascending.
+		std::vector<size_t> level_scales() const
+		{
+			return std::visit([&](auto&& img_ptr)
+				{
+					std::vector<size_t> scales;
+					if (img_ptr->num_channels() > 0)
+					{
+						for (const size_t shift : img_ptr->channel(0).level_shifts())
+						{
+							scales.push_back(size_t{1} << shift);
+						}
+					}
+					return scales;
+				}, base_variant_class::m_ClassVariant
+			);
+		}
 
 		size_t channel_index(std::string channelname)
 		{

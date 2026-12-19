@@ -79,6 +79,11 @@ globals().update({_name: getattr(_extension, _name) for _name in __all__})
 # rather than only attribute access on an already-imported `compressed_image`.
 sys.modules[f"{__name__}.cuda"] = _extension.cuda
 
+from . import _slicing
+
+_slicing.install(_extension.Channel, _extension.Image)
+del _slicing
+
 # Keep the package namespace to just the public api. Everything above is import-time
 # scaffolding, and `lib`/`lib64` is the private directory the extension happens to live in -
 # none of it is part of what `compressed_image.` should offer on tab-completion.

@@ -24,6 +24,8 @@
 #include "compressed/cuda/filters/bitshuffle.h"
 #include "compressed/cuda/filters/med.h"
 #include "compressed/cuda/filters/hilbert.h"
+#include "compressed/cuda/filters/planepack.h"
+#include "compressed/cuda/filters/f2h.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
 // somehow bypasses cmake is treated as a gpu build of whatever major its headers are,
@@ -379,7 +381,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 return {
                     {"bytedelta", false}, {"delta", false}, {"fmap", false}, {"shuffle", false}, {"xordelta", false},
                     {"zigzag", false}, {"signmag", false}, {"bitshuffle", false}, {"med", false},
-                    {"hilbert", false},
+                    {"hilbert", false}, {"planepack", false}, {"f2h", false},
                 };
             }
             return {
@@ -393,6 +395,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"bitshuffle", filter::bitshuffle::instance().available()},
                 {"med", filter::med::instance().available()},
                 {"hilbert", filter::hilbert::instance().available()},
+                {"planepack", filter::planepack::instance().available()},
+                {"f2h", filter::f2h::instance().available()},
             };
         }
 
@@ -420,6 +424,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     {"bitshuffle", std::nullopt},
                     {"med", std::nullopt},
                     {"hilbert", std::nullopt},
+                    {"planepack", std::nullopt},
+                    {"f2h", std::nullopt},
                 };
             }
             return {
@@ -435,6 +441,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"bitshuffle", filter::bitshuffle::instance().library_path()},
                 {"med", filter::med::instance().library_path()},
                 {"hilbert", filter::hilbert::instance().library_path()},
+                {"planepack", filter::planepack::instance().library_path()},
+                {"f2h", filter::f2h::instance().library_path()},
             };
         }
 
