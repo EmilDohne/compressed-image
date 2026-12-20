@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "common/f2h.cuh"
+#include "common/quant.cuh"
 #include "common/segments.cuh"
 
 // ##########################################################################
@@ -18,6 +19,7 @@
 //
 // For float32 groups whose members all hold half data the key is f2h instead of fmap (is_float == 2), matching the
 // pipeline those chunks take: child = f2h(f2h(c) - f2h(parent)). f2h is an involution, so the same argument holds.
+// Likewise q255 / q65535 (is_float == 3 / 4, float32 or half) for groups taking those pipelines.
 //
 // Writing the difference back through ifmap means the pipeline's own fmap sees exactly fmap(c) - fmap(parent), and
 // nothing else in the pipeline or the stored filter list changes. fmap is a bijection and the arithmetic is modular,
@@ -43,11 +45,19 @@ namespace
         return static_cast<U>(static_cast<U>(1) << (sizeof(U) * 8 - 1));
     }
 
-    /// Float: 0 integer (identity), 1 fmap, 2 f2h (float32 only, an involution).
+    /// Float: 0 integer (identity), 1 fmap, 2 f2h (float32 only), 3 q255, 4 q65535 (involutions).
     template <typename U, int Float>
     __device__ __forceinline__ U to_ordered(const U v)
     {
-        if constexpr (Float == 2)
+        if constexpr (Float == 3)
+        {
+            return plugin::quant::apply<255, U>(v);
+        }
+        else if constexpr (Float == 4)
+        {
+            return plugin::quant::apply<65535, U>(v);
+        }
+        else if constexpr (Float == 2)
         {
             return static_cast<U>(plugin::f2h::apply(static_cast<uint32_t>(v)));
         }
@@ -64,7 +74,11 @@ namespace
     template <typename U, int Float>
     __device__ __forceinline__ U from_ordered(const U v)
     {
-        if constexpr (Float == 2)
+        if constexpr (Float >= 3)
+        {
+            return to_ordered<U, Float>(v);
+        }
+        else if constexpr (Float == 2)
         {
             return static_cast<U>(plugin::f2h::apply(static_cast<uint32_t>(v)));
         }
@@ -317,6 +331,19 @@ namespace
         if (count == 0)
         {
             return cudaSuccess;
+        }
+        if (is_float == 3 || is_float == 4)
+        {
+            switch (typesize)
+            {
+            case 2:
+                return is_float == 3 ? launch<uint16_t, 3>(op, base, table, parents, count, max_length, width, sums, stream)
+                                     : launch<uint16_t, 4>(op, base, table, parents, count, max_length, width, sums, stream);
+            case 4:
+                return is_float == 3 ? launch<uint32_t, 3>(op, base, table, parents, count, max_length, width, sums, stream)
+                                     : launch<uint32_t, 4>(op, base, table, parents, count, max_length, width, sums, stream);
+            default: return cudaErrorInvalidValue;
+            }
         }
         if (is_float == 2)
         {

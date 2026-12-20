@@ -123,6 +123,33 @@ NAMESPACE_COMPRESSED_IMAGE
                     cudaStream_t stream) const;
 
                 /// Singleton, so no copy, move, etc.
+                /// \brief Whether `select_forward` can run (the plugin exports the predictor choice).
+                bool can_select() const noexcept
+                {
+                    return select_fn_ != nullptr;
+                }
+
+                /// \brief Choose the predictor of every segment on the device and run it forward into `d_output`:
+                /// `modes` gets one entry per segment (0 med, 1 none, 2 med2), `fold_lengths` each segment's length,
+                /// 0 for no prediction (those segments are not written). `sums` is scratch of 3 * count. Asynchronous
+                /// on `stream`.
+                void select_forward(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    size_t typesize,
+                    size_t row_stride,
+                    unsigned long long* sums,
+                    int8_t* modes,
+                    size_t* fold_lengths,
+                    cudaStream_t stream) const
+                {
+                    _COMPRESSED_PROFILE_FUNCTION();
+                    plugin_call(select_fn_, "run_med_select_forward_segments", d_input, d_output, segments.offsets,
+                                segments.lengths, segments.count, segments.max_length, typesize, row_stride, sums,
+                                modes, fold_lengths, stream);
+                }
+
                 med(const med&) = delete;
                 med& operator=(const med&) = delete;
                 med(med&&) = delete;
@@ -140,6 +167,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 detail::filter_function_t backward_fn_ = nullptr;
                 detail::segmented_filter_function_t forward_segments_fn_ = nullptr;
                 detail::segmented_filter_function_t backward_segments_fn_ = nullptr;
+                using select_function_t = cudaError_t(*)(const uint8_t*, uint8_t*, const size_t*, const size_t*, size_t,
+                                                         size_t, size_t, size_t, unsigned long long*, int8_t*,
+                                                         size_t*, cudaStream_t);
+                select_function_t select_fn_ = nullptr;
             };
 
             // ##########################################################################
@@ -253,6 +284,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     handle_, "run_med_forward_segments", detail::med::s_plugin_name);
                 this->backward_segments_fn_ = detail::optional_symbol<detail::segmented_filter_function_t>(
                     handle_, "run_med_backward_segments", detail::med::s_plugin_name);
+                this->select_fn_ = detail::optional_symbol<select_function_t>(
+                    handle_, "run_med_select_forward_segments", detail::med::s_plugin_name);
             }
         }
     } // namespace cuda

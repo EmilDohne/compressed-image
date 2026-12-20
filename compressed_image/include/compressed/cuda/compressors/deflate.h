@@ -36,7 +36,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// deflate's scratch is ~0.19 MB per 32 KB block (~390 MB per 64 MB batch): 6.5 GB/s vs 5.2 at 16 MB; 128 MB adds ~6% for ~1.2 GB more.
-            [[nodiscard]] size_t batch_bytes() const noexcept override
+            [[nodiscard]] size_t batch_bytes(size_t /*block_size*/) const noexcept override
             {
                 return size_t{64} << 20;
             }

@@ -3,6 +3,8 @@
 #include <span>
 #include <vector>
 #include <cstddef>
+#include <memory>
+#include <stdexcept>
 
 #include "compressed/macros.h"
 #include "wrapper.h"
@@ -23,8 +25,102 @@ NAMESPACE_COMPRESSED_IMAGE
         template <typename T>
         using gpu_chunk = cuda::compressed_chunk<T>;
 
-        /// \brief The default storage class for a cpu compressed chunk.
-        using cpu_chunk = util::default_init_vector<std::byte>;
+        /// \brief The default storage class for a cpu compressed chunk: immutable blosc2 chunk bytes, shared by copies.
+        ///
+        /// A colour-predicted chunk (header marked with `blosc2::s_colour_filter_id`) holds the difference to the same
+        /// chunk of its colour group's parent channel and keeps a snapshot of that chunk's bytes in `parent` (sharing
+        /// them with the parent channel, which may replace its chunk later). A parent never has a parent itself.
+        struct cpu_chunk
+        {
+            using bytes_type = util::default_init_vector<std::byte>;
+
+            cpu_chunk() = default;
+
+            cpu_chunk(bytes_type bytes)
+                : m_bytes(std::make_shared<const bytes_type>(std::move(bytes)))
+            {
+            }
+
+            template <typename It>
+            cpu_chunk(It first, It last)
+                : cpu_chunk(bytes_type(first, last))
+            {
+            }
+
+            /// A chunk storing differences to `parent_chunk`.
+            cpu_chunk(bytes_type bytes, const cpu_chunk& parent_chunk)
+                : parent(parent_chunk.m_bytes), m_bytes(std::make_shared<const bytes_type>(std::move(bytes)))
+            {
+            }
+
+            [[nodiscard]] const std::byte* data() const noexcept
+            {
+                return m_bytes ? m_bytes->data() : nullptr;
+            }
+
+            [[nodiscard]] size_t size() const noexcept
+            {
+                return m_bytes ? m_bytes->size() : 0;
+            }
+
+            [[nodiscard]] const std::byte* begin() const noexcept
+            {
+                return data();
+            }
+
+            [[nodiscard]] const std::byte* end() const noexcept
+            {
+                return data() + size();
+            }
+
+            /// An independent copy of the bytes (`clone_value`); the parent snapshot stays shared (it is immutable).
+            [[nodiscard]] cpu_chunk clone() const
+            {
+                cpu_chunk out = m_bytes ? cpu_chunk(bytes_type(*m_bytes)) : cpu_chunk{};
+                out.parent = parent;
+                return out;
+            }
+
+            /// Identifies the bytes: a child's `parent.get()` equals its parent chunk's `bytes_id()`.
+            [[nodiscard]] const bytes_type* bytes_id() const noexcept
+            {
+                return m_bytes.get();
+            }
+
+            /// The parent's compressed bytes for a colour-predicted chunk, else null. Not counted in `size`.
+            std::shared_ptr<const bytes_type> parent{};
+
+        private:
+            std::shared_ptr<const bytes_type> m_bytes{};
+        };
+
+        /// \brief Decompress cpu `chunk` into `buffer`, adding back its decoded parent if it is colour-predicted.
+        ///
+        /// \throws std::runtime_error if blosc2 fails or the chunk's colour marker and parent link disagree.
+        template <typename T>
+        void decompress_chunk(blosc2::context_raw_ptr context, std::span<T> buffer, const cpu_chunk& chunk)
+        {
+            const auto bytes = std::span<const std::byte>(chunk.data(), chunk.size());
+            const size_t nbytes = blosc2::decompress(context, buffer, bytes);
+            const bool colour = blosc2::detail::chunk_colour(bytes);
+            if (colour != static_cast<bool>(chunk.parent))
+            {
+                throw std::runtime_error("compressed: a colour-predicted blosc2 chunk without its parent chunk (or vice versa)");
+            }
+            if (!colour)
+            {
+                return;
+            }
+            const size_t n = nbytes / sizeof(T);
+            blosc2::detail::residual_buffer scratch(nbytes);
+            const auto parent = std::span<T>(reinterpret_cast<T*>(scratch.data.data()), n);
+            const size_t parent_bytes = blosc2::decompress(context, parent, std::span<const std::byte>(*chunk.parent));
+            if (parent_bytes != nbytes || nbytes % sizeof(T) != 0)
+            {
+                throw std::runtime_error("compressed: a colour-predicted blosc2 chunk whose parent has a different size");
+            }
+            blosc2::detail::colour_backward(buffer.data(), parent.data(), n);
+        }
 
         /// \brief Create an independent copy of `value`.
         ///

@@ -107,7 +107,8 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param compression_level The compression level. Only used when the codec is cpu-based
         /// \param block_size The block size for the compressed data.
         /// \param gpu_device The GPU device to use for compression/decompression. Only used when the codec is gpu-based
-        /// \param row_stride The scanline stride passed to the gpu filter pipeline. 0 leaves it unset.
+        /// \param row_stride The pixels per row of the chunks, for the gpu filter pipeline and the cpu 2D predictors. 0
+        /// leaves it unset.
         template <typename T>
         compression_context_var create_compression_context(
             const enums::codec codec,
@@ -130,7 +131,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     num_threads,
                     codec,
                     static_cast<uint8_t>(compression_level),
-                    block_size
+                    block_size,
+                    row_stride
                 ),
                 .decompression_ctx = blosc2::create_decompression_context(num_threads),
                 .nthreads = num_threads
@@ -1643,7 +1645,8 @@ NAMESPACE_COMPRESSED_IMAGE
                             m_num_threads,
                             m_compression_level,
                             this->block_bytes(),
-                            0
+                            0,
+                            this->row_width()
                         );
 
                         schunk.set_chunk(
@@ -2457,7 +2460,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             const auto* schunk = std::get_if<detail::schunk<T>>(m_schunk.get());
             const auto* data = schunk ? schunk->cpu_chunk_at(idx) : nullptr;
-            if (!data)
+            if (!data || data->parent)
             {
                 return false;
             }
@@ -2564,8 +2567,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     channels.end(),
                     [&](const channel* ch)
                     {
+                        // A 2D-predicted chunk decodes as a whole (its residuals refer across blocks).
                         const auto* schunk = std::get_if<detail::schunk<T>>(ch->m_schunk.get());
-                        return schunk && schunk->cpu_chunk_at(idx);
+                        const auto* data = schunk ? schunk->cpu_chunk_at(idx) : nullptr;
+                        return data && !data->parent
+                            && blosc2::detail::chunk_predictor(std::span<const std::byte>(*data)).predictor == blosc2::s_predict_none;
                     }
                 );
             };
@@ -2893,9 +2899,18 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Decompress cpu chunk `idx` into `output` with `nthreads` blosc2 threads (on the calling thread's
         /// own context, so any number of chunks can decode concurrently).
-        void decompress_cpu_chunk(std::span<T> output, const size_t idx, const size_t nthreads) const
+        /// `differences_only`: a colour-predicted chunk is left as the differences to its parent (the caller adds the
+        /// parent, see `blosc2::detail::colour_backward`).
+        void decompress_cpu_chunk(std::span<T> output, const size_t idx, const size_t nthreads, const bool differences_only = false) const
         {
             const auto& schunk = std::get<detail::schunk<T>>(*m_schunk);
+            if (differences_only)
+            {
+                const auto* chunk = schunk.cpu_chunk_at(idx);
+                blosc2::decompress(thread_decompression_context(nthreads).decompression_ctx.get(), output,
+                                   std::span<const std::byte>(chunk->data(), chunk->size()));
+                return;
+            }
             schunk.chunk(thread_decompression_context(nthreads).decompression_ctx.get(), output, idx);
         }
 

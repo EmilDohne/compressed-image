@@ -6,6 +6,8 @@
 #include "compressed/cuda/compressors/util.h"
 #include "compressed/cuda/nvcomp_hook.h"
 
+#include <algorithm>
+
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE::cuda
@@ -39,10 +41,13 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
             return nvcompLZ4CompressionMaxAllowedChunkSize;
         };
 
-        /// lz4's scratch is 32 KB per block, so a big batch is cheap: 128 MB (two lanes) compresses at 8.5 GB/s vs 6.2 at 16 MB.
-        [[nodiscard]] size_t batch_bytes() const noexcept override
+        /// lz4's scratch is 32 KB per block whatever the block size, so the batch is a block count: 4096 blocks (64 MB at
+        /// the 16 KB default, 128 MB at 32 KB). 128 MB of 32 KB blocks compressed at 8.5 GB/s vs 6.2 at 16 MB; 64 MB of
+        /// 16 KB blocks is as fast as 128 MB with the compress VRAM of 32 KB blocks (full frames -27%), while 64 MB of
+        /// 32 KB blocks cost +24% compress (Blue_Lagoon float). At most 128 MB, so big blocks cannot make huge batches.
+        [[nodiscard]] size_t batch_bytes(const size_t block_size) const noexcept override
         {
-            return size_t{128} << 20;
+            return std::min(4096 * block_size, size_t{128} << 20);
         }
 
     private:

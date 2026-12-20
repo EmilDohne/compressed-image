@@ -37,7 +37,7 @@ NAMESPACE_COMPRESSED_IMAGE
             /// zstd's ~420 MB scratch is fixed (it barely grows with the block count), so a large batch costs
             /// little extra device memory and keeps the gpu busy (128 MB: 3.4 -> 5.1 GB/s with two lanes, 256 MB
             /// no faster).
-            [[nodiscard]] size_t batch_bytes() const noexcept override
+            [[nodiscard]] size_t batch_bytes(size_t /*block_size*/) const noexcept override
             {
                 return size_t{128} << 20;
             }

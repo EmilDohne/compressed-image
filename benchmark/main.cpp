@@ -1080,6 +1080,10 @@ auto main(int argc, char** argv) -> int
     {
         gpu_settings.f2h = *f2h != 0;
     }
+    if (const auto quant = env_optional("COMPRESSED_GPU_QUANT"))
+    {
+        gpu_settings.quant = *quant != 0;
+    }
     if (const auto mb = env_optional("COMPRESSED_GPU_PARENT_CACHE_MB"))
     {
         gpu_settings.parent_cache_bytes = *mb << 20;

@@ -403,6 +403,9 @@ RTX 5080; lower them to trade speed for VRAM.
             .def_readwrite("f2h", &compressed::cuda::gpu_settings::f2h,
                 "float32 chunks holding half data take the f2h filter instead of fmap, per colour group (default on; "
                 "decoding them needs the f2h plugin).")
+            .def_readwrite("quant", &compressed::cuda::gpu_settings::quant,
+                "float / half chunks holding an integer image read as float (levels k / 255 or k / 65535) take the q255 / "
+                "q65535 filter instead of fmap, per colour group (default on; decoding them needs the quant plugin).")
             .def_readwrite("parent_cache_bytes", &compressed::cuda::gpu_settings::parent_cache_bytes,
                 "Device bytes of decoded cross-channel parents kept for the next calls that need them (reading a colour "
                 "group one channel at a time, iterator write-backs); 0 turns the cache off (default 256 MB).");

@@ -70,7 +70,7 @@ class TestCudaAvailability(unittest.TestCase):
     def test_filters_available(self):
         filters = compressed_image.cuda.filters_available()
         self.assertEqual(
-            set(filters), {"bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h"}
+            set(filters), {"bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h", "med2", "q255", "q65535"}
         )
         self.assertTrue(all(isinstance(value, bool) for value in filters.values()))
 
@@ -78,7 +78,7 @@ class TestCudaAvailability(unittest.TestCase):
         paths = compressed_image.cuda.library_paths()
         self.assertEqual(
             set(paths),
-            {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h"},
+            {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h", "med2", "q255", "q65535"},
         )
         for name, path in paths.items():
             self.assertTrue(path is None or isinstance(path, str), name)
@@ -125,7 +125,7 @@ class TestBuildVariant(unittest.TestCase):
         package_dir = os.path.dirname(os.path.abspath(compressed_image.__file__))
         paths = compressed_image.cuda.library_paths()
         # cudart is only exercised here on the platforms it ships for.
-        expected = {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h"}
+        expected = {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h", "med2", "q255", "q65535"}
         for name in expected:
             path = paths[name]
             self.assertIsNotNone(path, f"{name} did not load: {compressed_image.cuda.report()}")

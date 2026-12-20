@@ -25,6 +25,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 hilbert,
                 planepack,
                 f2h,
+                med2,
+                q255,
+                q65535,
             };
 
             constexpr std::string_view to_string(const filter _filter)
@@ -43,6 +46,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 case filter::hilbert: return "hilbert";
                 case filter::planepack: return "planepack";
                 case filter::f2h: return "f2h";
+                case filter::med2: return "med2";
+                case filter::q255: return "q255";
+                case filter::q65535: return "q65535";
                 default: return "unknown";
                 }
             }

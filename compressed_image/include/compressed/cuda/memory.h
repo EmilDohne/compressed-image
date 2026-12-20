@@ -466,8 +466,8 @@ NAMESPACE_COMPRESSED_IMAGE
             /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd) plus about 3x its
             /// batch in device memory; with two, one batch uploads and filters while the other's kernels run.
             size_t lanes = 2;
-            /// Input bytes per batched compress call; unset: per codec (zstd/lz4 128 MB, snappy/deflate/gdeflate
-            /// 64 MB, cascaded 16 MB).
+            /// Input bytes per batched compress call; unset: per codec (zstd 128 MB, lz4 4096 blocks up to
+            /// 128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16 MB).
             std::optional<size_t> compress_batch_bytes;
             /// Output bytes per batched decompress call.
             size_t decompress_batch_bytes = size_t{64} << 20;
@@ -478,6 +478,10 @@ NAMESPACE_COMPRESSED_IMAGE
             /// take `f2h` instead of `fmap` at the head of the pipeline, decided per colour group (see compress_group).
             /// Off: every chunk takes the default pipeline. Decoding f2h chunks needs the f2h plugin.
             bool f2h = true;
+            /// Float host chunks holding an integer image read as float or half (all of 4096 sampled elements are levels
+            /// k * float(1 / N), N = 255 or 65535, see plugins/common/quant.cuh) take `q255` / `q65535` instead of `fmap`
+            /// (and zigzag instead of signmag), decided per colour group. Off: never. Decoding them needs the quant plugin.
+            bool quant = true;
             /// Device bytes of decoded cross-channel parents kept for the next batches that need them (reading a colour
             /// group one channel per call, the channel iterator's write-backs); 0 turns the cache off. Held until
             /// replaced or until their chunks are freed and another batch makes room, see detail::parent_cache.

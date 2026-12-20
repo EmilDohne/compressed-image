@@ -238,8 +238,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
 
                         auto subspan = std::span<T>(uncompressed.data() + offset, _chunk_val.num_elements);
-                        blosc2::decompress(
-                            cpu_ctx.decompression_ctx,
+                        detail::decompress_chunk(
+                            cpu_ctx.decompression_ctx.get(),
                             subspan,
                             std::get<detail::cpu_chunk>(_chunk_val.value)
                         );
@@ -280,11 +280,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     cpu_chunk>(chunk_val.value))
                 {
                     const auto& compressed = std::get<cpu_chunk>(chunk_val.value);
-                    blosc2::decompress(
-                        decompression_ctx,
-                        buffer,
-                        std::span<const std::byte>(compressed)
-                    );
+                    detail::decompress_chunk(decompression_ctx, buffer, compressed);
                 }
                 else
                 {

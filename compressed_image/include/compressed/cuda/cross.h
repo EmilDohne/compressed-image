@@ -39,6 +39,9 @@ NAMESPACE_COMPRESSED_IMAGE
             constexpr static int8_t s_auto_star = 126;
             /// The `is_float` key of float32 groups whose chunks take the f2h pipeline: child = f2h(f2h(c) - f2h(p)).
             constexpr static int s_key_f2h = 2;
+            /// The `is_float` keys of float groups whose chunks take the q255 / q65535 pipeline: child = q(q(c) - q(p)).
+            constexpr static int s_key_q255 = 3;
+            constexpr static int s_key_q65535 = 4;
 
             static cross& instance()
             {

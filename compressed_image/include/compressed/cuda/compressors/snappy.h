@@ -35,7 +35,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// snappy's scratch is ~0: 64 MB (two lanes) compresses at 7.7 GB/s vs 6.2 at 16 MB; 128 MB adds ~3%.
-            [[nodiscard]] size_t batch_bytes() const noexcept override
+            [[nodiscard]] size_t batch_bytes(size_t /*block_size*/) const noexcept override
             {
                 return size_t{64} << 20;
             }

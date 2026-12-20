@@ -446,68 +446,204 @@ NAMESPACE_COMPRESSED_IMAGE
                     return filters;
                 }
 
-                /// \brief The pipeline of float32 chunks holding half data: the default one with `f2h` in place of
-                /// `fmap` (half data read as float, full frames: Opel -4.7% / Monza -1.5% bytes on zstd, -12% / -6% on
-                /// lz4). nullopt if `filters` is not the default pipeline (explicit filters are kept as given), T is not
-                /// float, `gpu_settings::f2h` is off or a head plugin is missing (both heads must run for a mixed batch).
-                std::optional<std::vector<gpu_filter>> f2h_filters(const std::vector<gpu_filter>& filters) const
+                /// \brief The per-chunk variants of the default float pipeline, chosen by sampling host chunks
+                /// (`sample_variant`). Each replaces `fmap` at the head by an elementwise involution:
+                /// - f2h: float32 holding half data (full frames: Opel -4.7% / Monza -1.5% bytes on zstd, -12% / -6% on lz4);
+                /// - q255 / q65535: integer images read as float or half, levels k * float(1 / N) become k, then
+                ///   zigzag instead of signmag on float32 (integer residuals have no trailing zero bits to keep).
+                enum class pipeline_variant : uint8_t
                 {
-                    if constexpr (std::is_same_v<T, float>)
+                    none,
+                    f2h,
+                    q255,
+                    q65535,
+                };
+                constexpr static size_t s_variant_count = 4;
+                using variant_pipelines = std::array<std::optional<std::vector<gpu_filter>>, s_variant_count>;
+
+                /// \brief The pipelines this call may take, indexed by pipeline_variant: [none] is `filters`, the others
+                /// exist only if `filters` is the default float pipeline, their gpu_settings switch is on and every
+                /// plugin they need is loaded (explicit filters are kept as given; all heads must run for a mixed batch).
+                variant_pipelines variant_filters(const std::vector<gpu_filter>& filters) const
+                {
+                    variant_pipelines out;
+                    out[0] = filters;
+                    if constexpr (!std::is_integral_v<T>)
                     {
+                        using enum cuda::enums::filter;
                         const auto same_types = [](const std::vector<gpu_filter>& a, const std::vector<gpu_filter>& b)
                         {
                             return std::ranges::equal(a, b, [](const gpu_filter& x, const gpu_filter& y) { return x.type == y.type; });
                         };
-                        if (!get_gpu_settings().f2h || !same_types(filters, this->get_default_filters())
-                            || filters.empty() || filters.front().type != cuda::enums::filter::fmap
-                            || !filter::f2h::instance().available() || !filter::fmap::instance().available())
+                        if (filters.empty() || filters.front().type != fmap || !same_types(filters, this->get_default_filters())
+                            || !filter::fmap::instance().available())
                         {
-                            return std::nullopt;
+                            return out;
                         }
-                        auto out = filters;
-                        out.front().type = cuda::enums::filter::f2h;
-                        return out;
+                        const auto& settings = get_gpu_settings();
+                        const auto with_head = [&](const cuda::enums::filter head)
+                        {
+                            auto pipeline = filters;
+                            pipeline.front().type = head;
+                            for (auto& f : pipeline)
+                            {
+                                if (head != f2h && f.type == signmag)
+                                {
+                                    f.type = zigzag;
+                                }
+                            }
+                            return pipeline;
+                        };
+                        if (std::is_same_v<T, float> && settings.f2h && filter::f2h::instance().available())
+                        {
+                            out[static_cast<size_t>(pipeline_variant::f2h)] = with_head(f2h);
+                        }
+                        if (settings.quant && filter::zigzag::instance().available())
+                        {
+                            if (filter::q255::instance().available())
+                            {
+                                out[static_cast<size_t>(pipeline_variant::q255)] = with_head(q255);
+                            }
+                            if (filter::q65535::instance().available())
+                            {
+                                out[static_cast<size_t>(pipeline_variant::q65535)] = with_head(q65535);
+                            }
+                        }
                     }
-                    else
+                    return out;
+                }
+
+                /// \brief The variant a pipeline is (from its head), for decoding cross-channel children.
+                static pipeline_variant variant_of(const std::vector<gpu_filter>& filters)
+                {
+                    if (filters.empty())
                     {
-                        return std::nullopt;
+                        return pipeline_variant::none;
+                    }
+                    switch (filters.front().type)
+                    {
+                    case cuda::enums::filter::f2h: return pipeline_variant::f2h;
+                    case cuda::enums::filter::q255: return pipeline_variant::q255;
+                    case cuda::enums::filter::q65535: return pipeline_variant::q65535;
+                    default: return pipeline_variant::none;
                     }
                 }
 
-                /// \brief Whether a host chunk holds half data: 4096 elements in 256 runs of 16 (one cache line each, so
-                /// the scan touches 16 KB of the chunk) all convert to half and back bit-exactly. The runs start at
-                /// golden-ratio fractions of the chunk, which never align with its scanlines (evenly spaced runs of a
-                /// tile all started in column 0 and missed float columns). A wrong guess only costs ratio (f2h is
-                /// lossless on any data); accepting chunks where only most samples are half lost ratio (mosaics:
-                /// 90% -1..5%, 50% -3..8%), so it takes all of them.
+                /// \brief Whether `filters` is the default pipeline, the only one whose med is chosen per chunk (explicit
+                /// filters are kept as given, as for f2h). Its variants (`variant_filters`) choose too: test the call's
+                /// filters, before a variant replaces them. See cuda::predictor_choice_at.
+                bool chooses_predictor(const std::vector<gpu_filter>& filters) const
+                {
+                    return std::ranges::equal(filters, this->get_default_filters(),
+                                              [](const gpu_filter& x, const gpu_filter& y) { return x.type == y.type; });
+                }
+
+                /// \brief The cross-channel prediction key of a variant (it predicts in the domain its head maps to).
+                static int cross_key(const pipeline_variant variant)
+                {
+                    switch (variant)
+                    {
+                    case pipeline_variant::f2h: return cross::s_key_f2h;
+                    case pipeline_variant::q255: return cross::s_key_q255;
+                    case pipeline_variant::q65535: return cross::s_key_q65535;
+                    default: return int{!std::is_integral_v<T>};
+                    }
+                }
+
+                /// \brief Whether `pred` holds for 4096 elements of a host chunk in 256 runs of 16 (one cache line each,
+                /// so the scan touches 16 KB of the chunk). The runs start at golden-ratio fractions of the chunk, which
+                /// never align with its scanlines (evenly spaced runs of a tile all started in column 0 and missed float
+                /// columns). False for an empty chunk.
+                template <typename Pred>
+                static bool all_sampled(const pitched_span<const T>& data, Pred&& pred)
+                {
+                    constexpr size_t runs = 256;
+                    constexpr size_t run_length = 16;
+                    const size_t count = data.rows * data.row_elems;
+                    for (size_t r = 0; r < runs; ++r)
+                    {
+                        const size_t start = static_cast<size_t>(
+                            std::fmod(static_cast<double>(r) * 0.6180339887498949, 1.0)
+                            * static_cast<double>(count - std::min(count, run_length)));
+                        for (size_t i = start; i < std::min(count, start + run_length); ++i)
+                        {
+                            if (!pred(data.data[i / data.row_elems * data.pitch + i % data.row_elems]))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    return count > 0;
+                }
+
+                /// \brief Whether a host chunk holds half data: every sampled element converts to half and back
+                /// bit-exactly. A wrong guess only costs ratio (f2h is lossless on any data); accepting chunks where only
+                /// most samples are half lost ratio (mosaics: 90% -1..5%, 50% -3..8%), so it takes all of them.
                 static bool is_halfable(const pitched_span<const T>& data)
                 {
                     if constexpr (std::is_same_v<T, float>)
                     {
-                        constexpr size_t runs = 256;
-                        constexpr size_t run_length = 16;
-                        const size_t count = data.rows * data.row_elems;
-                        for (size_t r = 0; r < runs; ++r)
+                        return all_sampled(data, [](const float value)
                         {
-                            const size_t start = static_cast<size_t>(
-                                std::fmod(static_cast<double>(r) * 0.6180339887498949, 1.0)
-                                * static_cast<double>(count - std::min(count, run_length)));
-                            for (size_t i = start; i < std::min(count, start + run_length); ++i)
-                            {
-                                const float value = data.data[i / data.row_elems * data.pitch + i % data.row_elems];
-                                const float back = static_cast<float>(Imath::half(value));
-                                if (std::memcmp(&back, &value, sizeof(float)) != 0)
-                                {
-                                    return false;
-                                }
-                            }
-                        }
-                        return count > 0;
+                            const float back = static_cast<float>(Imath::half(value));
+                            return std::memcmp(&back, &value, sizeof(float)) == 0;
+                        });
                     }
                     else
                     {
                         return false;
                     }
+                }
+
+                /// \brief Whether a host chunk holds an integer image read as float (the levels of the q<N> filters,
+                /// plugins/common/quant.cuh): every sampled element is exactly float(k) * float(1 / N) (half: rounded to
+                /// half; k <= 255 for half and N = 65535), and some is neither 0 nor 1 (black-and-white masks keep the
+                /// default pipeline, which is as good there). A wrong guess only costs ratio (q<N> is lossless on any data).
+                template <uint32_t N>
+                static bool is_quantized(const pitched_span<const T>& data)
+                {
+                    if constexpr (!std::is_integral_v<T>)
+                    {
+                        constexpr uint32_t k_max = (sizeof(T) == 2 && N > 255) ? 255 : N;
+                        bool inner = false;
+                        const bool all = all_sampled(data, [&](const T value)
+                        {
+                            const auto f = static_cast<float>(value);
+                            if (!(f >= 0.0f && f <= 1.0f))
+                            {
+                                return false;
+                            }
+                            const auto k = static_cast<uint32_t>(std::lrint(static_cast<double>(f) * N));
+                            const T level = static_cast<T>(static_cast<float>(k) * (1.0f / static_cast<float>(N)));
+                            inner = inner || (k != 0 && k != N);
+                            return k <= k_max && std::memcmp(&level, &value, sizeof(T)) == 0;
+                        });
+                        return all && inner;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+
+                /// \brief The variant a host chunk takes: f2h, q255, q65535 in that order, the first whose pipeline exists
+                /// in `pipelines` and whose sample test passes; none otherwise.
+                static pipeline_variant sample_variant(const pitched_span<const T>& data, const variant_pipelines& pipelines)
+                {
+                    const auto has = [&](const pipeline_variant v) { return pipelines[static_cast<size_t>(v)].has_value(); };
+                    if (has(pipeline_variant::f2h) && is_halfable(data))
+                    {
+                        return pipeline_variant::f2h;
+                    }
+                    if (has(pipeline_variant::q255) && is_quantized<255>(data))
+                    {
+                        return pipeline_variant::q255;
+                    }
+                    if (has(pipeline_variant::q65535) && is_quantized<65535>(data))
+                    {
+                        return pipeline_variant::q65535;
+                    }
+                    return pipeline_variant::none;
                 }
 
                 virtual ~compressor() = default;
@@ -541,10 +677,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     _COMPRESSED_PROFILE_FUNCTION();
 
                     std::vector<gpu_filter> filters = _filters.value_or(this->get_default_filters());
-                    if (auto f2h = this->f2h_filters(filters);
-                        f2h && is_halfable(pitched_span<const T>::contiguous(data.data(), data.size())))
+                    const bool choose = this->chooses_predictor(filters);
+                    if (auto pipelines = this->variant_filters(filters); !data.empty())
                     {
-                        filters = std::move(*f2h);
+                        const auto variant = sample_variant(pitched_span<const T>::contiguous(data.data(), data.size()), pipelines);
+                        filters = std::move(*pipelines[static_cast<size_t>(variant)]);
                     }
                     const bool packs = cuda::ends_in_planepack(filters);
                     context.block_size = this->fit_block_size(context.block_size);
@@ -612,17 +749,34 @@ NAMESPACE_COMPRESSED_IMAGE
                     cuda_device_buffer_async<T> device_filtered_data;
                     const void* active_uncompressed_buffer = device_uncompressed_data.get_raw();
 
+                    // The predictor chosen on the device (the default pipeline), read back with the compressed sizes.
+                    cuda_device_buffer_async<int8_t> device_mode;
                     if (!filters.empty())
                     {
                         device_filtered_data = make_device_buffer_async<T>(data.size());
 
-                        active_uncompressed_buffer = cuda::apply_forward_pipeline<T>(
-                            filters,
-                            device_uncompressed_data.get_raw(),
-                            device_filtered_data.get_raw(),
-                            device_uncompressed_data.bytes(),
-                            context.row_stride
-                        );
+                        if (choose)
+                        {
+                            device_mode = make_device_buffer_async<int8_t>(1);
+                            active_uncompressed_buffer = cuda::apply_forward_pipeline<T>(
+                                filters,
+                                device_uncompressed_data.get_raw(),
+                                device_filtered_data.get_raw(),
+                                segment_table({0}, {data.size() * sizeof(T)}),
+                                context.row_stride,
+                                device_mode.get()
+                            );
+                        }
+                        else
+                        {
+                            active_uncompressed_buffer = cuda::apply_forward_pipeline<T>(
+                                filters,
+                                device_uncompressed_data.get_raw(),
+                                device_filtered_data.get_raw(),
+                                device_uncompressed_data.bytes(),
+                                context.row_stride
+                            );
+                        }
                     }
 
                     auto device_block_pointers = compressor::generate_device_block_pointers(
@@ -713,10 +867,17 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         device_block_sizes.to_host(std::span<size_t>(block_sizes));
                     }
+                    std::array<int8_t, 1> mode{0};
+                    if (device_mode.get() != nullptr)
+                    {
+                        device_mode.to_host(std::span<int8_t>(mode));
+                    }
 
                     cuda_api::instance().stream_synchronize(cudaStreamPerThread);
 
                     this->validate_per_block_statuses(host_statuses);
+                    filters = cuda::chosen_pipeline(std::move(filters), context.row_stride,
+                                                    static_cast<cuda::predictor>(mode[0]));
                     const size_t unpacked_bytes = packed && std::accumulate(block_sizes.begin(), block_sizes.end(),
                                                                             size_t{0}) != data.size() * sizeof(T)
                                                       ? data.size() * sizeof(T)
@@ -781,7 +942,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 /// \param inputs          The buffers to compress (host memory).
                 /// \param context         The compression context, shared by all inputs.
                 /// \param max_batch_bytes Upper bound for the inputs combined into one nvcomp call, 0 for the
-                ///                        codec's own `batch_bytes()`. Bounds the device memory of a call (about
+                ///                        codec's own `batch_bytes(block_size)`. Bounds the device memory of a call (about
                 ///                        2x this plus the worst-case output plus the codec scratch).
                 /// \param _filters        The filters to apply, the per-type defaults if not given.
                 /// \param groups          Colour groups among the inputs for cross-channel prediction (none: every
@@ -817,13 +978,12 @@ NAMESPACE_COMPRESSED_IMAGE
                     const batch_tap& tap = {}) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    if (max_batch_bytes == 0)
-                    {
-                        max_batch_bytes = get_gpu_settings().compress_batch_bytes.value_or(this->batch_bytes());
-                    }
-
                     std::vector<gpu_filter> filters = _filters.value_or(this->get_default_filters());
                     context.block_size = this->fit_block_size(context.block_size);
+                    if (max_batch_bytes == 0)
+                    {
+                        max_batch_bytes = get_gpu_settings().compress_batch_bytes.value_or(this->batch_bytes(context.block_size));
+                    }
                     std::vector<compressed_chunk<T>> out(inputs.size());
 
                     // Empty inputs take the same short-cut as `compress`; constant ones are found inside the batches
@@ -889,7 +1049,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     context.block_size = this->fit_block_size(context.block_size);
                     if (max_batch_bytes == 0)
                     {
-                        max_batch_bytes = get_gpu_settings().compress_batch_bytes.value_or(this->batch_bytes());
+                        max_batch_bytes = get_gpu_settings().compress_batch_bytes.value_or(this->batch_bytes(context.block_size));
                     }
                     device_guard guard(context.gpu_device);
                     if (stream)
@@ -1441,8 +1601,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 ///
                 /// Most codecs' scratch grows with the number of blocks in a call (deflate/gdeflate ~0.19 MB per
                 /// 32 KB block, lz4 32 KB per block), so batches are kept small; codecs with a large fixed scratch
-                /// (zstd) override this with a bigger batch.
-                [[nodiscard]] virtual size_t batch_bytes() const noexcept
+                /// (zstd) override this with a bigger batch. `block_size` is the call's (fitted) block size.
+                [[nodiscard]] virtual size_t batch_bytes(size_t /*block_size*/) const noexcept
                 {
                     return size_t{16} << 20;
                 }
@@ -2156,21 +2316,27 @@ NAMESPACE_COMPRESSED_IMAGE
 
                     // Constant host inputs are stored as their value (the same short-cut as `compress`), checked here
                     // in parallel rather than up front so the scan overlaps the other lane's kernels.
-                    // float32 host chunks holding half data take the f2h pipeline (`halfable`, per live input; decided
-                    // per colour group below). Device inputs are not sampled and keep the default pipeline.
-                    const auto f2h_pipeline = upload_kind == cudaMemcpyHostToDevice ? this->f2h_filters(filters) : std::nullopt;
-                    std::vector<char> halfable;
+                    // Float host chunks take a pipeline variant by sampling (`variants`, per live input: float32 holding
+                    // half data f2h, integer images read as float q255 / q65535; decided per colour group below).
+                    // Device inputs are not sampled and keep the default pipeline.
+                    const auto pipelines = upload_kind == cudaMemcpyHostToDevice ? this->variant_filters(filters)
+                                                                                 : variant_pipelines{filters};
+                    const bool sample = std::ranges::count_if(pipelines, [](const auto& p) { return p.has_value(); }) > 1;
+                    std::vector<pipeline_variant> variants;
                     std::vector<size_t> live;
                     if (upload_kind == cudaMemcpyHostToDevice)
                     {
                         std::vector<char> constant(indices.size());
-                        std::vector<char> sampled(indices.size(), 0);
+                        std::vector<pipeline_variant> sampled(indices.size(), pipeline_variant::none);
                         std::vector<size_t> order(indices.size());
                         std::iota(order.begin(), order.end(), size_t{0});
                         std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t g)
                         {
                             constant[g] = is_constant(inputs[indices[g]]);
-                            sampled[g] = f2h_pipeline && !constant[g] && is_halfable(inputs[indices[g]]);
+                            if (sample && !constant[g])
+                            {
+                                sampled[g] = sample_variant(inputs[indices[g]], pipelines);
+                            }
                         });
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -2178,7 +2344,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             if (!constant[g])
                             {
                                 live.push_back(indices[g]);
-                                halfable.push_back(sampled[g]);
+                                variants.push_back(sampled[g]);
                                 continue;
                             }
                             const size_t num_bytes = data.size_bytes();
@@ -2211,7 +2377,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             return;
                         }
                     }
-                    halfable.resize(indices.size(), 0);
+                    variants.resize(indices.size(), pipeline_variant::none);
                     cuda_api::instance().set_mem_pool_size(context.gpu_device);
 
                     // Inputs sit back to back in one device buffer. 256-byte aligned offsets keep every block start
@@ -2283,12 +2449,12 @@ NAMESPACE_COMPRESSED_IMAGE
                     // Cross-channel prediction, in place on the raw batch before the per-chunk pipeline: for every group
                     // whose three chunks are all in this batch (constant ones were taken out above), the device picks
                     // the mode and rewrites the children. The chosen parents come back with the compressed sizes.
-                    // A group takes f2h only if all its members hold half data, and then predicts in the f2h domain
+                    // A group takes a variant only if all its members do, and then predicts in that variant's domain
                     // (the key must match the pipeline: an fmap key would hand the f2h pipeline float differences).
                     std::vector<size_t> cross_groups;  // indices into `groups`
                     std::vector<size_t> cross_table;   // 4 per group: the 3 offsets and the length
                     std::vector<int8_t> cross_parents; // 3 per group
-                    std::vector<char> cross_f2h;       // per group: predicted in the f2h domain
+                    std::vector<pipeline_variant> cross_variant; // per group: the domain it is predicted in
                     cuda_device_buffer_async<int8_t> device_parents;
                     // Cross-layer prediction (opt-in, chunk_group::reference) runs first, on the raw values of both the
                     // layer and the beauty; the colour stage then sees the differences (see plugins/cross/layers_kernels.cu).
@@ -2321,12 +2487,14 @@ NAMESPACE_COMPRESSED_IMAGE
                             {
                                 continue;
                             }
-                            const bool f2h_group = std::ranges::all_of(members, [&](const size_t m) { return halfable[where[m]] != 0; });
+                            const pipeline_variant first = variants[where[members[0]]];
+                            const pipeline_variant group_variant = std::ranges::all_of(
+                                members, [&](const size_t m) { return variants[where[m]] == first; }) ? first : pipeline_variant::none;
                             for (const size_t m : members)
                             {
-                                halfable[where[m]] = f2h_group;
+                                variants[where[m]] = group_variant;
                             }
-                            cross_f2h.push_back(f2h_group);
+                            cross_variant.push_back(group_variant);
                             cross_groups.push_back(group);
                             for (const size_t m : members)
                             {
@@ -2368,11 +2536,10 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
                         if (!cross_groups.empty())
                         {
-                            // f2h groups first: one forward call per key.
+                            // Sorted by variant: one forward call per key.
                             std::vector<size_t> by_key(cross_groups.size());
                             std::iota(by_key.begin(), by_key.end(), size_t{0});
-                            std::ranges::stable_partition(by_key, [&](const size_t a) { return cross_f2h[a] != 0; });
-                            const auto f2h_count = static_cast<size_t>(std::ranges::count(cross_f2h, char{1}));
+                            std::ranges::stable_sort(by_key, {}, [&](const size_t a) { return cross_variant[a]; });
                             const auto old_groups = std::exchange(cross_groups, {});
                             const auto old_table = std::exchange(cross_table, {});
                             const auto old_parents = std::exchange(cross_parents, {});
@@ -2384,12 +2551,19 @@ NAMESPACE_COMPRESSED_IMAGE
                             }
                             device_parents = cuda_device_buffer_async<int8_t>::from_host(std::span<const int8_t>(cross_parents));
                             const std::span<const size_t> table(cross_table);
-                            cross::instance().forward(
-                                device_uncompressed.get(), table.first(f2h_count * 4), device_parents.get(), context.row_stride,
-                                sizeof(T), cross::s_key_f2h);
-                            cross::instance().forward(
-                                device_uncompressed.get(), table.subspan(f2h_count * 4), device_parents.get() + f2h_count * 3,
-                                context.row_stride, sizeof(T), !std::is_integral_v<T>);
+                            for (size_t start = 0; start < by_key.size();)
+                            {
+                                const pipeline_variant variant = cross_variant[by_key[start]];
+                                size_t end = start + 1;
+                                while (end < by_key.size() && cross_variant[by_key[end]] == variant)
+                                {
+                                    ++end;
+                                }
+                                cross::instance().forward(
+                                    device_uncompressed.get(), table.subspan(start * 4, (end - start) * 4),
+                                    device_parents.get() + start * 3, context.row_stride, sizeof(T), cross_key(variant));
+                                start = end;
+                            }
                         }
                     }
 
@@ -2401,51 +2575,33 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         lengths[g] = inputs[indices[g]].size_bytes();
                     }
+                    const auto pipeline_of = [&](const size_t g) -> const std::vector<gpu_filter>&
+                    {
+                        return *pipelines[static_cast<size_t>(variants[g])];
+                    };
                     std::optional<segment_table> table;
+                    // The default pipeline chooses each chunk's predictor on the device; the modes come back with the
+                    // compressed sizes.
+                    cuda_device_buffer_async<int8_t> device_modes;
+                    std::vector<int8_t> modes(indices.size(), 0);
                     if (!filters.empty())
                     {
                         table.emplace(offsets, lengths);
-                        if (std::ranges::find(halfable, char{1}) == halfable.end())
+                        if (this->chooses_predictor(filters))
                         {
-                            source = static_cast<std::byte*>(cuda::apply_forward_pipeline<T>(
-                                filters,
-                                device_uncompressed.get(),
-                                device_filtered.get(),
-                                *table,
-                                context.row_stride
-                            ));
+                            device_modes = make_device_buffer_async<int8_t>(indices.size());
                         }
-                        else
+                        // The variants differ from the default only in elementwise stages (head, fold): see
+                        // apply_forward_pipelines. One pipeline for the whole batch (the common case) is the fused
+                        // predictor-choice launch of the default pipeline.
+                        std::vector<const std::vector<gpu_filter>*> per_input(indices.size());
+                        for (size_t g = 0; g < indices.size(); ++g)
                         {
-                            // The f2h and default pipelines differ only in their head (f2h / fmap, both elementwise):
-                            // each run of inputs sharing a head gets its own launch, the rest of the pipeline then
-                            // covers the whole batch. Same bytes as one pipeline per chunk.
-                            for (size_t start = 0; start < indices.size();)
-                            {
-                                size_t end = start + 1;
-                                while (end < indices.size() && halfable[end] == halfable[start])
-                                {
-                                    ++end;
-                                }
-                                const std::vector<gpu_filter> head{halfable[start] ? f2h_pipeline->front() : filters.front()};
-                                (void)cuda::apply_forward_pipeline<T>(
-                                    head,
-                                    device_uncompressed.get(),
-                                    device_filtered.get(),
-                                    segment_table(std::vector<size_t>(offsets.begin() + start, offsets.begin() + end),
-                                                  std::vector<size_t>(lengths.begin() + start, lengths.begin() + end)),
-                                    context.row_stride
-                                );
-                                start = end;
-                            }
-                            source = static_cast<std::byte*>(cuda::apply_forward_pipeline<T>(
-                                std::vector<gpu_filter>(filters.begin() + 1, filters.end()),
-                                device_filtered.get(),
-                                device_uncompressed.get(),
-                                *table,
-                                context.row_stride
-                            ));
+                            per_input[g] = &pipeline_of(g);
                         }
+                        source = static_cast<std::byte*>(cuda::apply_forward_pipelines<T>(
+                            per_input, device_uncompressed.get(), device_filtered.get(), *table, context.row_stride,
+                            device_modes.get()));
                     }
 
                     // One block list over every input; blocks never straddle two inputs.
@@ -2551,6 +2707,10 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         device_layer_flags.to_host(std::span<int8_t>(layer_flags));
                     }
+                    if (device_modes.get() != nullptr)
+                    {
+                        device_modes.to_host(std::span<int8_t>(modes));
+                    }
                     cuda_api::instance().stream_synchronize(cudaStreamPerThread);
                     this->validate_per_block_statuses(host_statuses);
 
@@ -2592,7 +2752,8 @@ NAMESPACE_COMPRESSED_IMAGE
                             std::move(sizes),
                             std::move(block_sizes[g]),
                             context,
-                            halfable[g] ? *f2h_pipeline : filters,
+                            cuda::chosen_pipeline(pipeline_of(g), context.row_stride,
+                                                  static_cast<cuda::predictor>(modes[g])),
                             std::nullopt,
                             shrunk ? lengths[g] : 0
                         );
@@ -2869,8 +3030,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         {
                             position.emplace(chunks[indices[g]]->compressed_data.get(), g);
                         }
-                        // Per depth and key: children of f2h chunks were predicted in the f2h domain.
-                        std::array<std::vector<std::array<size_t, 3>>, 4> links;
+                        // Per depth and variant: children of f2h / q chunks were predicted in that variant's domain.
+                        std::array<std::vector<std::array<size_t, 3>>, 2 * s_variant_count> links;
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
                             const auto* chunk = chunks[indices[g]];
@@ -2885,9 +3046,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 throw std::runtime_error("compressed: cross-channel chains deeper than 2 are not supported");
                             }
                             const size_t p = position.at(chunk->parent->compressed_data.get());
-                            const bool f2h_key = std::ranges::any_of(
-                                chunk->filters, [](const gpu_filter& f) { return f.type == cuda::enums::filter::f2h; });
-                            links[depth * 2 + (f2h_key ? 1 : 0)].push_back({
+                            links[depth * s_variant_count + static_cast<size_t>(variant_of(chunk->filters))].push_back({
                                 reinterpret_cast<size_t>(results[g]),
                                 reinterpret_cast<size_t>(results[p]),
                                 outputs[indices[g]].size_bytes()
@@ -2896,7 +3055,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         for (size_t level = 0; level < links.size(); ++level)
                         {
                             cross::instance().backward(
-                                links[level], sizeof(T), level % 2 ? cross::s_key_f2h : int{!std::is_integral_v<T>});
+                                links[level], sizeof(T), cross_key(static_cast<pipeline_variant>(level % s_variant_count)));
                         }
                         // Then cross-layer prediction: a reference is a beauty chunk, never predicted from a layer, and
                         // complete now; the cross plugin's backward is the same addition.

@@ -31,8 +31,18 @@ def open_input(path):
     return inp
 
 
+_tiled_cache = {}
+
+
 def read_rows(inp, spec, y0, y1):
     """Rows [y0, y1) of subimage 0 as float32 (C, rows, width). Half/uint -> float is exact."""
+    if spec.tile_width:  # tiled files: read_scanlines fails, so read the whole frame once
+        key = (id(inp), spec.width, spec.height, spec.nchannels)
+        if key not in _tiled_cache:
+            _tiled_cache.clear()
+            _tiled_cache[key] = inp.read_image(0, 0, 0, spec.nchannels, oiio.FLOAT)
+        pixels = _tiled_cache[key][y0:y1]
+        return np.ascontiguousarray(pixels.reshape(y1 - y0, spec.width, spec.nchannels).transpose(2, 0, 1))
     pixels = inp.read_scanlines(0, 0, spec.y + y0, spec.y + y1, 0, 0, spec.nchannels, oiio.FLOAT)
     if pixels is None:
         sys.exit(f"read failed: {inp.geterror()}")
@@ -165,7 +175,8 @@ def main():
             if tile > spec.height / grid(spec, width, tile)[1]:
                 continue  # tiles would overhang their grid cells, i.e. read outside the frame (6144 of 6400x3000)
             mosaic, _ = build_mosaic(inp, spec, width, tile)
-            out_path = args.dst / f"{src.stem}_{mosaic.shape[2]}x{mosaic.shape[1]}{src.suffix}"
+            suffix = ".tif" if src.suffix.lower() in {".jpg", ".jpeg"} else src.suffix  # no lossy re-encode
+            out_path = args.dst / f"{src.stem}_{mosaic.shape[2]}x{mosaic.shape[1]}{suffix}"
             write_mosaic(out_path, spec, mosaic, args.compression)
             total_bytes += out_path.stat().st_size
             entry = {"file": out_path.name, "source": src.name, "width": mosaic.shape[2], "height": mosaic.shape[1],

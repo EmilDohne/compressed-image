@@ -70,7 +70,7 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
 :param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
 :param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
-                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
+                   tuned default (16-128KB), see `get_codec_defaults`. The blocks are not transparent
                    to the user of the API, the lowest level that can be accessed is `chunks`.
 :param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.
@@ -127,7 +127,7 @@ with the image metadata.
 :param level: Compression level (0-9, only used by cpu codecs). None (default) uses the
                           codec's tuned default, see `get_codec_defaults` (4 for zstd, 9 otherwise).
 :param block_bytes: The block size used internally in the 3d containers. None (default) uses the codec's
-                   tuned default (32-128KB), see `get_codec_defaults`. The blocks are not transparent
+                   tuned default (16-128KB), see `get_codec_defaults`. The blocks are not transparent
                    to the user of the API, the lowest level that can be accessed is `chunks`.
 :param chunk_bytes: Chunk size used internally (next level after blocks). None (default) uses the codec's
                    tuned default (1-4MB for gpu codecs, 16MB for cpu codecs), see `get_codec_defaults`.

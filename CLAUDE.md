@@ -224,6 +224,108 @@ only; the compress/decompress timing gate (S3) is still open.
       group sizes 4 / 16 / 32 (8 best). An ideal context-conditional arithmetic coder would give ~+9.7% on u8: out of
       reach with nvcomp's coders.
 
+14. **Integer images read as float: per-chunk `q255` / `q65535` heads (Dec 2026, research4/qfloat, lab `r4/labq.py`).**
+    OpenImageIO converts uint8 / uint16 to float as `v * float(1 / N)` (multiplication, not division: they differ on 126
+    of 256 levels in float32; half results agree), so a JPEG / cryoET counting frame / camera RAW read as float holds levels
+    k / N that are unevenly spaced as bits and the fmap'd MED residuals are large (photo f32 zstd_gpu 6.1 vs CPU zstd 7.3).
+    `q<N>` (plugins/common/quant.cuh) is an involution that swaps level `table(k)` with the denormal pattern `k`
+    (k = 1..N; half q65535 only k <= 255, so the code range stays below table(1)); it replaces `fmap` at the head, float32
+    then folds with zigzag (no trailing zero bits: +7..21% over signmag in the lab). Chosen per host chunk like f2h:
+    all 4096 sampled elements must be levels and one must be neither 0 nor 1 (masks keep fmap, which keeps CG half
+    bytes identical); order f2h > q255 > q65535; per colour group, with cross keys 3 / 4 (child = q(q(c) - q(p))).
+    Mixed batches run the differing elementwise stages per run of chunks (`cuda::apply_forward_pipelines`), the rest
+    once; the per-chunk predictor choice (med / none / med2, one select launch) covers q and f2h chunks too, with the
+    folds then run per run over its fold table. On top of q alone it gives (zstd_gpu, 1024 mosaics) cryo frame f32
+    43 -> 75 / f16 22 -> 40 (none), framesum 10.1 -> 12.1 / 5.1 -> 6.1, raw_cfa 3.46 -> 4.16 (med2); photos keep med.
+    Real library, 1024 mosaics, zstd_gpu ratio before -> after: float32 photo_jpg 6.09 -> 27.7, cryo frame 9.3 -> 43.2,
+    framesum 2.19 -> 10.1, raw_cfa 2.17 -> 3.46; float16 photo 4.54 -> 14.2, frame 7.2 -> 22.4, framesum 1.53 -> 5.10
+    (raw CFA as half is already lossy: unchanged). lz4 / snappy / deflate / gdeflate gain alike (-60..-83% bytes).
+    CG, photo EXR, tilt and tomo floats: byte-identical (no chunk triggers).
+    Rejected: a per-chunk sorted palette (same gain as q within 1%, but needs a stored palette and a GPU sort);
+    exact-integer floats (no corpus data); a 64K-entry LUT permutation for half q65535 above 255 (no corpus gain:
+    raw CFA as half collapses levels anyway). Not covered: floats made by division (numpy `a / 255`) - another table.
+
+15. **Per-chunk GPU predictor choice: MED / none / `med2` (Dec 2026, research4/gpu-pred).** The default (or f2h / q)
+    pipeline only, with a known width; explicit `_filters` are kept. `run_med_select_forward_segments` samples every 16th
+    row and scores each candidate by the bit length of the OR of each 8-element group's folded residuals (what planepack
+    stores); an alternative must be >= 1/32 cheaper. `none` drops med and the fold, `med2` is MED over the 2x2 phase
+    planes (Bayer CFA; backward = the same warp wavefront per phase plane). Estimate, choice and forward run in one
+    launch (a two-launch version cost +2..6% compress); the choice is stored as the chunk's filter list, so the decoder is
+    unchanged. zstd_gpu, 1024 mosaics: cryo frame u8 +83% (none), framesum u16 +28%, raw CFA u16 +20% (med2), CG and
+    photos +-0.1%; other gpu codecs alike. Cost: nvcomp compresses the med2 output of CFA ~16% slower. A per-chunk
+    zigzag/signmag choice (branch research4/gpu-pred-fold2) fixed 8-bit photos stored as half (+45%) before the q heads
+    existed; on top of them it changes 0 bytes, so it is not merged.
+
+16. **Per-chunk CPU pipeline choice (Dec 2026, research4/cpu-sel).** Each blosc2 chunk picks left delta + bit planes
+    (filter id 160, as before), raw bit planes, MED, Bayer MED (stride 2) or byte shuffle from 8 x 1 KB samples:
+    per-plane binary entropy for zstd, non-zero plane bytes per 8-value group for lz4 / lz4hc / blosclz (no entropy
+    stage); blosclz never takes Bayer (-28%). MED runs outside blosc2 over the chunk with the row width from the
+    channel, restarting the vertical prediction every 64 rows so strips decode in parallel. **Format:** raw / MED /
+    Bayer chunks use the new user filter id 161 (predictor in filter-meta slot 3, width in slots 0-2) so older builds
+    fail with BLOSC2_ERROR_FILTER_PIPELINE instead of silently running their left-delta inverse; delta and shuffle chunks
+    keep their old headers and stay readable by older builds. vs the previous defaults (zstd, native types): cryo frame
+    +84%, framesum +27%, photo_jpg +18%, sRGB photos +13%, CFA +15%, CG +3..5%; no category x codec loses. The serial MED
+    inverse made decompress +25% slower; an SSE4.1 wavefront (one row per lane, lane k a step behind lane k-1, residuals
+    transposed per tile) brought it to +6% (u8 MED inverse 28 -> 7 ms per 16 MB; CFA mosaics still +40%: Bayer u16
+    fills 8 lanes). **Time-aware pick:** MED / Bayer must beat the other estimates by 10% (`s_predict_margin`), and
+    zstd / lz4 take shuffle only by the old equal-neighbour rule (cost-based shuffle picks cost SHADOWS +75% compress for
+    +4%): without it CG paid +24% compress / +21% decompress for +4% ratio; with it, all 46 mosaics vs the previous
+    defaults: compress -11%, decompress +5%, ratio +11% (CG within ~5% both ways, CFA decode still +40%). The 2D residual
+    buffer comes from a small process-wide cache (a fresh 1.25 MB buffer cost ~180 us of page faults per image).
+    Colour prediction for CPU chunks: finding #17. **AVX2 inverse (research4/cpu-decode):** 32 / sizeof(U) rows per 256-bit wavefront (each half transposed
+    by the SSE tile code), the skew's ragged edges masked inside the vector loop instead of scalar, the history in named
+    locals (an array indexed by `j % Stride` kept the chain in memory), MED as min(lo + sat(hi - nw), hi) for 8/16-bit:
+    1024x704 inverse single-threaded u8 MED 360 -> 265 us, u16 Bayer 405 -> 315, u16 MED 498 -> 360. decompress_host
+    does not move (10 reps: CFA -0.4%, photo_jpg +4.7%, noise +-4%): a 1.44 MB CFA chunk at 32 threads is ~200 us =
+    blosc2 ~75 + inverse ~75, the inverse dispatch-bound (11 strips of ~27 us take 75 us); a shared-counter
+    `parallel_for` (caller + pool pull strips) showed no win either. The CFA gap to the pre-campaign build (0.42 -> 0.60
+    ms per image) was the second pool dispatch after blosc2's threaded pass (waking the threads, not the inverse's
+    work): `decompress_strips` now decodes each strip's blocks (`blosc2_getitem_ctx` on a per-thread serial context) and
+    inverts it in one pool task. Bytes identical; decompress_host raw_cfa -26%, photo_jpg -24% (CFA vs the pre-campaign
+    build +43% -> +6%, photo_jpg now -12%).
+    **Shuffle for noisy float chunks under zstd (research4/ratio-fix):** the bit-plane pipelines lost to the previous
+    release's shuffle + bytedelta on noisy CG passes (F91 GI / lighting / reflection -4..-8%: the full-width delta's
+    carries spread low-mantissa noise over every plane, finding #3). zstd float chunks now also weigh shuffle + bytedelta
+    by the order-0 entropy of each byte lane's deltas (x1.37 half / x1.42 float), only when under half the bits are live,
+    no 2D predictor wins and the values are not 8 / 16-bit levels (photos as float lost up to 13%), and compress those
+    chunks at blosc clevel 1 (same bytes, -27% compress). cg_aov half zstd 14.02 -> 14.61 (release 14.60), compress -27%,
+    decode within noise. Not taken: shuffle on noisier chunks (SHADOWS, cryo-ET: +0.3..1% ratio for +40..90% compress,
+    +10..50% decode); a byte-shuffle retry for bit-plane chunks blosclz stores raw (photo_lin16 blosclz +4.7%, compress
+    +100%); a bitshuffle instead of raw fallback for chunks planepack does not shrink (gpu cryo tomo +0.4%, but u8 / u16
+    noisy data -2.6..-4.8% on every gpu codec).
+
+17. **CPU colour prediction (Dec 2026, research4/cpu-colour, lab `r4/h_lab.py`).** In each colour group (R, G, B / X, Y,
+    Z by name) R and B (X, Z) chunks may store c - p against the same chunk of G (Y): ints wrap, floats subtract in the
+    fmap domain and store fmap^-1(diff) so the per-chunk pipeline's own fmap sees the difference (then MED / bit planes
+    as usual). Star only (a parent never has a parent). Chosen per chunk by `colour_pays`: left-delta and MED residual
+    estimates of both sides (each its cheaper one, MED x `s_predict_margin`), differences must win by `s_colour_margin`
+    1.15 (1.05 took photo_srgb +3% for +37% decode). **Format / safety:** the chunk header gets the identity user filter
+    162 (`s_colour_filter_id`) in slot 3, so builds before it fail with BLOSC2_ERROR_FILTER_PIPELINE; a chunk blosc2 would
+    store memcpyed or as a special value (filters skipped, so the marker would not fire) stays unpredicted. The link is
+    in memory: `cpu_chunk` is now immutable shared bytes plus `parent` (a snapshot of the parent chunk's bytes, so the
+    parent channel may replace its chunk later); `decompress_chunk` decodes the parent into scratch and adds it, and
+    throws if marker and link disagree. `image::decompress_into` decodes children to differences in the same parallel
+    wave as everything else and adds the parent outputs in a second pass (64K-element pieces), so G is decoded once;
+    single-channel, iterator and region reads decode the parent again; region reads never partially decode such chunks.
+    Only the read path and the host-span image constructor (untiled) predict; `set_chunk` / iterator write-backs store
+    plain chunks. Real library bytes, 46 mosaics, native types, all 4 cpu codecs vs no colour: photo_jpg +106% (zstd
+    3.10 -> 6.75), cg_multi +17%, cg_aov +11%, cg_comp +7%, photo_srgb / photo_exr / lin16 0; losses only on
+    non-native views (F91 GI as uint16 lz4 -15%, tiny bytes). Lab: G as the star centre gets ~all of the best-parent gain;
+    the lab's per-channel choice matches the library within 1 pt. Time (A/B/A vs bin_r4_final3, cpu codecs,
+    46 mosaics, `benchmark/ab/bin_r4_cpucol2`): decompress_host photo_jpg +17% (the first version, decoding R and B after
+    a barrier on G with G decoded again per child, was +97%), CG +6..19% (A/A noise up to +17% in that run), others
+    within noise, all +5.6%; construct_image_mem photo_jpg -9%, CG +10..17%, photo_srgb +8% (the estimate on chunks that
+    then stay plain), all +4.2%; read_compressed all +2.4%. Open: the compress cost of the estimate (a build with `colour_pays` always false is
+    -10% construct on photo_srgb at equal bytes, although it samples only 8 x 1 KB per chunk: profile the per-element
+    `map_value` / `plane_stats` work before anything else; fewer samples or an early stop lose the CG gain, skipping the
+    plain side's MED pass when left delta already decides is byte-identical but not measurable, research4/colour-cost). Measured afterwards: `colour_pays` is 75 us per chunk for zstd, 44 for lz4, single-threaded,
+    and ran serially between the children's parallel compressions; the child estimates now go to the shared pool before
+    the parents compress (only used if the parent's chunking matches, else estimated in place), and each sample's mapped
+    values are cached (one map per element and side instead of up to ten). Bytes identical (920/920); construct vs before:
+    cg_comp -5%, cg_multi -7%, photo_srgb -0.5..-2% (in noise). With the estimate switched off entirely photo_srgb is now
+    +1.6% (noise 1%), so the earlier -10% probe no longer applies. colour links for `set_chunk` / iterator write-backs (cpu `m_siblings`), the grey-AOV case (all-zero
+    differences become a blosc2 special chunk and stay plain).
+
 ## Perf / memory findings (A/B campaign, Sept 2026; do not re-litigate without new data)
 
 Measured with paired A/B runs against a frozen baseline binary (`tools/ab_bench.py`, 5-minute budget per
@@ -312,6 +414,13 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   buffers), hence one. Letting single-batch calls take an idle lane (so prefetch and writeback overlap on the gpu)
   was within noise - reverted. Remaining gap: a `for (channel) for (chunk)` loop is still ~2.7x a batch round trip
   on many small channels, because each channel's last writeback cannot overlap the next channel's read.
+- **planepack makes nvcomp lz4 literal-bound (Dec 2026, research4/speed).** Noisy data (cryo tomograms, SHADOWS) no
+  longer has bitshuffle's all-zero plane runs, and `lz4CompressBatchKernel` is ~3x slower per byte on literals; small
+  images have too few blocks to hide it. lz4_gpu now uses 16 KB blocks (mosaics compress -23%, decode -25%, bytes
+  +0.14%) and a compress batch of 4096 blocks, at most 128 MB (`batch_bytes(block_size)`: lz4 scratch is per block,
+  so 32 KB blocks keep 128 MB batches; a fixed 64 MB cost Blue float +24% at 32 KB). Rejected: zstd_gpu 16 KB (-30%
+  compress but +0.3..0.9% bytes), lz4 `data_type=char` (+-1% bytes for +9% time). Small half zstd_gpu compressions are
+  bimodal per process (1.6 vs 2.3 ms, host/driver side, cause unknown) - use several processes before trusting them.
 - **google-benchmark `real_time` is already per iteration** - never divide by `Iterations(3)` again.
 - Tests: the corpus round-trip gate (`COMPRESSED_BENCH_IMAGES`) must stay bit-exact; always also run the Python
   suite - it is the only place the library loads as a DLL (the exit hang only showed there).
@@ -357,6 +466,9 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   benchmarks (setup was half the wall time on full frames). Scaling campaign: `benchmark/ab/scaling/run_scaling.py`
   (`--dry` = plan + estimate, ~40 min). Profiling:
   Nsight Systems 2026.1 (`nsys profile -t cuda,nvtx`, export sqlite) - nvidia-smi utilisation under-reports.
+- Corpus beyond CG (Dec 2026): `tools/make_extra_corpus.py cryoet` (cryo-ET tilt / tomogram slices as float, movie
+  frames u8, frame sums u16, membrane masks) and `raw` (camera RAW via rawpy: Bayer CFA u16, demosaiced sRGB u8 and
+  linear u16), then `make_bench_corpus.py` mosaics. Benchmark only on an idle machine, one benchmark at a time.
 - Campaign state lives in `benchmark/ab/REPORT.md` (read its last sections first) and the auto-memory.
 
 ## Known issues / tech debt

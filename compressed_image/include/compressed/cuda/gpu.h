@@ -23,9 +23,11 @@
 #include "compressed/cuda/filters/signmag.h"
 #include "compressed/cuda/filters/bitshuffle.h"
 #include "compressed/cuda/filters/med.h"
+#include "compressed/cuda/filters/med2.h"
 #include "compressed/cuda/filters/hilbert.h"
 #include "compressed/cuda/filters/planepack.h"
 #include "compressed/cuda/filters/f2h.h"
+#include "compressed/cuda/filters/quant.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
 // somehow bypasses cmake is treated as a gpu build of whatever major its headers are,
@@ -381,7 +383,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 return {
                     {"bytedelta", false}, {"delta", false}, {"fmap", false}, {"shuffle", false}, {"xordelta", false},
                     {"zigzag", false}, {"signmag", false}, {"bitshuffle", false}, {"med", false},
-                    {"hilbert", false}, {"planepack", false}, {"f2h", false},
+                    {"hilbert", false}, {"planepack", false}, {"f2h", false}, {"med2", false}, {"q255", false}, {"q65535", false},
                 };
             }
             return {
@@ -397,6 +399,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"hilbert", filter::hilbert::instance().available()},
                 {"planepack", filter::planepack::instance().available()},
                 {"f2h", filter::f2h::instance().available()},
+                {"med2", filter::med2::instance().available()},
+                {"q255", filter::q255::instance().available()},
+                {"q65535", filter::q65535::instance().available()},
             };
         }
 
@@ -426,6 +431,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     {"hilbert", std::nullopt},
                     {"planepack", std::nullopt},
                     {"f2h", std::nullopt},
+                    {"med2", std::nullopt},
+                    {"q255", std::nullopt},
+                    {"q65535", std::nullopt},
                 };
             }
             return {
@@ -443,6 +451,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"hilbert", filter::hilbert::instance().library_path()},
                 {"planepack", filter::planepack::instance().library_path()},
                 {"f2h", filter::f2h::instance().library_path()},
+                {"med2", filter::med2::instance().library_path()},
+                {"q255", filter::q255::instance().library_path()},
+                {"q65535", filter::q65535::instance().library_path()},
             };
         }
 

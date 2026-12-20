@@ -38,7 +38,10 @@ NAMESPACE_COMPRESSED_IMAGE
         // zstd_gpu 32 KB since planepack (Dec 2026): -24% compress / -27% decode on 1024 mosaics, neutral on full frames,
         // -0.4% ratio, -17% compress VRAM.
         case enums::codec::zstd_gpu: return {32 * KB, 1 * MB, 9};
-        case enums::codec::lz4_gpu:
+        // lz4_gpu 16 KB since planepack (Dec 2026): nvcomp's lz4 runs one warp per block, ~3x slower per byte on the
+        // literal-heavy packed planes of noisy data, so small images were latency bound. 1024 mosaics -27% compress /
+        // -23% decode, full frames -15% / -16%, bytes +0.1%.
+        case enums::codec::lz4_gpu: return {16 * KB, 1 * MB, 9};
         case enums::codec::snappy_gpu:
         case enums::codec::deflate_gpu:
         case enums::codec::gdeflate_gpu: return {32 * KB, 1 * MB, 9};
@@ -87,10 +90,10 @@ NAMESPACE_COMPRESSED_IMAGE
         /// multiple of 64, so that every level pixel comes from one chunk); otherwise (cpu codecs, `full`, chunks
         /// not 64-aligned) they are built on the host afterwards, which costs a decode of the whole image.
         enums::levels levels = enums::levels::none;
-        /// gpu codecs only: predict the channels of a colour group (R, G, B or X, Y, Z of one layer, found by channel
-        /// name) from each other where that is estimated to compress better, chosen per chunk. Decoding a predicted
-        /// channel on its own then also decodes the channels it is predicted from. Unset: on, except for
-        /// `cascaded_gpu`.
+        /// Predict the channels of a colour group (R, G, B or X, Y, Z of one layer, found by channel name) from each
+        /// other where that is estimated to compress better, chosen per chunk (cpu codecs: R and B / X and Z from G /
+        /// Y, untiled images built from host memory or read from files). Decoding a predicted channel on its own then
+        /// also decodes the channels it is predicted from. Unset: on, except for `cascaded_gpu`.
         std::optional<bool> cross_channel{};
         /// gpu codecs with `cross_channel` only, opt-in: also predict the R, G, B channels of every other layer (render
         /// pass, e.g. `VRayDiffuseFilter.R`; cryptomatte layers excluded) from the beauty's (unprefixed R, G, B) where

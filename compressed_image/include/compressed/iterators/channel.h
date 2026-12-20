@@ -602,7 +602,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         num_threads,
                         codec,
                         compression_level,
-                        block_size
+                        block_size,
+                        tile_width ? tile_width : width
                     ),
                     .decompression_ctx = blosc2::create_decompression_context(num_threads),
                     .nthreads = num_threads

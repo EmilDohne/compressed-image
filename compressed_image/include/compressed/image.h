@@ -312,10 +312,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 this->finish_levels(resolved, levels.get());
                 return;
             }
-            for (const auto& channel : channels)
-            {
-                m_channels.emplace_back(channel, width, height, resolved.as_params());
-            }
+            this->construct_cpu_channels(channels, width, height, resolved);
             this->finish_levels(resolved, nullptr);
         }
 
@@ -1479,13 +1476,30 @@ NAMESPACE_COMPRESSED_IMAGE
             if (all_cpu)
             {
                 // Every chunk of every channel is one task, so the chunks of few-channel images still spread over
-                // all cores and no chunk waits for a channel barrier.
-                std::vector<std::tuple<size_t, size_t, std::span<T>>> tasks;
+                // all cores and no chunk waits for a channel barrier. A colour-predicted chunk whose parent chunk is
+                // decoded here too (same bytes) decodes to its differences, and a second pass adds the parent's output:
+                // no barrier between the decodes and no second decode of the parent.
+                std::vector<std::tuple<size_t, size_t, std::span<T>, const T*>> tasks;
+                // The decoded parent of chunk `chunk_idx` of channel `idx`, if another channel holds those bytes.
+                const auto parent_output = [&](const size_t idx, const size_t chunk_idx) -> const T*
+                {
+                    const auto* parent = std::get<detail::schunk<T>>(*m_channels[idx].m_schunk).cpu_chunk_at(chunk_idx)->parent.get();
+                    for (size_t other = 0; parent && other < m_channels.size(); ++other)
+                    {
+                        const auto& schunk = std::get<detail::schunk<T>>(*m_channels[other].m_schunk);
+                        if (other != idx && chunk_idx < schunk.num_chunks() && schunk.cpu_chunk_at(chunk_idx)->bytes_id() == parent
+                            && schunk.chunk_elements(chunk_idx) == m_channels[idx].chunk_elems(chunk_idx))
+                        {
+                            return outputs[other].data() + chunk_idx * m_channels[other].chunk_elems();
+                        }
+                    }
+                    return nullptr;
+                };
                 for (size_t idx = 0; idx < m_channels.size(); ++idx)
                 {
                     for (const auto& [chunk_idx, span] : m_channels[idx].cpu_chunk_tasks(outputs[idx]))
                     {
-                        tasks.emplace_back(idx, chunk_idx, span);
+                        tasks.emplace_back(idx, chunk_idx, span, parent_output(idx, chunk_idx));
                     }
                 }
                 const size_t chunk_threads = tasks.size() >= std::thread::hardware_concurrency()
@@ -1497,9 +1511,25 @@ NAMESPACE_COMPRESSED_IMAGE
                     tasks.end(),
                     [&](const auto& task)
                     {
-                        const auto& [idx, chunk_idx, span] = task;
-                        m_channels[idx].decompress_cpu_chunk(span, chunk_idx, chunk_threads);
+                        const auto& [idx, chunk_idx, span, parent] = task;
+                        m_channels[idx].decompress_cpu_chunk(span, chunk_idx, chunk_threads, parent != nullptr);
                     }
+                );
+                // The additions in pieces of 64K elements, so few large chunks still spread over the cores.
+                constexpr size_t piece = size_t{1} << 16;
+                std::vector<std::tuple<T*, const T*, size_t>> pieces;
+                for (const auto& [idx, chunk_idx, span, parent] : tasks)
+                {
+                    for (size_t offset = 0; parent && offset < span.size(); offset += piece)
+                    {
+                        pieces.emplace_back(span.data() + offset, parent + offset, std::min(piece, span.size() - offset));
+                    }
+                }
+                std::for_each(
+                    std::execution::par,
+                    pieces.begin(),
+                    pieces.end(),
+                    [](const auto& p) { blosc2::detail::colour_backward(std::get<0>(p), std::get<1>(p), std::get<2>(p)); }
                 );
                 return;
             }
@@ -1934,6 +1964,134 @@ NAMESPACE_COMPRESSED_IMAGE
         /// if 3 channels are provided we default to { "R", "G", "B" }
         std::vector<std::string> m_channel_names{};
 
+        /// \brief Compress host `channels` into `m_channels` with a cpu codec. With `cross_channel` the members 0 and 2
+        /// of each colour group (R, B / X, Z) store chunks as differences to member 1 where that pays (see
+        /// `detail::schunk::set_chunk_from_parent`); member 1 is compressed first. Tiled channels stay independent.
+        void construct_cpu_channels(
+            const std::vector<std::span<const T>>& channels,
+            const size_t width,
+            const size_t height,
+            const detail::resolved_params& resolved)
+        {
+            std::vector<int> parent_of(channels.size(), -1);
+            if (resolved.cross_channel && resolved.tile_width == 0 && !enums::is_gpu_codec(resolved.codec))
+            {
+                for (const auto& members : detail::colour_groups(m_channel_names))
+                {
+                    parent_of[members[0]] = static_cast<int>(members[1]);
+                    parent_of[members[2]] = static_cast<int>(members[1]);
+                }
+            }
+            // The colour estimates (`blosc2::detail::colour_pays`, single-threaded per chunk) of every child chunk go to
+            // the shared pool first and run while the parents compress: made one after another between the children's
+            // parallel compressions they left the pool idle (photo_srgb: -10% construct time without them).
+            const size_t chunk_elems = util::align_chunk_to_scanlines_elems<T>(width, resolved.chunk_bytes);
+            std::vector<std::array<size_t, 2>> estimates; // {channel, first element}
+            for (size_t idx = 0; idx < channels.size(); ++idx)
+            {
+                if (parent_of[idx] >= 0 && chunk_elems > 0)
+                {
+                    for (size_t first = 0; first < channels[idx].size(); first += chunk_elems)
+                    {
+                        estimates.push_back({idx, first});
+                    }
+                }
+            }
+            std::vector<uint8_t> pays(estimates.size(), 0);
+            std::optional<decltype(blosc2::detail::thread_pool().submit_loop(size_t{0}, size_t{1}, [](size_t) {}))> pending;
+            if (!estimates.empty())
+            {
+                auto probe = detail::create_compression_context<T>(resolved.codec, 1, resolved.level, resolved.block_bytes, 0, width);
+                blosc2_cparams cparams;
+                blosc2_ctx_get_cparams(std::get<cpu_compression_context>(probe).compression_ctx.get(), &cparams);
+                const size_t estimate_width = blosc2::detail::is_adaptive(cparams) ? blosc2::detail::context_width(cparams) : 0;
+                const int compcode = cparams.compcode;
+                pending.emplace(blosc2::detail::thread_pool().submit_loop(size_t{0}, estimates.size(), [&, estimate_width, compcode](const size_t e)
+                {
+                    const auto [idx, first] = estimates[e];
+                    const size_t count = std::min(chunk_elems, channels[idx].size() - first);
+                    const auto parent = channels[static_cast<size_t>(parent_of[idx])];
+                    pays[e] = parent.size() == channels[idx].size()
+                        && blosc2::detail::colour_pays(channels[idx].data() + first, parent.data() + first, count, estimate_width, compcode);
+                }));
+            }
+            // Wait for the estimates on every way out: they write into `pays`.
+            const auto wait_estimates = [&pending]
+            {
+                if (pending)
+                {
+                    pending->wait();
+                    pending.reset();
+                }
+            };
+            struct estimates_guard
+            {
+                const decltype(wait_estimates)& wait;
+                ~estimates_guard() { wait(); }
+            } guard{wait_estimates};
+
+            std::vector<std::optional<NAMESPACE_COMPRESSED_IMAGE::channel<T>>> built(channels.size());
+            for (size_t idx = 0; idx < channels.size(); ++idx)
+            {
+                if (parent_of[idx] < 0)
+                {
+                    built[idx].emplace(channels[idx], width, height, resolved.as_params());
+                }
+            }
+            wait_estimates();
+            for (size_t idx = 0; idx < channels.size(); ++idx)
+            {
+                if (parent_of[idx] < 0)
+                {
+                    continue;
+                }
+                const auto parent_idx = static_cast<size_t>(parent_of[idx]);
+                const auto& parent = *built[parent_idx];
+                const auto* parent_schunk = std::get_if<detail::schunk<T>>(parent.m_schunk.get());
+                if (!parent_schunk)
+                {
+                    built[idx].emplace(channels[idx], width, height, resolved.as_params());
+                    continue;
+                }
+                auto context = detail::create_compression_context<T>(
+                    resolved.codec, parent.m_num_threads, resolved.level, resolved.block_bytes, 0, width);
+                auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
+                detail::schunk<T> schunk(resolved.block_bytes, parent_schunk->chunk_bytes());
+                schunk.resize(parent_schunk->num_chunks());
+                // The up-front estimates hold only if the parent was cut into the same chunks; otherwise estimate here.
+                const auto first_estimate = std::find_if(estimates.begin(), estimates.end(),
+                                                         [idx](const auto& e) { return e[0] == idx; });
+                const bool same_chunks = parent_schunk->chunk_elements() == chunk_elems
+                    && first_estimate != estimates.end()
+                    && static_cast<size_t>(std::count_if(estimates.begin(), estimates.end(), [idx](const auto& e) { return e[0] == idx; }))
+                        == parent_schunk->num_chunks();
+                size_t offset = 0;
+                for (size_t chunk = 0; chunk < parent_schunk->num_chunks(); ++chunk)
+                {
+                    const size_t count = parent_schunk->chunk_elements(chunk);
+                    std::optional<bool> decided;
+                    if (same_chunks)
+                    {
+                        decided = pays[static_cast<size_t>(first_estimate - estimates.begin()) + chunk] != 0;
+                    }
+                    schunk.set_chunk_from_parent(
+                        cpu_context,
+                        channels[idx].subspan(offset, count),
+                        channels[parent_idx].subspan(offset, count),
+                        *parent_schunk,
+                        chunk,
+                        decided);
+                    offset += count;
+                }
+                built[idx].emplace(schunk_var<T>(std::move(schunk)), width, height, resolved.as_params());
+                built[idx]->m_num_threads = parent.m_num_threads;
+            }
+            for (auto& channel : built)
+            {
+                m_channels.push_back(std::move(*channel));
+            }
+        }
+
         /// Point every member of a colour group at its siblings' storage, so chunks compressed back later keep the
         /// cross-channel prediction (see `channel::m_siblings`). Only where the groups were predicted at construction.
         void link_colour_groups(const detail::resolved_params& resolved)
@@ -2279,15 +2437,15 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t scanlines_per_band = scanlines_per_chunk * chunks_per_band;
             rows_per_read = std::min(rows_per_read, std::max(row_step, scanlines_per_band));
 
-            // Colour groups among the channels read together (cross-channel prediction, gpu codecs).
+            // Colour groups among the channels read together (cross-channel prediction).
             std::vector<std::array<size_t, 3>> colour_groups;
             std::vector<size_t> layer_references;
-            if (enums::is_gpu_codec(resolved.codec) && resolved.cross_channel)
+            if (resolved.cross_channel)
             {
                 const std::vector<std::string> names(
                     spec.channelnames.begin() + chbegin, spec.channelnames.begin() + chend);
                 colour_groups = detail::colour_groups(names);
-                if (resolved.predict_layers)
+                if (enums::is_gpu_codec(resolved.codec) && resolved.predict_layers)
                 {
                     layer_references = detail::layer_references(names, colour_groups);
                 }
@@ -2449,17 +2607,40 @@ NAMESPACE_COMPRESSED_IMAGE
                     row_width
                 );
                 auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
-                for (auto channel_idx : std::views::iota(0, nchannels))
+                // Colour groups: members 0 and 2 (R, B / X, Z) may store their difference to member 1, compressed first.
+                std::vector<int> parent_of(static_cast<size_t>(nchannels), -1);
+                for (const auto& members : colour_groups)
                 {
-                    for (size_t band_chunk = 0; band_chunk < band_chunks; ++band_chunk)
+                    parent_of[members[0]] = static_cast<int>(members[1]);
+                    parent_of[members[2]] = static_cast<int>(members[1]);
+                }
+                for (const bool children : {false, true})
+                {
+                    for (auto channel_idx : std::views::iota(0, nchannels))
                     {
-                        const size_t offset = band_chunk * chunk_elements;
-                        schunks[channel_idx].set_chunk(
-                            cpu_context,
-                            channel_spans[channel_idx].subspan(offset, std::min(chunk_elements, read_elements - offset)),
-                            first_chunk + band_chunk,
-                            false /* validate_chunk_sizes */
-                        );
+                        const int parent = parent_of[static_cast<size_t>(channel_idx)];
+                        if ((parent >= 0) != children)
+                        {
+                            continue;
+                        }
+                        for (size_t band_chunk = 0; band_chunk < band_chunks; ++band_chunk)
+                        {
+                            const size_t offset = band_chunk * chunk_elements;
+                            const size_t count = std::min(chunk_elements, read_elements - offset);
+                            const auto values = channel_spans[channel_idx].subspan(offset, count);
+                            if (children)
+                            {
+                                schunks[channel_idx].set_chunk_from_parent(
+                                    cpu_context,
+                                    values,
+                                    channel_spans[static_cast<size_t>(parent)].subspan(offset, count),
+                                    schunks[static_cast<size_t>(parent)],
+                                    first_chunk + band_chunk
+                                );
+                                continue;
+                            }
+                            schunks[channel_idx].set_chunk(cpu_context, values, first_chunk + band_chunk, false /* validate_chunk_sizes */);
+                        }
                     }
                 }
             };

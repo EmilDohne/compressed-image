@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -20,9 +22,11 @@
 #include "compressed/cuda/filters/signmag.h"
 #include "compressed/cuda/filters/bitshuffle.h"
 #include "compressed/cuda/filters/med.h"
+#include "compressed/cuda/filters/med2.h"
 #include "compressed/cuda/filters/hilbert.h"
 #include "compressed/cuda/filters/planepack.h"
 #include "compressed/cuda/filters/f2h.h"
+#include "compressed/cuda/filters/quant.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE
@@ -123,6 +127,12 @@ NAMESPACE_COMPRESSED_IMAGE
                     return fn(filter::hilbert::instance());
                 case enums::filter::f2h:
                     return fn(filter::f2h::instance());
+                case enums::filter::med2:
+                    return fn(filter::med2::instance());
+                case enums::filter::q255:
+                    return fn(filter::q255::instance());
+                case enums::filter::q65535:
+                    return fn(filter::q65535::instance());
                 case enums::filter::planepack:
                     // Not a length-preserving filter: the compressor runs it (pack_forward / unpack_backward).
                     get_logger()->critical("planepack must be the last filter and is applied by the compressor");
@@ -134,7 +144,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Whether `filter` leaves a buffer of this layout unchanged, so it need not run at all.
             ///
-            /// hilbert leaves a chunk of fewer than two rows in place, med passes data of unknown width through. Both are the identity in either direction, so skipping them writes the same bytes as
+            /// hilbert leaves a chunk of fewer than two rows in place, med / med2 pass data of unknown width through. Both are the identity in either direction, so skipping them writes the same bytes as
             /// running them (which used to cost one device-to-device copy per chunk).
             [[nodiscard]] inline bool is_identity(const gpu_filter& filter,
                                                   const size_t length,
@@ -145,7 +155,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     return row_stride == 0 || length / type_size / row_stride < 2;
                 }
-                if (filter.type == enums::filter::med)
+                if (filter.type == enums::filter::med || filter.type == enums::filter::med2)
                 {
                     return row_stride == 0;
                 }
@@ -326,6 +336,235 @@ NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             return detail::ping_pong<T>(filters.begin(), filters.end(), true, input, output, segments, row_stride,
                                         stream);
+        }
+
+
+        // ##########################################################################
+        // Per-chunk predictor choice: med, none or med2
+        // ##########################################################################
+
+        /// \brief The predictor a chunk took in place of the pipeline's `med` (see med::select).
+        enum class predictor : int8_t
+        {
+            med = 0,  ///< the pipeline as given
+            none = 1, ///< med and the sign fold after it dropped: the values go straight to the next stage
+            med2 = 2, ///< med over the 2x2 phases (camera mosaics)
+        };
+
+        /// \brief Position of the `med` the per-chunk choice replaces: a med followed by a sign fold (zigzag /
+        /// signmag), with a known width and the med plugin's choice and med2 entry points loaded. nullopt otherwise.
+        inline std::optional<size_t> predictor_choice_at(const std::vector<gpu_filter>& filters, const size_t row_stride)
+        {
+            if (row_stride == 0 || !filter::med::instance().can_select() || !filter::med2::instance().available())
+            {
+                return std::nullopt;
+            }
+            for (size_t i = 0; i + 1 < filters.size(); ++i)
+            {
+                if (filters[i].type == enums::filter::med
+                    && (filters[i + 1].type == enums::filter::zigzag || filters[i + 1].type == enums::filter::signmag))
+                {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        }
+
+        /// \brief The filter list a chunk records for `mode` (`filters` itself for med).
+        inline std::vector<gpu_filter> chosen_pipeline(std::vector<gpu_filter> filters, const size_t row_stride,
+                                                       const predictor mode)
+        {
+            const auto at = predictor_choice_at(filters, row_stride);
+            if (!at || mode == predictor::med)
+            {
+                return filters;
+            }
+            if (mode == predictor::none)
+            {
+                filters.erase(filters.begin() + static_cast<std::ptrdiff_t>(*at),
+                              filters.begin() + static_cast<std::ptrdiff_t>(*at + 2));
+            }
+            else
+            {
+                filters[*at].type = enums::filter::med2;
+            }
+            return filters;
+        }
+
+        /// \brief The segmented forward pipeline with the predictor chosen per segment on the device.
+        ///
+        /// Where predictor_choice_at finds a place, med::select_forward estimates every segment from the data reaching
+        /// med, writes its mode to `modes` (device, one per segment, read back with the compressed sizes) and runs the
+        /// chosen med / med2 forward; the sign fold then runs over the predicted segments only (the others have length
+        /// 0 in its table), so segments without a predictor never move and land in the same buffer as the rest. Each segment
+        /// gets the bytes chosen_pipeline(filters, row_stride, mode) writes on its own. Elsewhere `modes` is filled
+        /// with med and this is apply_forward_pipeline. Returns the buffer (`input` or `output`) holding the result.
+        template <typename T>
+        void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
+                                     void* input,
+                                     void* output,
+                                     const segment_table& segments,
+                                     const size_t row_stride,
+                                     int8_t* modes,
+                                     const cudaStream_t stream = cudaStreamPerThread)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            const auto at = predictor_choice_at(filters, row_stride);
+            if (!at)
+            {
+                cuda_api::instance().memset_async(modes, 0, segments.size());
+                return apply_forward_pipeline<T>(filters, input, output, segments, row_stride, stream);
+            }
+            void* src = detail::ping_pong<T>(filters.begin(), filters.begin() + static_cast<std::ptrdiff_t>(*at), true,
+                                             input, output, segments, row_stride, stream);
+            void* dst = src == input ? output : input;
+            const size_t count = segments.size();
+            // One scratch buffer: 3 estimate sums, then the fold's length table.
+            auto scratch = make_device_buffer_async<size_t>(count * 4);
+            auto* src_bytes = static_cast<uint8_t*>(src) + segments.base();
+            auto* dst_bytes = static_cast<uint8_t*>(dst) + segments.base();
+            auto folded_segments = segments.device();
+            folded_segments.lengths = scratch.get() + count * 3;
+            static_assert(sizeof(size_t) == sizeof(unsigned long long));
+            filter::med::instance().select_forward(src_bytes, dst_bytes, segments.device(), sizeof(T), row_stride,
+                                                   reinterpret_cast<unsigned long long*>(scratch.get()), modes,
+                                                   scratch.get() + count * 3, stream);
+            const bool folded = detail::with_plugin(filters[*at + 1], [&](const auto& fold)
+            {
+                return fold.available() && fold.forward_segments(dst_bytes, src_bytes, folded_segments, sizeof(T),
+                                                                 row_stride, stream);
+            });
+            if (!folded)
+            {
+                throw std::runtime_error("The sign fold after med is unavailable for the predictor choice.");
+            }
+            return detail::ping_pong<T>(filters.begin() + static_cast<std::ptrdiff_t>(*at + 2), filters.end(), true,
+                                        src, dst, segments, row_stride, stream);
+        }
+
+
+        namespace detail
+        {
+            /// \brief Run one elementwise filter forward over segments [first, last) of `table`, in one launch: the
+            /// device table sliced (`lengths` replaces its lengths if given, e.g. the fold table of the predictor choice).
+            inline void apply_slice(const gpu_filter& filter, const void* input, void* output, const segment_table& table,
+                                    const size_t first, const size_t last, const size_t* lengths, const size_t type_size,
+                                    const size_t row_stride, const cudaStream_t stream)
+            {
+                auto slice = table.device();
+                slice.offsets += first;
+                slice.lengths = (lengths ? lengths : slice.lengths) + first;
+                slice.count = last - first;
+                const bool done = with_plugin(filter, [&](const auto& inst)
+                {
+                    return inst.available() && inst.forward_segments(
+                        static_cast<const uint8_t*>(input) + table.base(), static_cast<uint8_t*>(output) + table.base(),
+                        slice, type_size, row_stride, stream);
+                });
+                if (!done)
+                {
+                    throw std::runtime_error(std::format("The {} filter (segmented) is unavailable for a mixed batch.",
+                                                         enums::to_string(filter.type)));
+                }
+            }
+        }
+
+        /// \brief The segmented forward pipeline where segment s takes `pipelines[s]`, all of which differ only in
+        /// elementwise stages (the per-chunk variants: the head before med and the sign fold after it).
+        ///
+        /// One pipeline for every segment is the single-pipeline call (with the predictor choice if `modes`). Otherwise
+        /// stage by stage: a stage all segments share is one launch over the table, one that differs one launch per
+        /// run of segments sharing it; with `modes` (device, one per segment) med is chosen per segment in one select
+        /// launch as in the single-pipeline call, and the folds run per run over its fold table. Each segment gets
+        /// the bytes its own pipeline writes on its own (chosen_pipeline for its mode). Returns `input` or `output`.
+        template <typename T>
+        void* apply_forward_pipelines(std::span<const std::vector<gpu_filter>* const> pipelines,
+                                      void* input,
+                                      void* output,
+                                      const segment_table& segments,
+                                      const size_t row_stride,
+                                      int8_t* modes,
+                                      const cudaStream_t stream = cudaStreamPerThread)
+        {
+            _COMPRESSED_PROFILE_FUNCTION();
+            const auto& first = *pipelines.front();
+            const bool uniform = std::ranges::all_of(pipelines, [&](const auto* p)
+            {
+                return std::ranges::equal(*p, first, [](const gpu_filter& a, const gpu_filter& b) { return a.type == b.type; });
+            });
+            if (uniform)
+            {
+                return modes ? apply_forward_pipeline<T>(first, input, output, segments, row_stride, modes, stream)
+                             : apply_forward_pipeline<T>(first, input, output, segments, row_stride, stream);
+            }
+            if (!std::ranges::all_of(pipelines, [&](const auto* p) { return p->size() == first.size(); }))
+            {
+                throw std::invalid_argument("apply_forward_pipelines: the pipelines must differ in single stages only");
+            }
+            const auto at = modes ? predictor_choice_at(first, row_stride) : std::nullopt;
+            if (modes && !at)
+            {
+                cuda_api::instance().memset_async(modes, 0, segments.size());
+            }
+            const size_t count = segments.size();
+            // Each run of segments whose filter at `stage` is the same.
+            const auto for_each_run = [&](const size_t stage, auto&& fn)
+            {
+                for (size_t start = 0; start < count;)
+                {
+                    size_t end = start + 1;
+                    while (end < count && (*pipelines[end])[stage].type == (*pipelines[start])[stage].type)
+                    {
+                        ++end;
+                    }
+                    fn((*pipelines[start])[stage], start, end);
+                    start = end;
+                }
+            };
+            void* src = input;
+            void* dst = output;
+            for (size_t stage = 0; stage < first.size(); ++stage)
+            {
+                if (at && stage == *at)
+                {
+                    // med chosen per segment (same position in every pipeline), then the folds over the predicted
+                    // segments only, back into `src`: segments without a predictor never move (see the overload above).
+                    auto scratch = make_device_buffer_async<size_t>(count * 4);
+                    static_assert(sizeof(size_t) == sizeof(unsigned long long));
+                    filter::med::instance().select_forward(
+                        static_cast<uint8_t*>(src) + segments.base(), static_cast<uint8_t*>(dst) + segments.base(),
+                        segments.device(), sizeof(T), row_stride, reinterpret_cast<unsigned long long*>(scratch.get()),
+                        modes, scratch.get() + count * 3, stream);
+                    for_each_run(stage + 1, [&](const gpu_filter& fold, const size_t start, const size_t end)
+                    {
+                        detail::apply_slice(fold, dst, src, segments, start, end, scratch.get() + count * 3, sizeof(T),
+                                            row_stride, stream);
+                    });
+                    ++stage;
+                    continue;
+                }
+                const bool common = std::ranges::all_of(pipelines, [&](const auto* p)
+                {
+                    return (*p)[stage].type == first[stage].type;
+                });
+                if (common)
+                {
+                    if (detail::ping_pong<T>(first.begin() + static_cast<std::ptrdiff_t>(stage),
+                                             first.begin() + static_cast<std::ptrdiff_t>(stage + 1), true, src, dst,
+                                             segments, row_stride, stream) == dst)
+                    {
+                        std::swap(src, dst);
+                    }
+                    continue;
+                }
+                // A differing stage is elementwise (never an identity), so every run moves to `dst`.
+                for_each_run(stage, [&](const gpu_filter& filter, const size_t start, const size_t end)
+                {
+                    detail::apply_slice(filter, src, dst, segments, start, end, nullptr, sizeof(T), row_stride, stream);
+                });
+                std::swap(src, dst);
+            }
+            return src;
         }
 
 

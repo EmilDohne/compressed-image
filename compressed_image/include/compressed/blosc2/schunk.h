@@ -245,8 +245,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 const auto& chunk_data = std::get<cpu_container>(this->m_chunks.at(index));
-                auto chunk_span = std::span<const std::byte>(chunk_data.begin(), chunk_data.end());
-                blosc2::decompress(decompression_ctx, std::span<T>(buffer), chunk_span);
+                detail::decompress_chunk(decompression_ctx, std::span<T>(buffer), chunk_data);
             }
 
             void set_chunk(blosc2::context_ptr& compression_ctx,
@@ -264,6 +263,41 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     this->validate_chunk_sizes();
                 }
+            }
+
+            /// \brief Compress chunk `index` from `uncompressed`, as the difference to `parent` (the same chunk of the
+            /// colour group's parent channel, already stored as chunk `index` of `parent_schunk`) where that is
+            /// estimated to pay (`blosc2::detail::colour_pays`; `decided` passes that estimate in when it was made up front).
+            void set_chunk_from_parent(blosc2::context_ptr& compression_ctx,
+                                       std::span<const T> uncompressed,
+                                       std::span<const T> parent,
+                                       const schunk& parent_schunk,
+                                       size_t index,
+                                       const std::optional<bool> decided = std::nullopt)
+            {
+                this->validate_chunk_index(index);
+                const auto* parent_chunk = parent_schunk.cpu_chunk_at(index);
+                blosc2_cparams cparams;
+                blosc2_ctx_get_cparams(compression_ctx.get(), &cparams);
+                const size_t width = blosc2::detail::is_adaptive(cparams) ? blosc2::detail::context_width(cparams) : 0;
+                if (parent_chunk && !parent_chunk->parent && parent.size() == uncompressed.size()
+                    && (decided ? *decided
+                                : blosc2::detail::colour_pays(uncompressed.data(), parent.data(), uncompressed.size(), width,
+                                                              cparams.compcode)))
+                {
+                    blosc2::detail::residual_buffer scratch(uncompressed.size_bytes());
+                    const auto diff = std::span<T>(reinterpret_cast<T*>(scratch.data.data()), uncompressed.size());
+                    blosc2::detail::colour_forward(uncompressed.data(), parent.data(), diff.data(), diff.size());
+                    auto compressed = blosc2::compress_to_chunk<T>(compression_ctx.get(), std::span<const T>(diff), true);
+                    // ponytail: a chunk blosc2 stores memcpyed or as a special value stays unpredicted (older builds
+                    // would decode it without running the marker filter); grey AOVs (all-zero differences) lose out.
+                    if (!blosc2::detail::chunk_skips_filters(compressed))
+                    {
+                        this->m_chunks[index] = detail::cpu_chunk(std::move(compressed), *parent_chunk);
+                        return;
+                    }
+                }
+                this->set_chunk(compression_ctx, uncompressed, index, false);
             }
 
             void set_chunk(cuda::nvcomp_context compression_ctx,
