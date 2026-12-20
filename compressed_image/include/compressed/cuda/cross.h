@@ -62,6 +62,9 @@ NAMESPACE_COMPRESSED_IMAGE
             ///                read back by the caller after its next synchronization.
             /// \param is_float The prediction key here and in `estimate` / `backward`: 0 integers, 1 fmap (floats),
             ///                 `s_key_f2h` (float32 groups taking the f2h pipeline).
+            /// \param width    The row width of the chunks in elements (for the estimate's 2D residuals).
+            /// \param typesize The element size in bytes.
+            /// \param stream   The stream to run on.
             void forward(std::byte* base, std::span<const size_t> groups, int8_t* parents, const size_t width,
                          const size_t typesize, const int is_float, cudaStream_t stream = cudaStreamPerThread) const
             {

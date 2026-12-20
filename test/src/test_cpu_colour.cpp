@@ -69,7 +69,7 @@ namespace
             for (size_t k = 0; k < 64; ++k)
             {
                 const size_t i = (k * 7919) % (width * height);
-                std::memcpy(&out[k % 3][i], &patterns[k % patterns.size()], sizeof(T));
+                std::memcpy(static_cast<void*>(&out[k % 3][i]), &patterns[k % patterns.size()], sizeof(T));
             }
         }
         return out;

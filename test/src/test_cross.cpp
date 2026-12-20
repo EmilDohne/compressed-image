@@ -76,7 +76,7 @@ namespace
                 if ((i + 31 * c) % 211 == 0)
                 {
                     const U bits = specials[(i / 211 + c) % specials.size()];
-                    std::memcpy(&out[c][i], &bits, sizeof(T));
+                    std::memcpy(static_cast<void*>(&out[c][i]), &bits, sizeof(T));
                 }
             }
         }
@@ -433,7 +433,7 @@ namespace
                 {
                     std::memcpy(&bits, &beauty[next][i], sizeof(T));
                 }
-                std::memcpy(&layer[c][i], &bits, sizeof(T));
+                std::memcpy(static_cast<void*>(&layer[c][i]), &bits, sizeof(T));
             }
         }
         return {beauty, layer};

@@ -51,7 +51,7 @@ namespace
                 half value = static_cast<half>(static_cast<float>(x + y) * 0.01f + static_cast<float>(r & 0xFF) * 1e-3f);
                 if (r % 41 == 0)
                 {
-                    std::memcpy(&value, &special[(r >> 8) % special.size()], sizeof(half));
+                    std::memcpy(static_cast<void*>(&value), &special[(r >> 8) % special.size()], sizeof(half));
                 }
                 data[i] = value;
             }
@@ -435,9 +435,9 @@ TEST_CASE("Gpu levels reduce every half bit pattern like the host")
         for (size_t x = 0; x < width; ++x)
         {
             const auto bits = static_cast<uint16_t>((y / 4) * (width / 4) + x / 4);
-            std::memcpy(&blocks[y * width + x], &bits, sizeof(half));
+            std::memcpy(static_cast<void*>(&blocks[y * width + x]), &bits, sizeof(half));
             const auto noise = static_cast<uint16_t>(rng());
-            std::memcpy(&random[y * width + x], &noise, sizeof(half));
+            std::memcpy(static_cast<void*>(&random[y * width + x]), &noise, sizeof(half));
         }
     }
     const std::vector<std::span<const half>> spans = {blocks, random};

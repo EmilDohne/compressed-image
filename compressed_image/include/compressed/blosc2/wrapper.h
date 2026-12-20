@@ -1076,6 +1076,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param context A raw pointer to the Blosc2 compression context.
         /// \param data The input data to be compressed.
         /// \param chunk The output chunk where compressed data will be stored.
+        /// \param colour Whether `data` holds colour-predicted differences (marks the chunk with the colour filter).
         /// \returns The compressed byte size of the chunk, including blosc2's header.
         /// \throws std::runtime_error if compression fails, with the Blosc2 error code.
         template <typename T>
@@ -1085,11 +1086,11 @@ NAMESPACE_COMPRESSED_IMAGE
             return detail::compress_bytes(context, reinterpret_cast<const std::byte*>(data.data()), data.size_bytes(), chunk, colour);
         }
 
-        /// \copydoc compress(context_raw_ptr, std::span<const T>, std::span<std::byte>)
+        /// \copydoc compress(context_raw_ptr, std::span<const T>, std::span<std::byte>, const bool)
         template <typename T>
-        size_t compress(context_raw_ptr context, std::span<T> data, std::span<std::byte> chunk)
+        size_t compress(context_raw_ptr context, std::span<T> data, std::span<std::byte> chunk, const bool colour = false)
         {
-            return compress(context, std::span<const T>(data), chunk);
+            return compress(context, std::span<const T>(data), chunk, colour);
         }
 
         /// Compress the `data` into `chunk` using the provided `context`.

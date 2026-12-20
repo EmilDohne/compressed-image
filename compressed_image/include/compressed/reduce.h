@@ -51,12 +51,18 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     if constexpr (sizeof(T) == 4)
                     {
                         const uint32_t bits = 0x7FC00000u;
-                        std::memcpy(&canonical, &bits, sizeof(T));
+                        std::memcpy(static_cast<void*>(&canonical), &bits, sizeof(T));
+                    }
+                    else if constexpr (sizeof(T) == 8)
+                    {
+                        const uint64_t bits = 0x7FF8000000000000u;
+                        std::memcpy(static_cast<void*>(&canonical), &bits, sizeof(T));
                     }
                     else
                     {
+                        static_assert(sizeof(T) == 2);
                         const uint16_t bits = 0x7E00u;
-                        std::memcpy(&canonical, &bits, sizeof(T));
+                        std::memcpy(static_cast<void*>(&canonical), &bits, sizeof(T));
                     }
                     return canonical;
                 }

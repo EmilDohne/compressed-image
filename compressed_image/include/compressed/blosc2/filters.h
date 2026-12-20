@@ -1312,6 +1312,11 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
 #if defined(COMPRESSED_RESIDUAL_AVX2)
+#if defined(__GNUC__)
+// std::array<__m128i, N> drops __m128i's alignment attribute from the template argument; the arrays live in registers.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wignored-attributes"
+#endif
             /// SSE4.1 operations on 16-byte vectors of U (1, 2 or 4 bytes) for `med_backward_simd`.
             template <typename U>
             struct med_lanes;
@@ -1669,6 +1674,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
             }
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 #endif
 
             /// Inverse of `predict_forward_rows`, in place (`data` holds the residuals of the rows). Decodes in the mapped

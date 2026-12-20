@@ -63,7 +63,7 @@ namespace
             {
                 const uint16_t bits = (i % 97 == 0) ? static_cast<uint16_t>(0x7E00 + (state & 0x1F))
                     : static_cast<uint16_t>(0x3C00 + (i % 2048) + (state & 0x7));
-                std::memcpy(&data[i], &bits, sizeof(T));
+                std::memcpy(static_cast<void*>(&data[i]), &bits, sizeof(T));
             }
             else
             {

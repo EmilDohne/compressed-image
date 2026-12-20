@@ -46,6 +46,10 @@ NAMESPACE_COMPRESSED_IMAGE
             ///               beauty's 3 chunks, then their length in bytes.
             /// \param flags  3 per group (device), written: 1 = the member is stored minus the beauty's. Read back by
             ///               the caller after its next synchronization.
+            /// \param width    The row width of the chunks in elements (for the estimate's 2D residuals).
+            /// \param typesize The element size in bytes.
+            /// \param is_float Whether the elements are floats (predicted in the fmap domain).
+            /// \param stream   The stream to run on.
             void forward(std::byte* base, std::span<const size_t> groups, int8_t* flags, const size_t width,
                          const size_t typesize, const bool is_float, cudaStream_t stream = cudaStreamPerThread) const
             {
