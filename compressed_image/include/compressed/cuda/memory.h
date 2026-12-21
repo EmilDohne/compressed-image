@@ -554,7 +554,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// (or fills) the other, so both run at full speed and overlap. The slots are allocated once per device and
         /// intentionally never freed (process lifetime, like the blosc2 pool): pinning per call costs 50-130 ms.
         ///
-        /// Not thread-safe: callers hold the lane's mutex (see compressor::run_lanes).
+        /// Not thread-safe: callers hold the lane's mutex (see detail::run_lanes).
         class pinned_staging
         {
         public:

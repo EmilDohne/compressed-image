@@ -50,6 +50,9 @@ Entry point for the various compressors of nvcomp
 #include "compressed/cuda/reduce.h"
 #include "compressed/cuda/gpu.h"
 #include "compressed/cuda/filters/filter.h"
+#include "compressed/cuda/compressors/chunk.h"
+#include "compressed/cuda/compressors/lanes.h"
+#include "compressed/cuda/compressors/parent_cache.h"
 
 
 namespace
@@ -57,31 +60,6 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        struct gpu_filter;
-        /// \brief compression options for the various nvcomp compressors.
-        using compression_options = std::variant<
-            nvcompBatchedLZ4CompressOpts_t,
-            nvcompBatchedCascadedCompressOpts_t,
-            nvcompBatchedDeflateCompressOpts_t,
-            nvcompBatchedGdeflateCompressOpts_t,
-            nvcompBatchedGzipCompressOpts_t,
-            nvcompBatchedSnappyCompressOpts_t,
-            nvcompBatchedZstdCompressOpts_t
-        >;
-
-        /// \brief decompression options for the various nvcomp compressors.
-        using decompression_options = std::variant<
-            nvcompBatchedLZ4DecompressOpts_t,
-            nvcompBatchedCascadedDecompressOpts_t,
-            nvcompBatchedDeflateDecompressOpts_t,
-            nvcompBatchedGdeflateDecompressOpts_t,
-            nvcompBatchedGzipDecompressOpts_t,
-            nvcompBatchedSnappyDecompressOpts_t,
-            nvcompBatchedZstdDecompressOpts_t
-        >;
-
-        /// \brief Compression context for nvcomp/cuda based compression and decompression.
-        ///
         /// \brief Sees the chunks of a compress batch on the device, between their upload and the filters.
         ///
         /// Called on the lane's thread (its `cudaStreamPerThread` orders the work) with input indices and, per index,
@@ -90,197 +68,6 @@ NAMESPACE_COMPRESSED_IMAGE
         /// same buffer. Lanes call it concurrently.
         using batch_tap = std::function<void(std::span<const size_t> indices, std::span<const std::byte* const> device_chunks)>;
 
-        /// Similar in scope to a `blosc2_context` struct but instead holds gpu-specific information.
-        struct nvcomp_context
-        {
-            /// The options to use for compression
-            compression_options comp_options{};
-
-            /// The options to use for decompression
-            decompression_options decomp_options{};
-
-            /// The block size used for compression. All blocks will have this size except for the last one which may
-            /// be smaller. The input is split into this many blocks. If the requested block size exceeds what the
-            /// compressor allows, it is internally reduced. A typical recommended value is 65536 (2^16).
-            size_t block_size = s_default_block_bytes;
-
-            /// The compression codec to be used. Must be one of the GPU codecs to be valid.
-            NAMESPACE_COMPRESSED_IMAGE::enums::codec codec{};
-
-            /// The GPU device to use for compression/decompression.
-            int gpu_device = 0;
-
-            /// The scanline width (row stride) of the data in elements. Forwarded to 2D-aware
-            /// filters (e.g. delta / bytedelta row reset) so they can restart prediction at row
-            /// boundaries. A value of 0 disables row-aware behaviour (filters treat the whole
-            /// chunk as a single 1D stream, matching the legacy behaviour). Stored alongside the
-            /// chunk so the backward pipeline reconstructs with the exact same segmentation.
-            size_t row_stride = 0;
-        };
-
-
-        /// A single compressed chunk holding a collection of blocks inside it. Similar to a blosc2 chunk but instead
-        /// of being stored as a single chunk
-        ///
-        /// .. note::
-        ///		The block sizes of the chunk will always be equal to `max_block_size` except for the last block which
-        ///		may be smaller.
-        template <typename T>
-        struct compressed_chunk
-        {
-            /// \brief The compressed data, on the device. Shared (never modified once compressed) so that the chunks
-            /// predicted from this one can keep it alive, see `parent`.
-            std::shared_ptr<const cuda_device_buffer_async<std::byte>> compressed_data =
-                std::make_shared<const cuda_device_buffer_async<std::byte>>();
-
-            /// \brief The compressed size of each block in bytes.
-            std::vector<size_t> compressed_block_sizes{};
-
-            /// \brief The uncompressed block sizes of all the blocks inside. Expressed as bytes.
-            std::vector<size_t> uncompressed_block_sizes{};
-
-            /// \brief The compression context used for compression/decompression. Once set this may not be modified.
-            nvcomp_context context{};
-
-            std::vector<gpu_filter> filters{};
-
-            /// \brief Flag indicating if the entire chunk was filled with constant values
-            std::optional<T> constant_value = std::nullopt;
-
-            /// \brief Cross-channel prediction: if set, this chunk stores its values as the wrap-around difference to
-            /// the parent's (in the fmap domain for floats, see plugins/cross), and decoding it decodes the parent too.
-            /// The parent is a snapshot sharing the reference chunk's compressed bytes, so replacing the reference
-            /// chunk in its channel later leaves this one decodable.
-            std::shared_ptr<const compressed_chunk> parent{};
-            /// \brief Cross-layer prediction (`params::predict_layers`): if set, this chunk's values, once its own
-            /// cross-channel prediction is undone, are the wrap-around difference to the reference's (a beauty chunk,
-            /// never predicted from a layer itself; fmap domain for floats, see plugins/cross/layers_kernels.cu).
-            /// A snapshot like `parent`.
-            std::shared_ptr<const compressed_chunk> reference{};
-            /// \brief The chunk's bytes when its blocks hold a shorter planepack stream, 0 when the blocks hold the
-            /// (filtered) chunk at its own length (no planepack, or a chunk planepack stored unpacked). A packed chunk
-            /// keeps its block count; its blocks are the packed stream cut into equal parts, back to back.
-            size_t unpacked_bytes = 0;
-
-            /// \brief Its colour group used cross-channel prediction at this chunk index when compressed (kept when the
-            /// chunk is compressed back): only such chunks are re-predicted then, see `compress_batch_against`.
-            bool cross_group = false;
-
-            compressed_chunk() = default;
-
-            compressed_chunk(
-                cuda_device_buffer_async<std::byte> _compressed_data,
-                std::vector<size_t> _comp_sizes,
-                std::vector<size_t> _uncomp_sizes,
-                nvcomp_context ctx,
-                std::vector<gpu_filter> _filters,
-                std::optional<T> _chunk_constant,
-                size_t _unpacked_bytes = 0)
-                :
-                compressed_data(std::make_shared<const cuda_device_buffer_async<std::byte>>(std::move(_compressed_data))),
-                compressed_block_sizes(std::move(_comp_sizes)),
-                uncompressed_block_sizes(std::move(_uncomp_sizes)),
-                context(std::move(ctx)),
-                filters(std::move(_filters)),
-                constant_value(_chunk_constant),
-                unpacked_bytes(_unpacked_bytes)
-            {
-            }
-
-            compressed_chunk(const compressed_chunk&) = delete;
-            compressed_chunk& operator=(const compressed_chunk&) = delete;
-            compressed_chunk(compressed_chunk&&) noexcept = default;
-            compressed_chunk& operator=(compressed_chunk&&) noexcept = default;
-
-            /// \brief Create an independent copy of this chunk.
-            ///
-            /// Copy construction is deleted because the chunk owns a device allocation; this named
-            /// method makes the cost explicit. The compressed bytes are duplicated with a
-            /// device-to-device memcpy, everything else is plain host data.
-            [[nodiscard]] compressed_chunk clone() const
-            {
-                compressed_chunk out(
-                    this->compressed_data->clone(),
-                    this->compressed_block_sizes,
-                    this->uncompressed_block_sizes,
-                    this->context,
-                    this->filters,
-                    this->constant_value,
-                    this->unpacked_bytes
-                );
-                out.parent = this->parent;
-                out.cross_group = this->cross_group;
-                out.reference = this->reference;
-                return out;
-            }
-
-            /// \brief A snapshot of this chunk sharing its compressed bytes (no device copy), e.g. to be a `parent`.
-            [[nodiscard]] std::shared_ptr<const compressed_chunk> share() const
-            {
-                auto out = std::make_shared<compressed_chunk>();
-                out->compressed_data = this->compressed_data;
-                out->compressed_block_sizes = this->compressed_block_sizes;
-                out->uncompressed_block_sizes = this->uncompressed_block_sizes;
-                out->context = this->context;
-                out->filters = this->filters;
-                out->constant_value = this->constant_value;
-                out->unpacked_bytes = this->unpacked_bytes;
-                out->parent = this->parent;
-                out->cross_group = this->cross_group;
-                out->reference = this->reference;
-                return out;
-            }
-
-            /// \brief The compressed bytes this chunk holds itself (a parent's are counted by the parent).
-            [[nodiscard]] size_t csize() const
-            {
-                return this->compressed_data->bytes();
-            }
-
-            [[nodiscard]] size_t size() const
-            {
-                return this->byte_size() / sizeof(T);
-            }
-
-            [[nodiscard]] size_t byte_size() const
-            {
-                if (unpacked_bytes != 0)
-                {
-                    return unpacked_bytes;
-                }
-                return this->block_bytes();
-            }
-
-            /// \brief The bytes the codec blocks hold (the planepack stream of a packed chunk).
-            [[nodiscard]] size_t block_bytes() const
-            {
-                return std::accumulate(uncompressed_block_sizes.begin(), uncompressed_block_sizes.end(), size_t{0});
-            }
-
-            [[nodiscard]] inline size_t max_block_size() const
-            {
-                if (uncompressed_block_sizes.empty())
-                    return 0;
-
-                return uncompressed_block_sizes.at(0);
-            }
-        };
-
-
-        /// \brief The chunks of one colour group in a `compress_batch` call: chunk k of e.g. the R, G and B channels of a
-        /// layer (indices into the inputs). Each member is then stored raw or predicted from a sibling (see
-        /// `compressed_chunk::parent`), chosen per group on the device.
-        struct chunk_group
-        {
-            std::array<size_t, 3> chunks{};
-            /// Forces the parents (-1 raw, else the member 0..2 predicted from; must be acyclic), e.g. for tests, or
-            /// `cross::s_auto` x3 to let the device choose among all 16 modes. Unset: the star modes (`cross::s_auto_star`).
-            std::optional<std::array<int8_t, 3>> parents{};
-            /// Cross-layer prediction (`params::predict_layers`): the index, in the same span, of the beauty's group at
-            /// this chunk index, which each member may then be predicted from (see `compressed_chunk::reference`).
-            /// The referenced group must not have a reference itself.
-            std::optional<size_t> reference{};
-        };
 
         namespace detail
         {
@@ -308,123 +95,6 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// \brief Decoded cross-channel parents kept on the device for the next batch that needs them again.
-            ///
-            /// Decoding a predicted chunk decodes its parent too (as scratch), so reading a colour group one channel
-            /// per call decoded the parent once per member (+50% decode work into device memory), and the channel
-            /// iterator decoded it once more to re-predict the written-back chunks. Scratch parents are kept here;
-            /// a later batch copies them instead of decoding. Keyed by the compressed bytes, held weakly: a replaced
-            /// or freed chunk never matches again and its entry is dropped. Entries are published only once their
-            /// copy is complete and handed out as shared buffers a batch holds until it has synchronized, so frees
-            /// never race a reader (only the synchronous decode paths use it).
-            ///
-            /// ponytail: one process-wide byte budget (gpu_settings::parent_cache_bytes), and an entry no batch has
-            /// used in the last `s_keep_batches` batches makes room; per-image caches if several images interleave.
-            class parent_cache
-            {
-            public:
-                using buffer = std::shared_ptr<const cuda_device_buffer_async<std::byte>>;
-                using key = std::shared_ptr<const cuda_device_buffer_async<std::byte>>;
-
-                static parent_cache& instance()
-                {
-                    static parent_cache cache;
-                    return cache;
-                }
-
-                /// A new batch: its number orders the entries' last use.
-                size_t begin_batch()
-                {
-                    return ++m_batches;
-                }
-
-                /// The decoded bytes of the chunk with the compressed bytes `compressed`, null if not kept.
-                buffer find(const key& compressed, const int device, const size_t batch)
-                {
-                    std::lock_guard lock(m_mutex);
-                    const auto it = m_entries.find(compressed.get());
-                    if (it == m_entries.end() || it->second.compressed.expired() || it->second.device != device)
-                    {
-                        return nullptr;
-                    }
-                    it->second.last_use = batch;
-                    return it->second.decoded;
-                }
-
-                /// Whether `insert` would keep `bytes` for `compressed` now (dropping stale entries to make room), so a
-                /// batch copies only what is kept.
-                bool has_room(const key& compressed, const size_t bytes, const size_t batch, const size_t budget)
-                {
-                    std::lock_guard lock(m_mutex);
-                    if (const auto it = m_entries.find(compressed.get()); it != m_entries.end() && !it->second.compressed.expired())
-                    {
-                        return false;
-                    }
-                    make_room(bytes, batch, budget);
-                    return m_bytes + bytes <= budget;
-                }
-
-                /// Keep `decoded` (complete: the caller has synchronized) as the chunk with `compressed` bytes, if the
-                /// budget allows after dropping stale entries.
-                void insert(const key& compressed, const int device, buffer decoded, const size_t batch, const size_t budget)
-                {
-                    std::lock_guard lock(m_mutex);
-                    if (const auto it = m_entries.find(compressed.get()); it != m_entries.end())
-                    {
-                        if (!it->second.compressed.expired())
-                        {
-                            return;
-                        }
-                        // A freed chunk's bytes, now at the same address as a new chunk's.
-                        m_bytes -= it->second.decoded->bytes();
-                        m_entries.erase(it);
-                    }
-                    make_room(decoded->bytes(), batch, budget);
-                    if (m_bytes + decoded->bytes() > budget)
-                    {
-                        return;
-                    }
-                    m_bytes += decoded->bytes();
-                    m_entries[compressed.get()] = entry{compressed, device, std::move(decoded), batch};
-                }
-
-            private:
-                static constexpr size_t s_keep_batches = 8;
-
-                /// Drop expired entries and those unused for `s_keep_batches` batches if `bytes` do not fit (locked).
-                void make_room(const size_t bytes, const size_t batch, const size_t budget)
-                {
-                    if (m_bytes + bytes <= budget)
-                    {
-                        return;
-                    }
-                    for (auto it = m_entries.begin(); it != m_entries.end();)
-                    {
-                        if (it->second.compressed.expired() || it->second.last_use + s_keep_batches < batch)
-                        {
-                            m_bytes -= it->second.decoded->bytes();
-                            it = m_entries.erase(it);
-                        }
-                        else
-                        {
-                            ++it;
-                        }
-                    }
-                }
-
-                struct entry
-                {
-                    std::weak_ptr<const cuda_device_buffer_async<std::byte>> compressed;
-                    int device = 0;
-                    buffer decoded;
-                    size_t last_use = 0;
-                };
-
-                std::mutex m_mutex;
-                std::unordered_map<const void*, entry> m_entries;
-                size_t m_bytes = 0;
-                std::atomic<size_t> m_batches{0};
-            };
 
             /// \brief base cuda-based compressor base that provides utility functions for the various compressor implementations
             ///
@@ -675,287 +345,28 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 virtual ~compressor() = default;
 
-                /// \brief Compress a CPU buffer into a compressed chunk using CUDA.
+                /// \brief The chunk of an empty input: no blocks, nothing to run on the gpu.
+                static compressed_chunk<T> empty_chunk(const nvcomp_context& context, const std::vector<gpu_filter>& filters)
+                {
+                    return compressed_chunk<T>(cuda_device_buffer_async<std::byte>{}, {}, {}, context, filters, std::nullopt, 0);
+                }
+
+
+                /// \brief Compress one host buffer: a batch of one (see compress_batch), so the same chunk.
                 ///
-                /// This function transfers the input data to the specified CUDA device, splits it
-                /// into fixed-size blocks, compresses each block asynchronously, and copies the
-                /// compressed results back to host memory. The compression is performed using
-                /// the algorithm configured by \p context.
+                /// \param data     The input data buffer to compress (host memory).
+                /// \param context  The compression context.
+                /// \param _filters The filters to apply, the per-type defaults if not given.
                 ///
-                /// \param data        The input data buffer to compress (host memory).
-                /// \param context	   The compression/decompression context used for the generated blocks.
-                /// \param _filters     The filters to apply to the data before compression.
-                ///
-                /// \return A \c compressed_chunk containing the compressed blocks, their sizes,
-                ///         and codec metadata describing the compression algorithm used.
-                ///
-                /// \throws std::bad_variant_access  If the provided \p options are not valid for
-                ///                                  the current compression algorithm.
-                /// \throws std::runtime_error       If any CUDA memory allocation, copy, or kernel
-                ///                                  execution fails.
-                ///
-                /// \note Compression uses asynchronous CUDA operations with per-thread streams and
-                ///       memory pooling. Data is synchronized before returning, but overlapping
-                ///       work on other streams may proceed concurrently.
+                /// \throws std::runtime_error If any CUDA allocation, copy, kernel or nvcomp call fails.
                 compressed_chunk<T> compress(std::span<const T> data,
                                              nvcomp_context context,
                                              std::optional<std::vector<gpu_filter>> _filters = std::nullopt) const
                 {
-                    _COMPRESSED_PROFILE_FUNCTION();
-
-                    std::vector<gpu_filter> filters = _filters.value_or(this->get_default_filters());
-                    const bool choose = this->chooses_predictor(filters);
-                    if (auto pipelines = this->variant_filters(filters); !data.empty())
-                    {
-                        const auto variant = sample_variant(pitched_span<const T>::contiguous(data.data(), data.size()), pipelines);
-                        filters = std::move(*pipelines[static_cast<size_t>(variant)]);
-                    }
-                    const bool packs = cuda::ends_in_planepack(filters);
-                    context.block_size = this->fit_block_size(context.block_size);
-                    const size_t num_blocks = (data.size() * sizeof(T) + context.block_size - 1) / context.block_size;
-
-                    // ##################################################################################
-                    // empty chunk optimizations
-                    // ##################################################################################
-                    std::optional<T> chunk_constant = std::nullopt;
-
-                    if (!data.empty())
-                    {
-                        _COMPRESSED_PROFILE_SCOPE("chunk_constant");
-                        if (is_constant(data))
-                        {
-                            chunk_constant = data[0];
-                        }
-                    }
-
-                    if (chunk_constant.has_value())
-                    {
-                        auto block_sizes = this->generate_block_sizes(
-                            data.size() * sizeof(T),
-                            context.block_size,
-                            num_blocks
-                        );
-
-                        return compressed_chunk<T>(
-                            cuda_device_buffer_async<std::byte>{},
-                            // Empty device buffer
-                            std::vector<size_t>(num_blocks, 0),
-                            // 0 bytes compressed per block
-                            std::move(block_sizes),
-                            std::move(context),
-                            std::move(filters),
-                            chunk_constant // Pass the constant value
-                        );
-                    }
-
-                    // ##################################################################################
-                    // Set up device uncompressed memory
-                    // ##################################################################################
-                    device_guard guard(context.gpu_device);
-                    cuda_api::instance().set_mem_pool_size(context.gpu_device);
-
-                    auto block_sizes = this->generate_block_sizes(
-                        data.size() * sizeof(T),
-                        context.block_size,
-                        num_blocks
-                    );
-
-                    auto device_uncompressed_data = make_device_buffer_async<T>(data.size());
-                    cuda_api::instance().memcpy_async(
-                        device_uncompressed_data.get_raw(),
-                        static_cast<const void*>(data.data()),
-                        device_uncompressed_data.bytes(),
-                        cudaMemcpyHostToDevice
-                    );
-
-                    // ##################################################################################
-                    // Apply Forward Filter Pipeline (if any)
-                    // ##################################################################################
-
-                    // The pipeline ping-pongs between the upload buffer and this one, so the result lands in either.
-                    cuda_device_buffer_async<T> device_filtered_data;
-                    const void* active_uncompressed_buffer = device_uncompressed_data.get_raw();
-
-                    // The predictor chosen on the device (the default pipeline), read back with the compressed sizes.
-                    cuda_device_buffer_async<int8_t> device_mode;
-                    if (!filters.empty())
-                    {
-                        device_filtered_data = make_device_buffer_async<T>(data.size());
-
-                        if (choose)
-                        {
-                            device_mode = make_device_buffer_async<int8_t>(1);
-                            active_uncompressed_buffer = cuda::apply_forward_pipeline<T>(
-                                filters,
-                                device_uncompressed_data.get_raw(),
-                                device_filtered_data.get_raw(),
-                                segment_table({0}, {data.size() * sizeof(T)}),
-                                context.row_stride,
-                                device_mode.get()
-                            );
-                        }
-                        else
-                        {
-                            active_uncompressed_buffer = cuda::apply_forward_pipeline<T>(
-                                filters,
-                                device_uncompressed_data.get_raw(),
-                                device_filtered_data.get_raw(),
-                                device_uncompressed_data.bytes(),
-                                context.row_stride
-                            );
-                        }
-                    }
-
-                    auto device_block_pointers = compressor::generate_device_block_pointers(
-                        active_uncompressed_buffer,
-                        context.block_size,
-                        num_blocks
-                    );
-
-                    auto device_block_sizes = cuda_device_buffer_async<size_t>::from_host(block_sizes);
-
-                    // planepack shortens the data and lays the blocks out over the packed stream on the device
-                    // (stream-ordered after the uploads above); the block sizes come back with the compressed sizes.
-                    bool packed = false;
-                    if (packs)
-                    {
-                        auto* uncompressed = static_cast<std::byte*>(device_uncompressed_data.get_raw());
-                        auto* filtered = static_cast<std::byte*>(device_filtered_data.get_raw());
-                        auto* source = active_uncompressed_buffer == uncompressed ? uncompressed : filtered;
-                        auto* target = source == uncompressed ? filtered : uncompressed;
-                        packed = cuda::pack_forward<T>(source, target, segment_table({0}, {data.size() * sizeof(T)}),
-                                                       context.block_size, std::array{size_t{0}},
-                                                       device_block_pointers.get(), device_block_sizes.get());
-                        if (packed)
-                        {
-                            active_uncompressed_buffer = target;
-                        }
-                    }
-
-                    // ##################################################################################
-                    // Set up device temporary compressed memory
-                    // ##################################################################################
-
-                    auto max_block_compressed_size = this->block_max_compressed_size(
-                        context.block_size,
-                        context.comp_options
-                    );
-
-                    auto temp_compressed_buffer = make_device_buffer_async<std::byte>(
-                        num_blocks * max_block_compressed_size
-                    );
-                    std::byte* base_device_ptr = temp_compressed_buffer.get();
-
-                    std::vector<void*> host_compressed_ptrs(num_blocks);
-                    for (size_t i = 0; i < num_blocks; ++i)
-                    {
-                        host_compressed_ptrs[i] = static_cast<void*>(base_device_ptr + (i * max_block_compressed_size));
-                    }
-
-                    auto device_compressed_ptrs = cuda_device_buffer_async<void*>::from_host(host_compressed_ptrs);
-
-                    // ##################################################################################
-                    // Set up scratch buffer
-                    // ##################################################################################
-                    auto device_temp_compression_buffer = this->generate_temp_buffer(
-                        context.block_size,
-                        num_blocks,
-                        context.comp_options
-                    );
-
-                    // ##################################################################################
-                    // Call the compression routine
-                    // ##################################################################################
-                    auto device_compressed_bytes = make_device_buffer_async<size_t>(num_blocks);
-                    auto device_statuses = make_device_buffer_async<nvcompStatus_t>(num_blocks);
-
-                    this->compression_impl(
-                        context.block_size,
-                        num_blocks,
-                        device_block_pointers,
-                        device_block_sizes,
-                        device_temp_compression_buffer,
-                        device_compressed_ptrs,
-                        device_compressed_bytes,
-                        device_statuses,
-                        context.comp_options
-                    );
-
-                    // ##################################################################################
-                    // Copy sizes back to host & allocate flat fitted GPU buffer
-                    // ##################################################################################
-                    // Plain host vectors: these are a few hundred bytes, and a page-locked allocation/free per call
-                    // costs far more than a pageable copy (and implicitly synchronizes other streams).
-                    std::vector<size_t> host_compressed_sizes(num_blocks);
-                    std::vector<nvcompStatus_t> host_statuses(num_blocks);
-                    device_compressed_bytes.to_host(std::span<size_t>(host_compressed_sizes));
-                    device_statuses.to_host(std::span<nvcompStatus_t>(host_statuses));
-                    if (packed)
-                    {
-                        device_block_sizes.to_host(std::span<size_t>(block_sizes));
-                    }
-                    std::array<int8_t, 1> mode{0};
-                    if (device_mode.get() != nullptr)
-                    {
-                        device_mode.to_host(std::span<int8_t>(mode));
-                    }
-
-                    cuda_api::instance().stream_synchronize(cudaStreamPerThread);
-
-                    this->validate_per_block_statuses(host_statuses);
-                    filters = cuda::chosen_pipeline(std::move(filters), context.row_stride,
-                                                    static_cast<cuda::predictor>(mode[0]));
-                    const size_t unpacked_bytes = packed && std::accumulate(block_sizes.begin(), block_sizes.end(),
-                                                                            size_t{0}) != data.size() * sizeof(T)
-                                                      ? data.size() * sizeof(T)
-                                                      : 0;
-
-                    // Compute tracking offsets and total required memory size (Prefix Sum)
-                    size_t total_fitted_bytes = 0;
-                    std::vector<size_t> host_block_offsets(num_blocks);
-
-                    for (size_t i = 0; i < num_blocks; ++i)
-                    {
-                        host_block_offsets[i] = total_fitted_bytes;
-                        total_fitted_bytes += host_compressed_sizes[i];
-                    }
-
-                    // Allocate ONE single, tightly fitted GPU buffer for output
-                    auto fitted_device_buffer = make_device_buffer_async<std::byte>(total_fitted_bytes);
-                    std::byte* dest_base_ptr = fitted_device_buffer.get();
-
-                    // Parallel device-to-device streaming memcpys
-                    for (size_t i = 0; i < num_blocks; ++i)
-                    {
-                        const size_t actual_size = host_compressed_sizes[i];
-                        if (actual_size == 0) continue;
-
-                        const auto* src_ptr = static_cast<void*>(base_device_ptr + (i * max_block_compressed_size));
-                        auto* dst_ptr = static_cast<void*>(dest_base_ptr + host_block_offsets[i]);
-
-                        cuda_api::instance().memcpy_async(
-                            dst_ptr,
-                            src_ptr,
-                            actual_size,
-                            cudaMemcpyDeviceToDevice
-                        );
-                    }
-
-                    // ##################################################################################
-                    // Finalize async work
-                    // ##################################################################################
-                    cuda_api::instance().stream_synchronize(cudaStreamPerThread);
-
-                    return compressed_chunk<T>(
-                        std::move(fitted_device_buffer),
-                        std::move(host_compressed_sizes),
-                        std::move(block_sizes),
-                        std::move(context),
-                        filters,
-                        std::nullopt,
-                        unpacked_bytes
-                    );
-                };
+                    const std::array<std::span<const T>, 1> inputs{data};
+                    return std::move(this->compress_batch(std::span<const std::span<const T>>(inputs), std::move(context),
+                                                          0, std::move(_filters)).front());
+                }
 
 
                 /// \brief Compress several inputs (e.g. every channel of an image band) with batched nvcomp calls.
@@ -1013,14 +424,14 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                     std::vector<compressed_chunk<T>> out(inputs.size());
 
-                    // Empty inputs take the same short-cut as `compress`; constant ones are found inside the batches
-                    // (see compress_group), where the scan overlaps the other lane's gpu work.
+                    // Empty inputs need no gpu work; constant ones are found inside the batches (see compress_group),
+                    // where the scan overlaps the other lane's gpu work.
                     std::vector<size_t> pending;
                     for (size_t i = 0; i < inputs.size(); ++i)
                     {
                         if (inputs[i].empty())
                         {
-                            out[i] = this->compress(std::span<const T>{}, context, filters);
+                            out[i] = empty_chunk(context, filters);
                             continue;
                         }
                         pending.push_back(i);
@@ -1092,7 +503,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         if (inputs[i].empty())
                         {
-                            out[i] = this->compress(std::span<const T>{}, context, filters);
+                            out[i] = empty_chunk(context, filters);
                         }
                         else
                         {
@@ -1299,161 +710,16 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
 
 
-                /// \brief Decompress a compressed_chunk directly into a preallocated CPU buffer.
+                /// \brief Decompress one chunk into a host buffer of exactly its size: a batch of one (see
+                /// decompress_batch).
                 ///
-                /// This function decompresses all blocks in \p chunk and writes the output
-                /// sequentially into \p output. The caller must ensure that \p output is
-                /// large enough to hold the full decompressed data.
-                ///
-                /// \param chunk     The compressed data (blocks + sizes).
-                /// \param output    The preallocated span of memory where the uncompressed data
-                ///                  will be written.
-                ///
-                /// \throws std::runtime_error on CUDA or nvCOMP failure.
+                /// \throws std::invalid_argument if `output` does not hold the chunk's size.
+                /// \throws std::runtime_error on CUDA or nvcomp failure.
                 void decompress(const compressed_chunk<T>& chunk, std::span<T> output) const
                 {
-                    _COMPRESSED_PROFILE_FUNCTION();
-                    if (output.size() != chunk.size())
-                    {
-                        throw std::invalid_argument(
-                            std::format("decompress: output holds {} elements, the chunk {}", output.size(), chunk.size())
-                        );
-                    }
-
-                    if (chunk.constant_value)
-                    {
-                        std::fill(
-                            std::execution::par_unseq,
-                            output.begin(),
-                            output.end(),
-                            chunk.constant_value.value()
-                        );
-                        return;
-                    }
-                    if (chunk.parent || chunk.reference)
-                    {
-                        // Needs its parent decoded alongside: the batched path handles that.
-                        const compressed_chunk<T>* one = &chunk;
-                        const std::span<T> one_output = output;
-                        this->decompress_batch(
-                            std::span<const compressed_chunk<T>* const>(&one, 1), std::span<const std::span<T>>(&one_output, 1));
-                        return;
-                    }
-                    nvcomp_context context = chunk.context;
-
-                    device_guard guard(context.gpu_device);
-                    cuda_api::instance().set_mem_pool_size(context.gpu_device);
-
-                    const size_t num_blocks = chunk.compressed_block_sizes.size();
-
-                    // ##################################################################################
-                    // Slice flat buffer pointers back out on the host via prefix tracking
-                    // ##################################################################################
-                    std::vector<const void*> host_compressed_ptrs(num_blocks);
-                    size_t running_offset = 0;
-                    const std::byte* base_compressed_ptr = chunk.compressed_data->get();
-
-                    for (size_t i = 0; i < num_blocks; ++i)
-                    {
-                        host_compressed_ptrs[i] = static_cast<const void*>(base_compressed_ptr + running_offset);
-                        running_offset += chunk.compressed_block_sizes[i];
-                    }
-
-                    auto device_compressed_ptrs = cuda_device_buffer_async<const void
-                        *>::from_host(host_compressed_ptrs);
-                    auto device_compressed_bytes = cuda_device_buffer_async<size_t>::from_host(
-                        chunk.compressed_block_sizes
-                    );
-
-                    // ##################################################################################
-                    // Allocate single contiguous device buffer for all output
-                    // ##################################################################################
-                    auto device_output = make_device_buffer_async<T>(output.size());
-
-                    std::vector<void*> host_uncompressed_ptrs(num_blocks);
-                    size_t offset_bytes = 0;
-                    for (size_t i = 0; i < num_blocks; ++i)
-                    {
-                        host_uncompressed_ptrs[i] = reinterpret_cast<std::byte*>(device_output.get()) + offset_bytes;
-                        // Back to back: a planepack chunk's blocks are shorter than block_size.
-                        offset_bytes += chunk.uncompressed_block_sizes[i];
-                    }
-
-                    auto device_uncompressed_ptrs = cuda_device_buffer_async<void*>::from_host(host_uncompressed_ptrs);
-                    auto device_uncompressed_bytes = cuda_device_buffer_async<size_t>::from_host(
-                        std::span<const size_t>(chunk.uncompressed_block_sizes)
-                    );
-
-                    // ##################################################################################
-                    // Allocate scratch buffer for decompression
-                    // ##################################################################################
-                    auto device_temp = this->generate_temp_buffer(
-                        context.block_size,
-                        num_blocks,
-                        context.decomp_options
-                    );
-                    auto device_statuses = make_device_buffer_async<nvcompStatus_t>(num_blocks);
-
-                    // ##################################################################################
-                    // Call algorithm-specific device decompression
-                    // ##################################################################################
-                    decompression_impl(
-                        num_blocks,
-                        device_compressed_ptrs,
-                        device_compressed_bytes,
-                        device_temp,
-                        device_uncompressed_ptrs,
-                        device_uncompressed_bytes,
-                        device_statuses,
-                        context.decomp_options
-                    );
-
-                    // ##################################################################################
-                    // Apply Backward Filter Pipeline (if any)
-                    // ##################################################################################
-
-                    // The pipeline ping-pongs between the decompressed buffer and this one, so the result lands in
-                    // either.
-                    cuda_device_buffer_async<T> device_unfiltered_data;
-                    const void* active_decompressed_buffer = device_output.get_raw();
-
-                    if (!chunk.filters.empty())
-                    {
-                        device_unfiltered_data = make_device_buffer_async<T>(output.size());
-                        auto* source = static_cast<std::byte*>(device_output.get_raw());
-                        auto* target = static_cast<std::byte*>(device_unfiltered_data.get_raw());
-                        if (chunk.unpacked_bytes != 0)
-                        {
-                            cuda::unpack_backward<T>(source, target, segment_table({0}, {device_output.bytes()}),
-                                                     {chunk.block_bytes()});
-                            std::swap(source, target);
-                        }
-
-                        active_decompressed_buffer = cuda::apply_backward_pipeline<T>(
-                            chunk.filters,
-                            source,
-                            target,
-                            device_output.bytes(), // Keep length in bytes!
-                            chunk.context.row_stride
-                        );
-                    }
-
-                    // ##################################################################################
-                    // Copy result back to host
-                    // ##################################################################################
-                    cuda_api::instance().memcpy_async(
-                        static_cast<void*>(output.data()),
-                        active_decompressed_buffer,
-                        device_output.bytes(),
-                        cudaMemcpyDeviceToHost
-                    );
-
-                    std::vector<nvcompStatus_t> host_statuses(num_blocks);
-                    device_statuses.to_host(std::span<nvcompStatus_t>(host_statuses));
-
-                    cuda_api::instance().stream_synchronize(cudaStreamPerThread);
-
-                    compressor<T>::validate_per_block_statuses(host_statuses);
+                    const compressed_chunk<T>* one = &chunk;
+                    this->decompress_batch(std::span<const compressed_chunk<T>* const>(&one, 1),
+                                           std::span<const std::span<T>>(&output, 1));
                 }
 
                 /// \brief Decompress several chunks (e.g. every chunk of every channel of an image) in batched calls.
@@ -1865,114 +1131,6 @@ NAMESPACE_COMPRESSED_IMAGE
                     cudaEvent_t m_done = nullptr;
                 };
 
-                /// \brief Serializes the use of one lane (its staging slots and its share of device memory).
-                static std::mutex& lane_mutex(const int device, const size_t lane)
-                {
-                    static std::array<std::array<std::mutex, 4>, 16> mutexes;
-                    return mutexes[static_cast<size_t>(device) % 16][lane % 4];
-                }
-
-                /// \brief Split `pending` into batches of at most `max_batch_bytes` (by `bytes_of`), never between
-                /// pending[k] and pending[k + 1] where `glue[k]` is set (members of one colour group).
-                template <typename BytesOf>
-                static std::vector<std::span<const size_t>> split_batches(
-                    const std::vector<size_t>& pending, const size_t max_batch_bytes, BytesOf&& bytes_of,
-                    std::span<const char> glue = {})
-                {
-                    std::vector<std::span<const size_t>> batches;
-                    size_t begin = 0;
-                    while (begin < pending.size())
-                    {
-                        size_t end = begin;
-                        size_t batch_bytes = 0;
-                        while (end < pending.size() && (end == begin || batch_bytes + bytes_of(pending[end]) <= max_batch_bytes
-                                                        || (!glue.empty() && glue[end - 1])))
-                        {
-                            batch_bytes += bytes_of(pending[end]);
-                            ++end;
-                        }
-                        batches.emplace_back(pending.data() + begin, end - begin);
-                        begin = end;
-                    }
-                    return batches;
-                }
-
-                /// \brief Run `fn(batch, lane)` for every batch, spreading them over the device's lanes.
-                ///
-                /// Lane 0 runs on the calling thread, the others on short-lived threads (each with its own per-thread
-                /// stream, which is what lets their copies and kernels overlap). Worker streams first wait for all
-                /// work already enqueued on the caller's stream (e.g. kernels producing device inputs), and every batch
-                /// synchronizes its own stream before returning, so callers see finished results.
-                template <typename Fn>
-                static void run_lanes(const int device, const size_t count, const bool allow_workers, Fn&& fn)
-                {
-                    const size_t lanes = allow_workers ? std::min(get_gpu_settings().lanes, count) : size_t{1};
-                    std::atomic<size_t> next{0};
-                    std::exception_ptr error;
-                    std::mutex error_mutex;
-                    auto fail = [&]
-                    {
-                        std::lock_guard<std::mutex> lock(error_mutex);
-                        if (!error)
-                        {
-                            error = std::current_exception();
-                        }
-                        next = count;
-                    };
-                    auto work = [&](const size_t lane)
-                    {
-                        try
-                        {
-                            for (size_t i = next++; i < count; i = next++)
-                            {
-                                std::lock_guard<std::mutex> lock(lane_mutex(device, lane));
-                                fn(i, lane);
-                            }
-                        }
-                        catch (...)
-                        {
-                            fail();
-                        }
-                    };
-                    if (lanes <= 1)
-                    {
-                        work(0);
-                    }
-                    else
-                    {
-                        auto& api = cuda_api::instance();
-                        cudaEvent_t ready = api.event_create();
-                        api.event_record(ready, cudaStreamPerThread);
-                        std::vector<std::thread> workers;
-                        for (size_t lane = 1; lane < lanes; ++lane)
-                        {
-                            workers.emplace_back([&, lane]
-                            {
-                                try
-                                {
-                                    device_guard guard(device);
-                                    cuda_api::instance().stream_wait_event(cudaStreamPerThread, ready);
-                                    work(lane);
-                                }
-                                catch (...)
-                                {
-                                    fail();
-                                }
-                            });
-                        }
-                        work(0);
-                        for (auto& worker : workers)
-                        {
-                            worker.join();
-                        }
-                        api.event_destroy(ready);
-                    }
-                    if (error)
-                    {
-                        std::rethrow_exception(error);
-                    }
-                }
-
                 /// \brief Let chunks with identical compressed bytes share one device buffer.
                 ///
                 /// Compression is deterministic, so equal filters, block sizes and bytes mean equal data: repeated
@@ -2346,7 +1504,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     const batch_tap& tap = {}) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    // The caller holds `lane`'s mutex (see run_lanes), which bounds the batches in flight per device.
+                    // The caller holds `lane`'s mutex (see detail::run_lanes), which bounds the batches in flight per device.
                     device_guard guard(context.gpu_device);
 
                     // Constant host inputs are stored as their value (the same short-cut as `compress`), checked here
@@ -3203,56 +2361,6 @@ NAMESPACE_COMPRESSED_IMAGE
                         return {};
                     }
                     return {chunk.row_elems * sizeof(T), chunk.rows, chunk.pitch * sizeof(T), chunk.width * sizeof(T), sizeof(T)};
-                }
-
-                /// \brief Generates the temporary buffer the compressor uses internally.
-                ///
-                /// \param block_size The block size to use for compression
-                /// \param num_blocks The number of blocks to compress
-                /// \param options The compression/decompression options that will be used
-                cuda_device_buffer_async<std::byte> generate_temp_buffer(
-                    const size_t block_size,
-                    const size_t num_blocks,
-                    std::variant<compression_options, decompression_options> options
-                ) const
-                {
-                    _COMPRESSED_PROFILE_FUNCTION();
-                    auto size = this->get_temp_bytes(block_size, num_blocks, options);
-                    return make_device_buffer_async<std::byte>(size);
-                }
-
-                /// \brief Generate a buffer (vector) containing pointers into the individual blocks
-                ///
-                /// These pointers index into the device memory from `device_buffer`
-                ///
-                /// \param device_uncompressed_data The device memory buffer which holds the uncompressed data
-                /// \param block_size The size of a single block
-                /// \param num_blocks The number of blocks `device_buffer` stores
-                static cuda_device_buffer_async<void*> generate_device_block_pointers(
-                    const void* device_uncompressed_data,
-                    const size_t block_size,
-                    const size_t num_blocks
-                )
-                {
-                    _COMPRESSED_PROFILE_FUNCTION();
-                    std::vector<const void*> ptrs(num_blocks);
-
-                    auto device_base_ptr = static_cast<const char*>(device_uncompressed_data);
-                    for (size_t i = 0; i < num_blocks; ++i)
-                    {
-                        ptrs[i] = device_base_ptr + block_size * i;
-                    }
-
-                    // Now that we have this memory on the host, we memcpy it over
-                    auto device_buffer = make_device_buffer_async<void*>(num_blocks);
-                    cuda_api::instance().memcpy_async(
-                        device_buffer.get_raw(),
-                        ptrs.data(),
-                        device_buffer.bytes(),
-                        cudaMemcpyHostToDevice
-                    );
-
-                    return device_buffer;
                 }
 
                 /// \brief Compute a vector of all the block sizes of the uncompressed data.

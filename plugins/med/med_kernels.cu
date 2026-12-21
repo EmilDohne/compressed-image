@@ -355,26 +355,6 @@ namespace
         }
     }
 
-    template <uint32_t Stride>
-    cudaError_t run_med_chunk(const uint8_t* d_input,
-                              uint8_t* d_output,
-                              size_t length_bytes,
-                              size_t type_size,
-                              size_t row_stride,
-                              bool forward,
-                              cudaStream_t stream)
-    {
-        if (length_bytes == 0 || type_size == 0 || length_bytes % type_size != 0)
-        {
-            return cudaErrorInvalidValue;
-        }
-        if (row_stride == 0)
-        {
-            return cudaMemcpyAsync(d_output, d_input, length_bytes, cudaMemcpyDeviceToDevice, stream);
-        }
-        return run_med<Stride>(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length_bytes}, length_bytes, type_size,
-                       row_stride, forward, stream);
-    }
     // ##########################################################################
     // Per-segment predictor choice
     //
@@ -601,28 +581,6 @@ namespace
 
 extern "C" {
 
-PLUGIN_EXPORT cudaError_t run_med_forward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    return run_med_chunk<1>(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/true, stream);
-}
-
-PLUGIN_EXPORT cudaError_t run_med_backward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    return run_med_chunk<1>(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/false, stream);
-}
-
 /// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
 PLUGIN_EXPORT cudaError_t run_med_forward_segments(
     const uint8_t* d_input,
@@ -637,7 +595,7 @@ PLUGIN_EXPORT cudaError_t run_med_forward_segments(
     cudaStream_t stream)
 {
     (void)span;
-    return run_med<1>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_med<1>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                        row_stride, /*forward=*/true, stream);
 }
 
@@ -654,30 +612,8 @@ PLUGIN_EXPORT cudaError_t run_med_backward_segments(
     cudaStream_t stream)
 {
     (void)span;
-    return run_med<1>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_med<1>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                        row_stride, /*forward=*/false, stream);
-}
-
-PLUGIN_EXPORT cudaError_t run_med2_forward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    return run_med_chunk<2>(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/true, stream);
-}
-
-PLUGIN_EXPORT cudaError_t run_med2_backward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    return run_med_chunk<2>(d_input, d_output, length_bytes, type_size, row_stride, /*forward=*/false, stream);
 }
 
 /// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
@@ -694,7 +630,7 @@ PLUGIN_EXPORT cudaError_t run_med2_forward_segments(
     cudaStream_t stream)
 {
     (void)span;
-    return run_med<2>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_med<2>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                        row_stride, /*forward=*/true, stream);
 }
 
@@ -711,7 +647,7 @@ PLUGIN_EXPORT cudaError_t run_med2_backward_segments(
     cudaStream_t stream)
 {
     (void)span;
-    return run_med<2>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_med<2>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                        row_stride, /*forward=*/false, stream);
 }
 
@@ -732,7 +668,7 @@ PLUGIN_EXPORT cudaError_t run_med_select_forward_segments(
     size_t* d_fold_lengths,
     cudaStream_t stream)
 {
-    return run_select(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_select(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                       row_stride, d_sums, d_modes, d_fold_lengths, stream);
 }
 

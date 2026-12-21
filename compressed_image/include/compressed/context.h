@@ -4,7 +4,7 @@
 
 #include "blosc2/wrapper.h"
 #include "compressed/macros.h"
-#include "cuda/compressors/base.h"
+#include "cuda/compressors/chunk.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE

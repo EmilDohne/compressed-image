@@ -11,8 +11,8 @@
 #include <cuda_runtime.h>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/proc_util.h"
 #include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/plugin.h"
 
 
 namespace
@@ -56,29 +56,13 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief The `reduce` plugin: 4x downsampling of many rectangles in one launch, bit-identical to two
         /// detail::reduce2x steps on the host (no FMA contraction, canonical NaNs, half via float with
         /// round-to-nearest-even).
-        struct reduce
+        class reduce final : public detail::plugin_library
         {
-#if defined(_WIN32)
-            constexpr static std::string_view s_plugin_name = "compressed_reduce_plugin.dll";
-#else
-            constexpr static std::string_view s_plugin_name = "libcompressed_reduce_plugin.so";
-#endif
-
+        public:
             static reduce& instance()
             {
                 static reduce inst;
                 return inst;
-            }
-
-            [[nodiscard]] bool available() const noexcept
-            {
-                return reduce_fn_ != nullptr;
-            }
-
-            /// \brief The file the plugin was resolved from, or nullopt if it is not loaded.
-            [[nodiscard]] std::optional<std::string> library_path() const
-            {
-                return proc::module_path(handle_);
             }
 
             /// \brief Reduce every segment (a host list, uploaded stream-ordered) on `stream`.
@@ -92,9 +76,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     return;
                 }
-                if (!reduce_fn_)
+                if (!m_reduce)
                 {
-                    throw std::runtime_error(std::string(s_plugin_name) + " is not available");
+                    throw std::runtime_error(file_name() + " is not available");
                 }
                 auto& api = cuda_api::instance();
                 uint32_t max_pixels = 0;
@@ -106,7 +90,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 api.malloc_async(table, segments.size_bytes(), stream);
                 // A pageable upload returns once the list is staged, so `segments` may go away after this call.
                 api.memcpy_async(table, segments.data(), segments.size_bytes(), cudaMemcpyHostToDevice, stream);
-                const cudaError_t err = reduce_fn_(
+                const cudaError_t err = m_reduce(
                     static_cast<const reduce_segment*>(table), segments.size(), max_pixels, static_cast<int>(kind), typesize, stream);
                 api.free_async(table, stream);
                 if (err != cudaSuccess)
@@ -115,23 +99,19 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            reduce(const reduce&) = delete;
-            reduce& operator=(const reduce&) = delete;
-
         private:
             using reduce_function_t = cudaError_t(*)(const reduce_segment*, size_t, uint32_t, int, size_t, cudaStream_t);
 
             reduce()
+                : plugin_library("reduce")
             {
-                handle_ = proc::load_library(std::string(s_plugin_name));
-                if (handle_)
+                if (available())
                 {
-                    reduce_fn_ = proc::get_symbol<reduce_function_t>(handle_, "run_reduce4", std::string(s_plugin_name));
+                    m_reduce = symbol<reduce_function_t>("run_reduce4");
                 }
             }
 
-            proc::library_handle handle_ = nullptr;
-            reduce_function_t reduce_fn_ = nullptr;
+            reduce_function_t m_reduce = nullptr;
         };
     } // namespace cuda
 } // NAMESPACE_COMPRESSED_IMAGE

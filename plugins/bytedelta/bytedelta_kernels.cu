@@ -95,12 +95,7 @@ namespace bytedelta_detail
                                             size_t type_size,
                                             cudaStream_t stream)
     {
-        // One segment: only its full lanes (stream_len * type_size bytes), as the per-chunk filter always did.
-        size_t count = span;
-        if (segs.offsets == nullptr)
-        {
-            count = span / type_size * type_size;
-        }
+        const size_t count = span;
         if (count == 0)
         {
             return cudaSuccess;
@@ -139,41 +134,6 @@ using namespace bytedelta_detail;
 
 extern "C" {
 
-PLUGIN_EXPORT cudaError_t run_bytedelta_forward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length,
-    size_t typesize,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)row_stride; // accepted for ABI parity; this 1D filter does not use it.
-    // A partial element would leave the backward unable to invert the tail (it inverts whole lanes only).
-    if (length == 0 || typesize == 0 || length % typesize != 0)
-    {
-        return cudaErrorInvalidValue;
-    }
-    return run_bytedelta_forward_impl(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length}, length,
-                                      typesize, stream);
-}
-
-PLUGIN_EXPORT cudaError_t run_bytedelta_backward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t length,
-    const size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)row_stride;
-    if (length == 0 || type_size == 0 || length % type_size != 0)
-    {
-        return cudaErrorInvalidValue;
-    }
-    return run_bytedelta_backward_impl(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length}, length,
-                                       type_size, stream);
-}
-
 /// Every segment of a batch buffer in one launch (see plugin::segments); `span` = end of the last segment.
 PLUGIN_EXPORT cudaError_t run_bytedelta_forward_segments(
     const uint8_t* d_input,
@@ -189,7 +149,7 @@ PLUGIN_EXPORT cudaError_t run_bytedelta_forward_segments(
 {
     (void)span;
     (void)row_stride;
-    return run_bytedelta_forward_impl(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length,
+    return run_bytedelta_forward_impl(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length,
                                       type_size, stream);
 }
 
@@ -207,7 +167,7 @@ PLUGIN_EXPORT cudaError_t run_bytedelta_backward_segments(
 {
     (void)max_length;
     (void)row_stride;
-    return run_bytedelta_backward_impl(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, span,
+    return run_bytedelta_backward_impl(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, span,
                                        type_size, stream);
 }
 

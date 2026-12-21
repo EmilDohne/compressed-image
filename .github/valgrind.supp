@@ -21,11 +21,23 @@
 
 # OpenImageIO converts a whole tile buffer when it reads a tiled file into another type (here float -> half in
 # test_util::read_oiio): OpenEXR leaves the padding of edge tiles, outside the data window, uninitialised. The padding
-# is never copied out.
+# is never copied out. Leading `...`: in a Debug build Imath's float -> half conversion is a frame of its own above
+# convert_type.
 {
    oiio_read_tile_converts_uninitialised_edge_tile_padding
    Memcheck:Cond
+   ...
    fun:*convert_type*
    ...
    fun:*read_tile*
+}
+
+# TBB (the libstdc++ backend of std::execution::par) keeps its global scheduler and worker threads alive until the
+# process exits, so their allocations show as possibly lost.
+{
+   tbb_global_scheduler_lives_until_exit
+   Memcheck:Leak
+   match-leak-kinds: possible,reachable
+   ...
+   fun:*tbb*detail*r1*
 }

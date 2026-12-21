@@ -9,8 +9,8 @@
 #include <cuda_runtime.h>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/proc_util.h"
 #include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/plugin.h"
 
 
 namespace
@@ -21,30 +21,13 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief Many device-to-device copies in one kernel launch (the `gather` plugin, cub's batched memcpy).
         ///
         /// Falls back to one cudaMemcpyAsync per copy when the plugin is missing, so it is always safe to call.
-        struct gather
+        class gather final : public detail::plugin_library
         {
-#if defined(_WIN32)
-            constexpr static std::string_view s_plugin_name = "compressed_gather_plugin.dll";
-#else
-            constexpr static std::string_view s_plugin_name = "libcompressed_gather_plugin.so";
-#endif
-
+        public:
             static gather& instance()
             {
                 static gather inst;
                 return inst;
-            }
-
-            /// \brief Whether the plugin is loaded (otherwise `copy` falls back to one cudaMemcpyAsync per copy).
-            [[nodiscard]] bool available() const noexcept
-            {
-                return gather_fn_ && gather_2d_fn_;
-            }
-
-            /// \brief The file the plugin was resolved from, or nullopt if it is not loaded.
-            [[nodiscard]] std::optional<std::string> library_path() const
-            {
-                return proc::module_path(handle_);
             }
 
             /// \brief Copy `sizes[i]` bytes from `srcs[i]` to `dsts[i]` (all device memory) on `stream`.
@@ -61,7 +44,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     return;
                 }
                 auto& api = cuda_api::instance();
-                if (!gather_fn_)
+                if (!m_gather)
                 {
                     for (size_t i = 0; i < dsts.size(); ++i)
                     {
@@ -80,7 +63,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 api.memcpy_async(d_srcs, srcs.data(), n * sizeof(void*), cudaMemcpyHostToDevice, stream);
                 api.memcpy_async(d_dsts, dsts.data(), n * sizeof(void*), cudaMemcpyHostToDevice, stream);
                 api.memcpy_async(d_sizes, sizes.data(), n * sizeof(size_t), cudaMemcpyHostToDevice, stream);
-                const cudaError_t err = gather_fn_(d_srcs, d_dsts, d_sizes, n, stream);
+                const cudaError_t err = m_gather(d_srcs, d_dsts, d_sizes, n, stream);
                 api.free_async(lists, stream);
                 if (err != cudaSuccess)
                 {
@@ -100,7 +83,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 auto& api = cuda_api::instance();
                 const size_t n = items.size() / 6;
-                if (!gather_2d_fn_)
+                if (!m_gather_2d)
                 {
                     for (size_t i = 0; i < n; ++i)
                     {
@@ -118,7 +101,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 void* list = nullptr;
                 api.malloc_async(list, items.size_bytes(), stream);
                 api.memcpy_async(list, items.data(), items.size_bytes(), cudaMemcpyHostToDevice, stream);
-                const cudaError_t err = gather_2d_fn_(static_cast<const size_t*>(list), n, max_bytes, stream);
+                const cudaError_t err = m_gather_2d(static_cast<const size_t*>(list), n, max_bytes, stream);
                 api.free_async(list, stream);
                 if (err != cudaSuccess)
                 {
@@ -126,26 +109,22 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            gather(const gather&) = delete;
-            gather& operator=(const gather&) = delete;
-
         private:
             using gather_function_t = cudaError_t(*)(const uint8_t* const*, uint8_t* const*, const size_t*, size_t, cudaStream_t);
             using gather_2d_function_t = cudaError_t(*)(const size_t*, size_t, size_t, cudaStream_t);
 
             gather()
+                : plugin_library("gather")
             {
-                handle_ = proc::load_library(std::string(s_plugin_name));
-                if (handle_)
+                if (available())
                 {
-                    gather_fn_ = proc::get_symbol<gather_function_t>(handle_, "run_gather", std::string(s_plugin_name));
-                    gather_2d_fn_ = proc::get_symbol<gather_2d_function_t>(handle_, "run_gather_2d", std::string(s_plugin_name));
+                    m_gather = symbol<gather_function_t>("run_gather");
+                    m_gather_2d = symbol<gather_2d_function_t>("run_gather_2d");
                 }
             }
 
-            proc::library_handle handle_ = nullptr;
-            gather_function_t gather_fn_ = nullptr;
-            gather_2d_function_t gather_2d_fn_ = nullptr;
+            gather_function_t m_gather = nullptr;
+            gather_2d_function_t m_gather_2d = nullptr;
         };
     } // namespace cuda
 } // NAMESPACE_COMPRESSED_IMAGE

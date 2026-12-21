@@ -117,20 +117,6 @@ namespace
         }
     }
 
-    cudaError_t run_signmag_chunk(const uint8_t* d_input,
-                                  uint8_t* d_output,
-                                  size_t length_bytes,
-                                  size_t type_size,
-                                  bool forward,
-                                  cudaStream_t stream)
-    {
-        if (length_bytes == 0 || type_size == 0 || length_bytes % type_size != 0)
-        {
-            return cudaErrorInvalidValue;
-        }
-        return run_signmag(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length_bytes}, length_bytes,
-                           type_size, forward, stream);
-    }
 }
 
 // ##########################################################################
@@ -138,32 +124,6 @@ namespace
 // ##########################################################################
 
 extern "C" {
-
-PLUGIN_EXPORT cudaError_t run_signmag_forward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    // signmag is element-wise; it has no notion of rows.
-    (void)row_stride;
-    return run_signmag_chunk(d_input, d_output, length_bytes, type_size, /*forward=*/true, stream);
-}
-
-PLUGIN_EXPORT cudaError_t run_signmag_backward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    // signmag is element-wise; it has no notion of rows.
-    (void)row_stride;
-    return run_signmag_chunk(d_input, d_output, length_bytes, type_size, /*forward=*/false, stream);
-}
 
 /// Every segment of a batch buffer in one launch (see plugin::segments).
 PLUGIN_EXPORT cudaError_t run_signmag_forward_segments(
@@ -180,7 +140,7 @@ PLUGIN_EXPORT cudaError_t run_signmag_forward_segments(
 {
     (void)span;
     (void)row_stride;
-    return run_signmag(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_signmag(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                        /*forward=*/true, stream);
 }
 
@@ -198,7 +158,7 @@ PLUGIN_EXPORT cudaError_t run_signmag_backward_segments(
 {
     (void)span;
     (void)row_stride;
-    return run_signmag(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, type_size,
+    return run_signmag(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
                        /*forward=*/false, stream);
 }
 

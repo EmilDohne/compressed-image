@@ -135,11 +135,7 @@ add_subdirectory(compressed_image)
 
 
 if (COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS)
-    foreach (_ci_plugin IN LISTS COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS)
-        add_subdirectory(plugins/${_ci_plugin})
-        # plugins/common: the segment table every filter plugin shares (common/segments.cuh).
-        target_include_directories(compressed_${_ci_plugin}_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/plugins)
-    endforeach ()
+    add_subdirectory(plugins)
 endif ()
 
 if (COMPRESSED_IMAGE_BUILD_TESTS)

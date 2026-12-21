@@ -28,8 +28,9 @@ if (TARGET Imath::Imath)
     target_link_libraries(compressed_image INTERFACE Imath::Imath)
 endif ()
 
+# /bigobj: a translation unit using the library exceeds the default 2^16 sections in Debug (C1128).
 if (MSVC)
-    target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX)
+    target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX /bigobj)
 endif ()
 
 # Apple's libc++ only offers the parallel algorithms (std::execution::par) behind -fexperimental-library, for

@@ -11,35 +11,26 @@
 // chunk - a segment - exactly like a buffer of its own, which is what the compressed format records, so one launch
 // over all the segments of a batch writes the bytes one launch per chunk did. Kernels take the segment from
 // blockIdx.y (+ the slice's first segment) and the position inside it from blockIdx.x; blocks past a segment's own
-// length return at once. The per-chunk entry points are the one-segment case.
+// length return at once.
 // ##########################################################################
 
 namespace plugin
 {
     /// \brief `count` segments of a buffer: segment s is lengths[s] bytes at byte offsets[s] (device arrays,
-    /// offsets ascending). With offsets == nullptr it is one segment of `length` bytes at 0.
+    /// offsets ascending).
     struct segments
     {
         const size_t* offsets = nullptr;
         const size_t* lengths = nullptr;
-        size_t count = 1;
-        size_t length = 0;
+        size_t count = 0;
 
         __host__ __device__ __forceinline__ size_t offset(const size_t s) const
         {
-            if (offsets == nullptr)
-            {
-                return 0;
-            }
             return offsets[s];
         }
 
         __host__ __device__ __forceinline__ size_t bytes(const size_t s) const
         {
-            if (offsets == nullptr)
-            {
-                return length;
-            }
             return lengths[s];
         }
 
@@ -47,10 +38,6 @@ namespace plugin
         /// belong to the segment before them.
         __host__ __device__ __forceinline__ size_t segment_of(const size_t position) const
         {
-            if (offsets == nullptr)
-            {
-                return 0;
-            }
             size_t lo = 0;
             size_t hi = count;
             while (hi - lo > 1)

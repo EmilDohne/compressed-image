@@ -42,7 +42,7 @@ namespace
     }
 
     // The backward pass is an inclusive prefix sum (mod 2^bits) per segment, done by cub's single-pass
-    // decoupled-lookback device scan (keyed by segment when there are several); the former single-block loop
+    // decoupled-lookback device scan, keyed by segment; the former single-block loop
     // serialized the whole buffer on one SM.
     template <typename T>
     struct add_wrap
@@ -99,10 +99,6 @@ namespace
             thrust::counting_iterator<size_t>(0), segment_key{segs, sizeof(T)});
         const auto scan = [&](void* temp, size_t& temp_bytes)
         {
-            if (segs.offsets == nullptr)
-            {
-                return cub::DeviceScan::InclusiveScan(temp, temp_bytes, in, out, add_wrap<T>{}, num_elements, stream);
-            }
             return cub::DeviceScan::InclusiveScanByKey(
                 temp, temp_bytes, keys, in, out, add_wrap<T>{}, num_elements, cuda::std::equal_to<>{}, stream);
         };
@@ -158,20 +154,6 @@ namespace
         }
     }
 
-    cudaError_t run_delta_chunk(const uint8_t* d_input,
-                                uint8_t* d_output,
-                                size_t length_bytes,
-                                size_t type_size,
-                                bool forward,
-                                cudaStream_t stream)
-    {
-        if (length_bytes == 0 || type_size == 0)
-        {
-            return cudaErrorInvalidValue;
-        }
-        return run_delta(d_input, d_output, plugin::segments{nullptr, nullptr, 1, length_bytes}, length_bytes,
-                         length_bytes, type_size, forward, stream);
-    }
 }
 
 // ##########################################################################
@@ -179,30 +161,6 @@ namespace
 // ##########################################################################
 
 extern "C" {
-
-PLUGIN_EXPORT cudaError_t run_delta_forward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)row_stride; // accepted for ABI parity; this 1D filter does not use it.
-    return run_delta_chunk(d_input, d_output, length_bytes, type_size, /*forward=*/true, stream);
-}
-
-PLUGIN_EXPORT cudaError_t run_delta_backward(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    size_t length_bytes,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)row_stride;
-    return run_delta_chunk(d_input, d_output, length_bytes, type_size, /*forward=*/false, stream);
-}
 
 /// Every segment of a batch buffer in one launch (see plugin::segments); `span` = end of the last segment.
 PLUGIN_EXPORT cudaError_t run_delta_forward_segments(
@@ -218,7 +176,7 @@ PLUGIN_EXPORT cudaError_t run_delta_forward_segments(
     cudaStream_t stream)
 {
     (void)row_stride;
-    return run_delta(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, span, type_size,
+    return run_delta(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, span, type_size,
                      /*forward=*/true, stream);
 }
 
@@ -235,7 +193,7 @@ PLUGIN_EXPORT cudaError_t run_delta_backward_segments(
     cudaStream_t stream)
 {
     (void)row_stride;
-    return run_delta(d_input, d_output, plugin::segments{d_offsets, d_lengths, count, 0}, max_length, span, type_size,
+    return run_delta(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, span, type_size,
                      /*forward=*/false, stream);
 }
 

@@ -11,8 +11,8 @@
 #include <cuda_runtime.h>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/proc_util.h"
 #include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/plugin.h"
 
 
 namespace
@@ -25,13 +25,9 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Not a pipeline filter: it runs on the raw batch before the per-chunk pipeline (compress) and after it
         /// (decompress), and a chunk records it through `compressed_chunk::parent`. When the plugin is missing, groups
         /// are simply not formed; decoding a chunk that has a parent then throws.
-        struct cross
+        class cross final : public detail::plugin_library
         {
-#if defined(_WIN32)
-            constexpr static std::string_view s_plugin_name = "compressed_cross_plugin.dll";
-#else
-            constexpr static std::string_view s_plugin_name = "libcompressed_cross_plugin.so";
-#endif
+        public:
             /// A group's parents value that lets `select` choose among all 16 modes (chains of depth 2 included).
             constexpr static int8_t s_auto = 127;
             /// Like `s_auto`, restricted to the 10 star modes, where every child predicts from a raw channel: the
@@ -48,17 +44,6 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 static cross inst;
                 return inst;
-            }
-
-            [[nodiscard]] bool available() const noexcept
-            {
-                return estimate_fn_ && select_fn_ && forward_fn_ && backward_fn_;
-            }
-
-            /// \brief The file the plugin was resolved from, or nullopt if it is not loaded.
-            [[nodiscard]] std::optional<std::string> library_path() const
-            {
-                return proc::module_path(handle_);
             }
 
             /// \brief Choose the mode of every group whose parents are `s_auto` and apply all of them in place.
@@ -93,9 +78,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 api.memcpy_async(d_groups, groups.data(), groups.size_bytes(), cudaMemcpyHostToDevice, stream);
                 api.memset_async(d_sums, 0, count * 6 * sizeof(unsigned long long), stream);
                 const auto* u8 = reinterpret_cast<uint8_t*>(base);
-                check(estimate_fn_(u8, d_groups, count, max_length, width, typesize, is_float, d_sums, stream), "estimate");
-                check(select_fn_(d_sums, parents, count, stream), "select");
-                check(forward_fn_(reinterpret_cast<uint8_t*>(base), d_groups, parents, count, max_length, typesize,
+                check(m_estimate(u8, d_groups, count, max_length, width, typesize, is_float, d_sums, stream), "estimate");
+                check(m_select(d_sums, parents, count, stream), "select");
+                check(m_forward(reinterpret_cast<uint8_t*>(base), d_groups, parents, count, max_length, typesize,
                                   is_float, stream), "forward");
                 api.free_async(scratch, stream);
             }
@@ -124,7 +109,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 auto* d_sums = reinterpret_cast<unsigned long long*>(static_cast<std::byte*>(scratch) + groups.size_bytes());
                 api.memcpy_async(d_groups, groups.data(), groups.size_bytes(), cudaMemcpyHostToDevice, stream);
                 api.memset_async(d_sums, 0, sums.size() * sizeof(unsigned long long), stream);
-                check(estimate_fn_(reinterpret_cast<const uint8_t*>(base), d_groups, count, max_length, width, typesize,
+                check(m_estimate(reinterpret_cast<const uint8_t*>(base), d_groups, count, max_length, width, typesize,
                                    is_float, d_sums, stream), "estimate");
                 api.memcpy_async(sums.data(), d_sums, sums.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost,
                                  stream);
@@ -156,13 +141,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 void* d_links = nullptr;
                 api.malloc_async(d_links, links.size_bytes(), stream);
                 api.memcpy_async(d_links, links.data(), links.size_bytes(), cudaMemcpyHostToDevice, stream);
-                check(backward_fn_(static_cast<const size_t*>(d_links), links.size(), max_length, typesize, is_float,
+                check(m_backward(static_cast<const size_t*>(d_links), links.size(), max_length, typesize, is_float,
                                    stream), "backward");
                 api.free_async(d_links, stream);
             }
-
-            cross(const cross&) = delete;
-            cross& operator=(const cross&) = delete;
 
         private:
             using estimate_t = cudaError_t(*)(const uint8_t*, const size_t*, size_t, size_t, size_t, size_t, int,
@@ -173,15 +155,14 @@ NAMESPACE_COMPRESSED_IMAGE
             using backward_t = cudaError_t(*)(const size_t*, size_t, size_t, size_t, int, cudaStream_t);
 
             cross()
+                : plugin_library("cross")
             {
-                handle_ = proc::load_library(std::string(s_plugin_name));
-                if (handle_)
+                if (available())
                 {
-                    const std::string name(s_plugin_name);
-                    estimate_fn_ = proc::get_symbol<estimate_t>(handle_, "run_cross_estimate", name);
-                    select_fn_ = proc::get_symbol<select_t>(handle_, "run_cross_select", name);
-                    forward_fn_ = proc::get_symbol<forward_t>(handle_, "run_cross_forward", name);
-                    backward_fn_ = proc::get_symbol<backward_t>(handle_, "run_cross_backward", name);
+                    m_estimate = symbol<estimate_t>("run_cross_estimate");
+                    m_select = symbol<select_t>("run_cross_select");
+                    m_forward = symbol<forward_t>("run_cross_forward");
+                    m_backward = symbol<backward_t>("run_cross_backward");
                 }
             }
 
@@ -194,11 +175,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            proc::library_handle handle_ = nullptr;
-            estimate_t estimate_fn_ = nullptr;
-            select_t select_fn_ = nullptr;
-            forward_t forward_fn_ = nullptr;
-            backward_t backward_fn_ = nullptr;
+            estimate_t m_estimate = nullptr;
+            select_t m_select = nullptr;
+            forward_t m_forward = nullptr;
+            backward_t m_backward = nullptr;
         };
     } // namespace cuda
 } // NAMESPACE_COMPRESSED_IMAGE

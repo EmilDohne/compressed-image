@@ -10,23 +10,7 @@
 
 #include "compressed/macros.h"
 #include "compressed/cuda/memory.h"
-#include "compressed/cuda/filters/enums.h"
-#include "compressed/cuda/filters/struct.h"
-#include "compressed/cuda/filters/util.h"
-#include "compressed/cuda/filters/bytedelta.h"
-#include "compressed/cuda/filters/delta.h"
-#include "compressed/cuda/filters/xordelta.h"
-#include "compressed/cuda/filters/shuffle.h"
-#include "compressed/cuda/filters/fmap.h"
-#include "compressed/cuda/filters/zigzag.h"
-#include "compressed/cuda/filters/signmag.h"
-#include "compressed/cuda/filters/bitshuffle.h"
-#include "compressed/cuda/filters/med.h"
-#include "compressed/cuda/filters/med2.h"
-#include "compressed/cuda/filters/hilbert.h"
-#include "compressed/cuda/filters/planepack.h"
-#include "compressed/cuda/filters/f2h.h"
-#include "compressed/cuda/filters/quant.h"
+#include "compressed/cuda/filters/plugins.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE
@@ -99,49 +83,6 @@ NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
-            /// \brief Call `fn(plugin_instance)` for the plugin implementing `filter`.
-            template <typename Fn>
-            [[nodiscard]] bool with_plugin(const gpu_filter& filter, Fn&& fn)
-            {
-                switch (filter.type)
-                {
-                case enums::filter::bytedelta:
-                    return fn(filter::bytedelta::instance());
-                case enums::filter::delta:
-                    return fn(filter::delta::instance());
-                case enums::filter::xordelta:
-                    return fn(filter::xordelta::instance());
-                case enums::filter::shuffle:
-                    return fn(filter::shuffle::instance());
-                case enums::filter::fmap:
-                    return fn(filter::fmap::instance());
-                case enums::filter::zigzag:
-                    return fn(filter::zigzag::instance());
-                case enums::filter::signmag:
-                    return fn(filter::signmag::instance());
-                case enums::filter::bitshuffle:
-                    return fn(filter::bitshuffle::instance());
-                case enums::filter::med:
-                    return fn(filter::med::instance());
-                case enums::filter::hilbert:
-                    return fn(filter::hilbert::instance());
-                case enums::filter::f2h:
-                    return fn(filter::f2h::instance());
-                case enums::filter::med2:
-                    return fn(filter::med2::instance());
-                case enums::filter::q255:
-                    return fn(filter::q255::instance());
-                case enums::filter::q65535:
-                    return fn(filter::q65535::instance());
-                case enums::filter::planepack:
-                    // Not a length-preserving filter: the compressor runs it (pack_forward / unpack_backward).
-                    get_logger()->critical("planepack must be the last filter and is applied by the compressor");
-                    return false;
-                }
-                get_logger()->critical(std::format("Unknown filter type: {}", enums::to_string(filter.type)));
-                return false;
-            }
-
             /// \brief Whether `filter` leaves a buffer of this layout unchanged, so it need not run at all.
             ///
             /// hilbert leaves a chunk of fewer than two rows in place, med / med2 pass data of unknown width through. Both are the identity in either direction, so skipping them writes the same bytes as
@@ -177,35 +118,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 return false;
             }
 
-            /// \brief Run one filter forward or backward on one buffer; false (logged) if its plugin is not loaded.
-            [[nodiscard]] inline bool apply_filter(const gpu_filter& filter,
-                                                   const bool forward,
-                                                   const uint8_t* input,
-                                                   uint8_t* output,
-                                                   const size_t length,
-                                                   const size_t type_size,
-                                                   const size_t row_stride,
-                                                   const cudaStream_t stream)
-            {
-                return with_plugin(filter, [&](const auto& inst)
-                {
-                    if (!plugin_available(inst, forward))
-                    {
-                        return false;
-                    }
-                    if (forward)
-                    {
-                        inst.forward(input, output, length, type_size, row_stride, stream);
-                    }
-                    else
-                    {
-                        inst.backward(input, output, length, type_size, row_stride, stream);
-                    }
-                    return true;
-                });
-            }
-
-            /// \brief Run one filter over every segment of `table`, in one launch if the plugin supports it.
+            /// \brief Run one filter over every segment of `table` in one launch; false (logged) if its plugin is not loaded.
             [[nodiscard]] inline bool apply_filter(const gpu_filter& filter,
                                                    const bool forward,
                                                    const uint8_t* input,
@@ -215,6 +128,12 @@ NAMESPACE_COMPRESSED_IMAGE
                                                    const size_t row_stride,
                                                    const cudaStream_t stream)
             {
+                // A partial element would leave the element-wise filters an untransformed tail.
+                if (std::ranges::any_of(table.lengths(), [&](const size_t length) { return length % type_size != 0; }))
+                {
+                    throw std::invalid_argument(std::format("The {} filter got a chunk that is not a whole number of "
+                                                            "{}-byte elements.", enums::to_string(filter.type), type_size));
+                }
                 return with_plugin(filter, [&](const auto& inst)
                 {
                     if (!plugin_available(inst, forward))
@@ -223,25 +142,13 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                     const uint8_t* first_input = input + table.base();
                     uint8_t* first_output = output + table.base();
-                    const bool batched = forward
-                        ? inst.forward_segments(first_input, first_output, table.device(), type_size, row_stride, stream)
-                        : inst.backward_segments(first_input, first_output, table.device(), type_size, row_stride, stream);
-                    if (batched)
+                    if (forward)
                     {
-                        return true;
+                        inst.forward_segments(first_input, first_output, table.device(), type_size, row_stride, stream);
                     }
-                    // A plugin that predates the segmented entry points: one call per segment.
-                    for (size_t i = 0; i < table.size(); ++i)
+                    else
                     {
-                        const size_t offset = table.offsets()[i];
-                        if (forward)
-                        {
-                            inst.forward(input + offset, output + offset, table.lengths()[i], type_size, row_stride, stream);
-                        }
-                        else
-                        {
-                            inst.backward(input + offset, output + offset, table.lengths()[i], type_size, row_stride, stream);
-                        }
+                        inst.backward_segments(first_input, first_output, table.device(), type_size, row_stride, stream);
                     }
                     return true;
                 });
@@ -265,17 +172,17 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief Run `filters` in the given order and direction, ping-ponging between the two buffers.
             ///
             /// No temporary buffer and no copies: each successful filter writes into the buffer that is not holding
-            /// the current data. `a` holds the input and is clobbered. `layout` is the buffer length (one chunk) or a
-            /// segment_table (every chunk of a batch, one launch per filter).
+            /// the current data. `a` holds the input and is clobbered. Every chunk of `layout` is filtered in one launch
+            /// per filter.
             ///
             /// \return whichever of `a` / `b` holds the final result (`a` if no filter ran).
-            template <typename T, typename It, typename Layout>
+            template <typename T, typename It>
             void* ping_pong(It begin,
                             It end,
                             const bool forward,
                             void* a,
                             void* b,
-                            const Layout& layout,
+                            const segment_table& layout,
                             const size_t row_stride,
                             const cudaStream_t stream)
             {
@@ -299,32 +206,10 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
 
-        /// \brief Apply the forward filter pipeline.
-        ///
-        /// \param filters The pipeline, in forward order.
-        /// \param input  Device buffer holding the data; it is used as scratch and clobbered.
-        /// \param output Device buffer of the same size.
-        /// \param length Bytes in either buffer.
-        /// \param row_stride Scanline width in elements for the 2D filters, 0 if unknown.
-        /// \param stream The stream the filter kernels are enqueued on.
-        ///
-        /// \return The buffer (`input` or `output`) that holds the filtered data.
-        template <typename T>
-        void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
-                                     void* input,
-                                     void* output,
-                                     size_t length,
-                                     size_t row_stride = 0,
-                                     cudaStream_t stream = cudaStreamPerThread)
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            return detail::ping_pong<T>(filters.begin(), filters.end(), true, input, output, length, row_stride, stream);
-        }
-
         /// \brief Apply the forward filter pipeline to every segment (chunk) of a batch buffer, one launch per filter.
         ///
-        /// Writes exactly the bytes one apply_forward_pipeline call per segment would; every segment shares
-        /// `row_stride`. Returns the buffer (`input` or `output`) that holds the filtered data of every segment.
+        /// Every segment is filtered like a buffer of its own; every segment shares `row_stride`. Returns the buffer
+        /// (`input` or `output`) that holds the filtered data of every segment.
         template <typename T>
         void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
                                      void* input,
@@ -352,10 +237,10 @@ NAMESPACE_COMPRESSED_IMAGE
         };
 
         /// \brief Position of the `med` the per-chunk choice replaces: a med followed by a sign fold (zigzag /
-        /// signmag), with a known width and the med plugin's choice and med2 entry points loaded. nullopt otherwise.
+        /// signmag), with a known width and the med plugin loaded. nullopt otherwise.
         inline std::optional<size_t> predictor_choice_at(const std::vector<gpu_filter>& filters, const size_t row_stride)
         {
-            if (row_stride == 0 || !filter::med::instance().can_select() || !filter::med2::instance().available())
+            if (row_stride == 0 || !filter::med::instance().available() || !filter::med2::instance().available())
             {
                 return std::nullopt;
             }
@@ -431,8 +316,11 @@ NAMESPACE_COMPRESSED_IMAGE
                                                    scratch.get() + count * 3, stream);
             const bool folded = detail::with_plugin(filters[*at + 1], [&](const auto& fold)
             {
-                return fold.available() && fold.forward_segments(dst_bytes, src_bytes, folded_segments, sizeof(T),
-                                                                 row_stride, stream);
+                if (fold.available())
+                {
+                    fold.forward_segments(dst_bytes, src_bytes, folded_segments, sizeof(T), row_stride, stream);
+                }
+                return fold.available();
             });
             if (!folded)
             {
@@ -457,9 +345,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 slice.count = last - first;
                 const bool done = with_plugin(filter, [&](const auto& inst)
                 {
-                    return inst.available() && inst.forward_segments(
-                        static_cast<const uint8_t*>(input) + table.base(), static_cast<uint8_t*>(output) + table.base(),
-                        slice, type_size, row_stride, stream);
+                    if (inst.available())
+                    {
+                        inst.forward_segments(static_cast<const uint8_t*>(input) + table.base(),
+                                              static_cast<uint8_t*>(output) + table.base(), slice, type_size,
+                                              row_stride, stream);
+                    }
+                    return inst.available();
                 });
                 if (!done)
                 {
@@ -567,29 +459,6 @@ NAMESPACE_COMPRESSED_IMAGE
             return src;
         }
 
-
-        /// \brief Apply the backward filter pipeline (filters in reverse order).
-        ///
-        /// \param filters The pipeline, in forward order (it is run in reverse).
-        /// \param input  Device buffer holding the filtered data; it is used as scratch and clobbered.
-        /// \param output Device buffer of the same size.
-        /// \param length Bytes in either buffer.
-        /// \param row_stride Scanline width in elements for the 2D filters, 0 if unknown.
-        /// \param stream The stream the filter kernels are enqueued on.
-        ///
-        /// \return The buffer (`input` or `output`) that holds the unfiltered data.
-        template <typename T>
-        void* apply_backward_pipeline(const std::vector<gpu_filter>& filters,
-                                      void* input,
-                                      void* output,
-                                      size_t length,
-                                      size_t row_stride = 0,
-                                      cudaStream_t stream = cudaStreamPerThread)
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            return detail::ping_pong<T>(filters.rbegin(), filters.rend(), false, input, output, length, row_stride,
-                                        stream);
-        }
 
         /// \brief Apply the backward filter pipeline to every segment (chunk) of a batch buffer, one launch per filter.
         ///

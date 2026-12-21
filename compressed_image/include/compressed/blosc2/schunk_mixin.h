@@ -10,7 +10,7 @@
 #include "wrapper.h"
 #include "compressed/constants.h"
 #include "compressed/context.h"
-#include "compressed/cuda/compressors/base.h"
+#include "compressed/cuda/compressors/chunk.h"
 
 
 namespace

@@ -572,7 +572,7 @@ namespace
         {
             return cudaErrorInvalidValue;
         }
-        const plugin::segments segs{d_offsets, d_lengths, count, 0};
+        const plugin::segments segs{d_offsets, d_lengths, count};
         switch (type_size)
         {
         case 1:

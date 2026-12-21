@@ -4,9 +4,6 @@ file(GLOB_RECURSE MY_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 enable_testing()
 add_executable(compressed_image_test ${MY_SOURCES} "main.cpp")
 
-if (MSVC)
-   target_compile_options(compressed_image_test PRIVATE /MP /utf-8 /bigobj)
-endif ()
 target_link_libraries(compressed_image_test PRIVATE compressed_image)
 # Profiling (a chrome://tracing results.json next to the tests) on in every test translation unit alike: a per-file
 # define would give the library's inline functions different definitions in different files.

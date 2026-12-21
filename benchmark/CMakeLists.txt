@@ -4,9 +4,6 @@ file(GLOB_RECURSE MY_SOURCES CONFIGURE_DEPENDS "*.cpp")
 enable_testing()
 add_executable(compressed_image_benchmark ${MY_SOURCES})
 
-if (MSVC)
-   target_compile_options(compressed_image_benchmark PRIVATE /MP /utf-8 /bigobj)
-endif ()
 target_link_libraries(compressed_image_benchmark PRIVATE compressed_image)
 target_link_libraries(compressed_image_benchmark PRIVATE benchmark::benchmark)
 

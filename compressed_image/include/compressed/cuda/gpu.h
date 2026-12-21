@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <format>
 #include <map>
 #include <optional>
@@ -14,20 +15,7 @@
 
 #include "compressed/cuda/cuda_hook.h"
 #include "compressed/cuda/nvcomp_hook.h"
-#include "compressed/cuda/filters/bytedelta.h"
-#include "compressed/cuda/filters/delta.h"
-#include "compressed/cuda/filters/fmap.h"
-#include "compressed/cuda/filters/shuffle.h"
-#include "compressed/cuda/filters/xordelta.h"
-#include "compressed/cuda/filters/zigzag.h"
-#include "compressed/cuda/filters/signmag.h"
-#include "compressed/cuda/filters/bitshuffle.h"
-#include "compressed/cuda/filters/med.h"
-#include "compressed/cuda/filters/med2.h"
-#include "compressed/cuda/filters/hilbert.h"
-#include "compressed/cuda/filters/planepack.h"
-#include "compressed/cuda/filters/f2h.h"
-#include "compressed/cuda/filters/quant.h"
+#include "compressed/cuda/filters/plugins.h"
 #include "compressed/cuda/cross.h"
 #include "compressed/cuda/gather.h"
 #include "compressed/cuda/reduce.h"
@@ -370,6 +358,36 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief The nvcomp version this build compiled against, as (major, minor, patch).
         inline std::tuple<int, int, int> nvcomp_version() { return nvcomp_api::version(); }
 
+        namespace detail
+        {
+            /// The plugins that are not pipeline filters (see for_each_plugin).
+            inline constexpr std::array<std::string_view, 3> s_helper_plugins{"gather", "reduce", "cross"};
+
+            /// \brief Call `fn(name, plugin)` for every plugin hook, loading it: the filters, then the helpers.
+            template <typename Fn>
+            void for_each_plugin(Fn&& fn)
+            {
+                for_each_filter_plugin(fn);
+                fn(s_helper_plugins[0], gather::instance());
+                fn(s_helper_plugins[1], reduce::instance());
+                fn(s_helper_plugins[2], cross::instance());
+            }
+
+            /// \brief Call `fn(name)` for every plugin for_each_plugin visits, without loading any.
+            template <typename Fn>
+            void for_each_plugin_name(Fn&& fn)
+            {
+                for (const auto& info : enums::s_filters)
+                {
+                    fn(info.name);
+                }
+                for (const auto name : s_helper_plugins)
+                {
+                    fn(name);
+                }
+            }
+        }
+
         /// \brief Which filter plugins (and the helper plugins gather, reduce and cross) were successfully loaded.
         ///
         /// A missing filter plugin is not an error: the pipeline skips that filter and carries on, so the
@@ -382,35 +400,16 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \return Filter name mapped to whether its plugin is loaded.
         inline std::map<std::string, bool> filters_available()
         {
-            if (!build_has_gpu_support())
+            std::map<std::string, bool> out;
+            detail::for_each_plugin_name([&](const std::string_view name) { out[std::string(name)] = false; });
+            if (build_has_gpu_support())
             {
-                return {
-                    {"bytedelta", false}, {"delta", false}, {"fmap", false}, {"shuffle", false}, {"xordelta", false},
-                    {"zigzag", false}, {"signmag", false}, {"bitshuffle", false}, {"med", false},
-                    {"hilbert", false}, {"planepack", false}, {"f2h", false}, {"med2", false}, {"q255", false}, {"q65535", false},
-                    {"gather", false}, {"reduce", false}, {"cross", false},
-                };
+                detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
+                {
+                    out[std::string(name)] = plugin.available();
+                });
             }
-            return {
-                {"bytedelta", filter::bytedelta::instance().available()},
-                {"delta", filter::delta::instance().available()},
-                {"fmap", filter::fmap::instance().available()},
-                {"shuffle", filter::shuffle::instance().available()},
-                {"xordelta", filter::xordelta::instance().available()},
-                {"zigzag", filter::zigzag::instance().available()},
-                {"signmag", filter::signmag::instance().available()},
-                {"bitshuffle", filter::bitshuffle::instance().available()},
-                {"med", filter::med::instance().available()},
-                {"hilbert", filter::hilbert::instance().available()},
-                {"planepack", filter::planepack::instance().available()},
-                {"f2h", filter::f2h::instance().available()},
-                {"med2", filter::med2::instance().available()},
-                {"q255", filter::q255::instance().available()},
-                {"q65535", filter::q65535::instance().available()},
-                {"gather", gather::instance().available()},
-                {"reduce", reduce::instance().available()},
-                {"cross", cross::instance().available()},
-            };
+            return out;
         }
 
         /// \brief Where each dynamically loaded component was actually resolved from.
@@ -422,53 +421,18 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \return Component name mapped to its resolved path, or nullopt where it is not loaded.
         inline std::map<std::string, std::optional<std::string>> library_paths()
         {
-            if (!build_has_gpu_support())
+            std::map<std::string, std::optional<std::string>> out{{"cudart", std::nullopt}, {"nvcomp", std::nullopt}};
+            detail::for_each_plugin_name([&](const std::string_view name) { out[std::string(name)] = std::nullopt; });
+            if (build_has_gpu_support())
             {
-                return {
-                    {"cudart", std::nullopt},
-                    {"nvcomp", std::nullopt},
-                    {"bytedelta", std::nullopt},
-                    {"delta", std::nullopt},
-                    {"fmap", std::nullopt},
-                    {"shuffle", std::nullopt},
-                    {"xordelta", std::nullopt},
-                    {"zigzag", std::nullopt},
-                    {"signmag", std::nullopt},
-                    {"bitshuffle", std::nullopt},
-                    {"med", std::nullopt},
-                    {"hilbert", std::nullopt},
-                    {"planepack", std::nullopt},
-                    {"f2h", std::nullopt},
-                    {"med2", std::nullopt},
-                    {"q255", std::nullopt},
-                    {"q65535", std::nullopt},
-                    {"gather", std::nullopt},
-                    {"reduce", std::nullopt},
-                    {"cross", std::nullopt},
-                };
+                out["cudart"] = cuda_api::instance().library_path();
+                out["nvcomp"] = nvcomp_api::instance().library_path();
+                detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
+                {
+                    out[std::string(name)] = plugin.library_path();
+                });
             }
-            return {
-                {"cudart", cuda_api::instance().library_path()},
-                {"nvcomp", nvcomp_api::instance().library_path()},
-                {"bytedelta", filter::bytedelta::instance().library_path()},
-                {"delta", filter::delta::instance().library_path()},
-                {"fmap", filter::fmap::instance().library_path()},
-                {"shuffle", filter::shuffle::instance().library_path()},
-                {"xordelta", filter::xordelta::instance().library_path()},
-                {"zigzag", filter::zigzag::instance().library_path()},
-                {"signmag", filter::signmag::instance().library_path()},
-                {"bitshuffle", filter::bitshuffle::instance().library_path()},
-                {"med", filter::med::instance().library_path()},
-                {"hilbert", filter::hilbert::instance().library_path()},
-                {"planepack", filter::planepack::instance().library_path()},
-                {"f2h", filter::f2h::instance().library_path()},
-                {"med2", filter::med2::instance().library_path()},
-                {"q255", filter::q255::instance().library_path()},
-                {"q65535", filter::q65535::instance().library_path()},
-                {"gather", gather::instance().library_path()},
-                {"reduce", reduce::instance().library_path()},
-                {"cross", cross::instance().library_path()},
-            };
+            return out;
         }
 
         /// \brief A printable summary of everything above.
