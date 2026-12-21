@@ -82,11 +82,7 @@ namespace
         }
     }
 
-    template <typename T>
-    bool bit_equal(const std::vector<T>& a, const std::vector<T>& b)
-    {
-        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
-    }
+    using test_util::bit_equal;
 
     template <typename T>
     compressed::cuda::cuda_device_buffer<T> upload(const std::vector<T>& host)

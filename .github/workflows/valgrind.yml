@@ -62,6 +62,7 @@ jobs:
         CXX: ${{ matrix.compilercxx }}
       run: |
         cmake -B ${{github.workspace}}/build        \
+            -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}  \
             -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF \
             -DCOMPRESSED_IMAGE_USE_VCPKG=ON         \
             -DCOMPRESSED_IMAGE_BUILD_TESTS=ON       \

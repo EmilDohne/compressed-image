@@ -2,7 +2,13 @@
   "name": "compressed-image",
   "version-string": "v2.0.0",
   "builtin-baseline": "5a2324f6667233aeb903d3117f6fd259a2be6f8b",
-  "dependencies": ["openimageio"],
+  "dependencies": [
+    "openimageio",
+    {
+      "name": "tbb",
+      "platform": "linux"
+    }
+  ],
   "overrides": [
     {
       "name": "openimageio",

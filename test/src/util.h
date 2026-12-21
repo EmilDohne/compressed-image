@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstring>
 #include <ranges>
+#include <type_traits>
 #include <vector>
 #include <span>
 #include <filesystem>
@@ -27,6 +29,18 @@ namespace doctest
 
 namespace test_util
 {
+    /// Whether two contiguous ranges (vectors, spans) hold the same elements bit for bit, NaN payloads and -0.0
+    /// included. Empty ranges never reach memcmp: their data() may be null.
+    template <std::ranges::contiguous_range A, std::ranges::contiguous_range B>
+    bool bit_equal(const A& a, const B& b)
+    {
+        using T = std::ranges::range_value_t<A>;
+        static_assert(std::is_same_v<T, std::ranges::range_value_t<B>>, "bit_equal compares ranges of one type");
+        const size_t bytes = std::ranges::size(a) * sizeof(T);
+        return std::ranges::size(a) == std::ranges::size(b)
+            && (bytes == 0 || std::memcmp(std::ranges::data(a), std::ranges::data(b), bytes) == 0);
+    }
+
     /// Read the image using OpenImageIO (OIIO) and deinterleave all the channels into discrete buffers.
     ///
     /// This function opens an image file using OIIO, reads its pixel data into a single buffer,

@@ -196,8 +196,10 @@ namespace
             {
                 return err;
             }
-            if (const cudaError_t err = cudaMemset(memory, 0, bytes); err != cudaSuccess)
+            // On `stream`, not the legacy stream: the build below runs on `stream`, which may be non-blocking.
+            if (const cudaError_t err = cudaMemsetAsync(memory, 0, bytes, stream); err != cudaSuccess)
             {
+                cudaFree(memory);
                 return err;
             }
             tables.directory = static_cast<const uint16_t**>(memory);
@@ -222,8 +224,14 @@ namespace
             constexpr uint32_t threads = 256;
             const dim3 grid((w * s_max_side + threads - 1) / threads, s_max_side);
             build_tables_kernel<<<grid, threads, 0, stream>>>(static_cast<uint16_t*>(pool), tables.directory, w);
-            if (const cudaError_t err = cudaStreamSynchronize(stream); err != cudaSuccess)
+            cudaError_t err = cudaGetLastError();
+            if (err == cudaSuccess)
             {
+                err = cudaStreamSynchronize(stream);
+            }
+            if (err != cudaSuccess)
+            {
+                cudaFree(pool);
                 return err;
             }
             tables.built[w] = true;

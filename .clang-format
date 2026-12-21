@@ -85,6 +85,5 @@ AlignTrailingComments: true
 KeepEmptyLinesAtTheStartOfBlocks: false
 MaxEmptyLinesToKeep: 2
 
-DeriveLineEnding: true
+LineEnding: DeriveLF
 InsertNewlineAtEOF: true
-...

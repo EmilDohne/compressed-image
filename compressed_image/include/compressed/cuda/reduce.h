@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
@@ -72,6 +73,12 @@ NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] bool available() const noexcept
             {
                 return reduce_fn_ != nullptr;
+            }
+
+            /// \brief The file the plugin was resolved from, or nullopt if it is not loaded.
+            [[nodiscard]] std::optional<std::string> library_path() const
+            {
+                return proc::module_path(handle_);
             }
 
             /// \brief Reduce every segment (a host list, uploaded stream-ordered) on `stream`.

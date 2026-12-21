@@ -39,6 +39,11 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     target_link_options(compressed_image INTERFACE -fexperimental-library)
 endif ()
 
+# See the TBB lookup in the root CMakeLists.txt.
+if (TARGET TBB::tbb)
+    target_link_libraries(compressed_image INTERFACE TBB::tbb)
+endif ()
+
 # OpenImageIO is optional: without it the headers compile without read()/write().
 if (COMPRESSED_IMAGE_HAVE_OIIO)
     target_link_libraries(compressed_image INTERFACE OpenImageIO::OpenImageIO)

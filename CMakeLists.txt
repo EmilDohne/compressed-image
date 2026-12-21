@@ -119,6 +119,15 @@ else ()
     set(COMPRESSED_IMAGE_HAVE_OIIO FALSE)
 endif ()
 
+# libstdc++ runs std::execution::par in parallel only through TBB, and fails to link if TBB's headers are installed
+# but the library is not linked. MSVC's STL and Apple's libc++ bring their own backends.
+if (UNIX AND NOT APPLE)
+    find_package(TBB CONFIG QUIET)
+    if (NOT TBB_FOUND)
+        message(WARNING "TBB not found: the parallel algorithms (std::execution::par) run serially with libstdc++")
+    endif ()
+endif ()
+
 #########################################################################################
 # Projects
 #########################################################################################

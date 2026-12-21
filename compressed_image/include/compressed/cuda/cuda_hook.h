@@ -118,9 +118,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 // The 64-bit runtime api dll carries the major in its name: cudart64_13.dll.
                 return std::array<std::string_view, 1>{detail::cudart_library_name_windows.view()};
 #elif defined(__linux__)
-                // The soname first - it is what a runtime-only install (or our wheel) has - and the
-                // unversioned development symlink as a fallback for toolkit installs.
-                return std::array<std::string_view, 2>{detail::cudart_library_name_linux.view(), "libcudart.so"};
+                // The soname only: toolkit installs have it too, and the unversioned development symlink
+                // may point at another major.
+                return std::array<std::string_view, 1>{detail::cudart_library_name_linux.view()};
 #else
                 return std::array<std::string_view, 0>{};
 #endif

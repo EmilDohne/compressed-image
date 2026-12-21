@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -32,6 +33,18 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 static gather inst;
                 return inst;
+            }
+
+            /// \brief Whether the plugin is loaded (otherwise `copy` falls back to one cudaMemcpyAsync per copy).
+            [[nodiscard]] bool available() const noexcept
+            {
+                return gather_fn_ && gather_2d_fn_;
+            }
+
+            /// \brief The file the plugin was resolved from, or nullopt if it is not loaded.
+            [[nodiscard]] std::optional<std::string> library_path() const
+            {
+                return proc::module_path(handle_);
             }
 
             /// \brief Copy `sizes[i]` bytes from `srcs[i]` to `dsts[i]` (all device memory) on `stream`.

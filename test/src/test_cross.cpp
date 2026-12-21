@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include "util.h"
 
 #include <algorithm>
 #include <array>
@@ -20,11 +21,7 @@ namespace
     using compressed::cuda::chunk_group;
     using compressed::cuda::compressed_chunk;
 
-    template <typename T>
-    bool bit_equal(const std::vector<T>& a, const std::vector<T>& b)
-    {
-        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
-    }
+    using test_util::bit_equal;
 
     template <typename T>
     using bits_t = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;

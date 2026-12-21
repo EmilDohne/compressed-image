@@ -39,7 +39,8 @@ BASE_NAME = "compressed-image"
 # GPU architectures baked into the filter kernels of the shipped wheels. CI runners have
 # no GPU so cmake's "native" default is not an option. "all-major" compiles SASS for every
 # major architecture the toolkit knows plus PTX for the newest, so the wheel covers every
-# card its CUDA major supports and can still JIT on newer ones; the plugins are ~64 KB per
+# card its CUDA major supports and can still JIT on newer ones (cmake/setup_cuda.cmake adds
+# sm_75 for CUDA 13, which dropped the sm_70 SASS Turing used to run); the plugins are ~64 KB per
 # architecture, so that costs nothing. (A literal list would need semicolons, which the
 # semicolon-separated SKBUILD_CMAKE_DEFINE cannot carry.)
 _ARCHS = "all-major"

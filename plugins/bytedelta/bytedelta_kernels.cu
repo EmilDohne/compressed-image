@@ -148,7 +148,8 @@ PLUGIN_EXPORT cudaError_t run_bytedelta_forward(
     cudaStream_t stream)
 {
     (void)row_stride; // accepted for ABI parity; this 1D filter does not use it.
-    if (length == 0 || typesize == 0)
+    // A partial element would leave the backward unable to invert the tail (it inverts whole lanes only).
+    if (length == 0 || typesize == 0 || length % typesize != 0)
     {
         return cudaErrorInvalidValue;
     }
@@ -165,7 +166,7 @@ PLUGIN_EXPORT cudaError_t run_bytedelta_backward(
     cudaStream_t stream)
 {
     (void)row_stride;
-    if (length == 0 || type_size == 0)
+    if (length == 0 || type_size == 0 || length % type_size != 0)
     {
         return cudaErrorInvalidValue;
     }

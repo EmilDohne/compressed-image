@@ -20,11 +20,7 @@
 
 namespace
 {
-    template <typename T>
-    bool bit_equal(const std::vector<T>& a, const std::vector<T>& b)
-    {
-        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
-    }
+    using test_util::bit_equal;
 
     // Plain loops + INFO instead of SUBCASEs: same-named subcases inside a loop over files make doctest's
     // re-entry traversal run away (two small files never finished), and each re-entry re-read every file.
@@ -393,6 +389,16 @@ namespace
                     INFO("chunk ", k, " (pipeline ", k / inputs.size(), ", input ", k % inputs.size(), ")");
                     CHECK(bit_equal(outputs[k], inputs[k % inputs.size()]));
                 }
+
+                // An output that does not hold exactly its chunk's elements is rejected before anything decodes into it.
+                std::vector<T> wrong(all_chunks.front().size() + 1);
+                CHECK_THROWS_AS(compressor.decompress(all_chunks.front(), std::span<T>(wrong)), std::invalid_argument);
+                const std::span<T> wrong_span(wrong);
+                CHECK_THROWS_AS(
+                    compressor.decompress_batch(
+                        std::span<const compressed::cuda::compressed_chunk<T>* const>(chunk_ptrs.data(), 1),
+                        std::span<const std::span<T>>(&wrong_span, 1)),
+                    std::invalid_argument);
             },
             compressor_var
         );

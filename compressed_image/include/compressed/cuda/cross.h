@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -52,6 +53,12 @@ NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] bool available() const noexcept
             {
                 return estimate_fn_ && select_fn_ && forward_fn_ && backward_fn_;
+            }
+
+            /// \brief The file the plugin was resolved from, or nullopt if it is not loaded.
+            [[nodiscard]] std::optional<std::string> library_path() const
+            {
+                return proc::module_path(handle_);
             }
 
             /// \brief Choose the mode of every group whose parents are `s_auto` and apply all of them in place.

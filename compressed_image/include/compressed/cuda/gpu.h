@@ -28,6 +28,9 @@
 #include "compressed/cuda/filters/planepack.h"
 #include "compressed/cuda/filters/f2h.h"
 #include "compressed/cuda/filters/quant.h"
+#include "compressed/cuda/cross.h"
+#include "compressed/cuda/gather.h"
+#include "compressed/cuda/reduce.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
 // somehow bypasses cmake is treated as a gpu build of whatever major its headers are,
@@ -367,10 +370,11 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief The nvcomp version this build compiled against, as (major, minor, patch).
         inline std::tuple<int, int, int> nvcomp_version() { return nvcomp_api::version(); }
 
-        /// \brief Which filter plugins were successfully loaded.
+        /// \brief Which filter plugins (and the helper plugins gather, reduce and cross) were successfully loaded.
         ///
-        /// A missing plugin is not an error: the pipeline skips that filter and carries on, so the
-        /// only symptom is a worse compression ratio. This makes that visible.
+        /// A missing filter plugin is not an error: the pipeline skips that filter and carries on, so the
+        /// only symptom is a worse compression ratio. This makes that visible. Without gather the batches copy
+        /// block by block; without cross, cross-channel prediction is off and decoding chunks that use it throws.
         ///
         /// \note Querying forces the plugins to be loaded, which otherwise happens lazily on first
         ///       gpu use.
@@ -384,6 +388,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     {"bytedelta", false}, {"delta", false}, {"fmap", false}, {"shuffle", false}, {"xordelta", false},
                     {"zigzag", false}, {"signmag", false}, {"bitshuffle", false}, {"med", false},
                     {"hilbert", false}, {"planepack", false}, {"f2h", false}, {"med2", false}, {"q255", false}, {"q65535", false},
+                    {"gather", false}, {"reduce", false}, {"cross", false},
                 };
             }
             return {
@@ -402,6 +407,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"med2", filter::med2::instance().available()},
                 {"q255", filter::q255::instance().available()},
                 {"q65535", filter::q65535::instance().available()},
+                {"gather", gather::instance().available()},
+                {"reduce", reduce::instance().available()},
+                {"cross", cross::instance().available()},
             };
         }
 
@@ -434,6 +442,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     {"med2", std::nullopt},
                     {"q255", std::nullopt},
                     {"q65535", std::nullopt},
+                    {"gather", std::nullopt},
+                    {"reduce", std::nullopt},
+                    {"cross", std::nullopt},
                 };
             }
             return {
@@ -454,6 +465,9 @@ NAMESPACE_COMPRESSED_IMAGE
                 {"med2", filter::med2::instance().library_path()},
                 {"q255", filter::q255::instance().library_path()},
                 {"q65535", filter::q65535::instance().library_path()},
+                {"gather", gather::instance().library_path()},
+                {"reduce", reduce::instance().library_path()},
+                {"cross", cross::instance().library_path()},
             };
         }
 
@@ -501,7 +515,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 );
             }
 
-            out += "\nfilter plugins\n--------------\n";
+            out += "\nplugins\n-------\n";
             for (const auto& [name, loaded] : filters_available())
             {
                 out += std::format("  {:<10} {}\n", name, loaded ? "loaded" : "MISSING");

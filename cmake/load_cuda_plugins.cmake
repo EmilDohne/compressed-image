@@ -25,6 +25,11 @@ endfunction()
 # CUDART_RUNTIME_INSTALL_NAME) rather than the source file name: on linux the source is
 # the fully versioned real file and the hooks open the soname.
 function(compressed_stage_gpu_runtime EXECUTABLE_TARGET)
+   # Everything is dlopen'd by bare name, and glibc does not search the executable's directory on its own.
+   if (UNIX AND NOT APPLE)
+      set_property(TARGET ${EXECUTABLE_TARGET} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+   endif ()
+
    foreach (_plugin IN LISTS COMPRESSED_IMAGE_CUDA_FILTER_PLUGINS)
       copy_plugin_to_target(${EXECUTABLE_TARGET} compressed_${_plugin}_plugin)
    endforeach ()

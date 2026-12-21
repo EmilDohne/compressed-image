@@ -7,6 +7,9 @@ Entry point for the various compressors of nvcomp
 #include <array>
 #include <atomic>
 #include <exception>
+#include <format>
+#include <span>
+#include <stdexcept>
 #include <mutex>
 #include <thread>
 #include <variant>
@@ -281,6 +284,30 @@ NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
+            /// \brief Check that every non-empty output of a decompression holds exactly its chunk's elements: the
+            /// decoders size their segments from the outputs, so a mismatch would decode garbage or overflow them.
+            ///
+            /// \throws std::invalid_argument if the counts or any size disagree.
+            template <typename T, typename Output>
+            void validate_outputs(std::span<const compressed_chunk<T>* const> chunks, std::span<const Output> outputs)
+            {
+                if (chunks.size() != outputs.size())
+                {
+                    throw std::invalid_argument(
+                        std::format("decompress: {} chunks but {} outputs", chunks.size(), outputs.size())
+                    );
+                }
+                for (size_t i = 0; i < chunks.size(); ++i)
+                {
+                    if (!outputs[i].empty() && outputs[i].size() != chunks[i]->size())
+                    {
+                        throw std::invalid_argument(std::format(
+                            "decompress: output {} holds {} elements, its chunk {}", i, outputs[i].size(), chunks[i]->size()
+                        ));
+                    }
+                }
+            }
+
             /// \brief Decoded cross-channel parents kept on the device for the next batch that needs them again.
             ///
             /// Decoding a predicted chunk decodes its parent too (as scratch), so reading a colour group one channel
@@ -1286,6 +1313,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 void decompress(const compressed_chunk<T>& chunk, std::span<T> output) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
+                    if (output.size() != chunk.size())
+                    {
+                        throw std::invalid_argument(
+                            std::format("decompress: output holds {} elements, the chunk {}", output.size(), chunk.size())
+                        );
+                    }
 
                     if (chunk.constant_value)
                     {
@@ -1456,6 +1489,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     const bool outputs_zeroed = false) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
+                    detail::validate_outputs(chunks, outputs);
                     std::vector<size_t> pending;
                     std::vector<size_t> constant;
                     for (size_t i = 0; i < chunks.size(); ++i)
@@ -1536,6 +1570,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::optional<cudaStream_t> stream = std::nullopt) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
+                    detail::validate_outputs(chunks, outputs);
                     if (chunks.empty())
                     {
                         return;

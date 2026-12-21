@@ -75,11 +75,7 @@ namespace
         return out;
     }
 
-    template <typename T>
-    bool bit_equal(std::span<const T> a, std::span<const T> b)
-    {
-        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size_bytes()) == 0;
-    }
+    using test_util::bit_equal;
 }
 
 
@@ -109,16 +105,16 @@ TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated 
                     REQUIRE(decoded.size() == 3);
                     for (size_t c = 0; c < 3; ++c)
                     {
-                        CHECK(bit_equal<T>(decoded[c], data[c]));
+                        CHECK(bit_equal(decoded[c], data[c]));
                         // A single channel decodes on its own (the parent comes along).
-                        CHECK(bit_equal<T>(predicted.channel(c).get_decompressed(), data[c]));
+                        CHECK(bit_equal(predicted.channel(c).get_decompressed(), data[c]));
                         // Chunk by chunk too.
                         size_t offset = 0;
                         for (size_t k = 0; k < predicted.channel(c).num_chunks(); ++k)
                         {
                             std::vector<T> chunk(predicted.channel(c).chunk_elems(k));
                             predicted.channel(c).get_chunk(k, std::span<T>(chunk));
-                            CHECK(bit_equal<T>(chunk, std::span<const T>(data[c]).subspan(offset, chunk.size())));
+                            CHECK(bit_equal(chunk, std::span<const T>(data[c]).subspan(offset, chunk.size())));
                             offset += chunk.size();
                         }
                     }
@@ -160,7 +156,7 @@ TEST_CASE("Cpu colour chunks are marked and refuse to decode without their paren
     auto dctx = compressed::blosc2::create_decompression_context(1);
     std::vector<T> out(width * height);
     child.chunk(dctx.get(), std::span<T>(out), 0);
-    CHECK(bit_equal<T>(out, data[0]));
+    CHECK(bit_equal(out, data[0]));
 
     // The bytes alone (an older reader, or a lost link) must not decode as the channel.
     const compressed::detail::cpu_chunk orphan(chunk->begin(), chunk->end());

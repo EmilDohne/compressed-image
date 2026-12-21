@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include "util.h"
 
 #include <array>
 #include <cstdlib>
@@ -67,11 +68,7 @@ namespace
         return data;
     }
 
-    template <typename T>
-    bool bits_equal(const std::vector<T>& a, const std::vector<T>& b)
-    {
-        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
-    }
+    using test_util::bit_equal;
 
     template <typename T>
     std::vector<T> scaled_read(const compressed::channel<T>& channel, const region& area, const size_t shift)
@@ -100,7 +97,7 @@ namespace
             with_full.build_levels(full, method);
             // P1: the channel's own chunks are untouched.
             CHECK(with_sparse.compressed_bytes() == base_bytes);
-            CHECK(bits_equal(with_sparse.get_decompressed(), data));
+            CHECK(bit_equal(with_sparse.get_decompressed(), data));
             CHECK(with_full.levels().size() == full.size());
             for (size_t idx = 0; idx < full.size(); ++idx)
             {
@@ -117,13 +114,13 @@ namespace
                 const size_t shift = rng() % 9;
                 INFO("region ", area.x, ",", area.y, " ", area.width, "x", area.height, " shift ", shift);
                 const auto fly = scaled_read(plain, area, shift);
-                CHECK(bits_equal(scaled_read(with_sparse, area, shift), fly));
-                CHECK(bits_equal(scaled_read(with_full, area, shift), fly));
+                CHECK(bit_equal(scaled_read(with_sparse, area, shift), fly));
+                CHECK(bit_equal(scaled_read(with_full, area, shift), fly));
             }
             const region all{.x = 0, .y = 0, .width = width, .height = height};
             for (size_t shift = 0; shift <= 8; ++shift)
             {
-                CHECK(bits_equal(scaled_read(with_full, all, shift), scaled_read(plain, all, shift)));
+                CHECK(bit_equal(scaled_read(with_full, all, shift), scaled_read(plain, all, shift)));
             }
         }
     }
@@ -294,7 +291,7 @@ TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel o
             {
                 compressed::channel<half> plain(std::span<const half>(data[c]), width, height, compressed::params{.codec = codec, .block_bytes = 16384, .chunk_bytes = 65536});
                 plain.build_levels({}, image.channels()[c].reduction());
-                CHECK(bits_equal(got[c], scaled_read(plain, all, shift)));
+                CHECK(bit_equal(got[c], scaled_read(plain, all, shift)));
             }
         }
     }
@@ -326,7 +323,7 @@ namespace
                 CHECK(a.level_shifts()[level] == b.level_shifts()[level]);
                 CHECK(a.levels()[level].width() == b.levels()[level].width());
                 CHECK(a.levels()[level].height() == b.levels()[level].height());
-                CHECK(bits_equal(a.levels()[level].get_decompressed(), b.levels()[level].get_decompressed()));
+                CHECK(bit_equal(a.levels()[level].get_decompressed(), b.levels()[level].get_decompressed()));
             }
         }
     }
@@ -367,7 +364,7 @@ namespace
         const auto decoded = eager.get_decompressed();
         for (size_t c = 0; c < data.size(); ++c)
         {
-            CHECK(bits_equal(decoded[c], data[c]));
+            CHECK(bit_equal(decoded[c], data[c]));
         }
 
         auto& api = compressed::cuda::cuda_api::instance();

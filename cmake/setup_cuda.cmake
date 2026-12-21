@@ -220,6 +220,12 @@ if (COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS)
       set(CMAKE_CUDA_ARCHITECTURES "50-real;60-real;70-real;80-real;90")
    endif ()
 
+   # "all-major" keeps only the x0 architectures, and CUDA 13 dropped sm_70: nothing would run on Turing (sm_75,
+   # still supported by CUDA 13 and nvcomp). Spell out the list with 75 added.
+   if (CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13 AND CMAKE_CUDA_ARCHITECTURES STREQUAL "all-major")
+      set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;90-real;100-real;110-real;120")
+   endif ()
+
    message(STATUS "compressed-image: CUDA architectures = ${CMAKE_CUDA_ARCHITECTURES}")
 endif ()
 

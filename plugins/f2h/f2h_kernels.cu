@@ -55,7 +55,7 @@ namespace
                               size_t type_size,
                               cudaStream_t stream)
     {
-        if (length_bytes == 0 || type_size == 0)
+        if (length_bytes == 0 || type_size == 0 || length_bytes % type_size != 0)
         {
             return cudaErrorInvalidValue;
         }

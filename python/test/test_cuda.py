@@ -5,6 +5,13 @@ import unittest
 import compressed_image
 
 
+# Every plugin the gpu diagnostics list: the filters and the helper plugins gather, reduce and cross.
+PLUGINS = {
+    "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert",
+    "planepack", "f2h", "med2", "q255", "q65535", "gather", "reduce", "cross",
+}
+
+
 class TestCudaSubmodule(unittest.TestCase):
 
     def test_importable_as_a_submodule(self):
@@ -70,7 +77,7 @@ class TestCudaAvailability(unittest.TestCase):
     def test_filters_available(self):
         filters = compressed_image.cuda.filters_available()
         self.assertEqual(
-            set(filters), {"bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h", "med2", "q255", "q65535"}
+            set(filters), PLUGINS
         )
         self.assertTrue(all(isinstance(value, bool) for value in filters.values()))
 
@@ -78,7 +85,7 @@ class TestCudaAvailability(unittest.TestCase):
         paths = compressed_image.cuda.library_paths()
         self.assertEqual(
             set(paths),
-            {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h", "med2", "q255", "q65535"},
+            {"cudart", "nvcomp"} | PLUGINS,
         )
         for name, path in paths.items():
             self.assertTrue(path is None or isinstance(path, str), name)
@@ -93,7 +100,7 @@ class TestCudaAvailability(unittest.TestCase):
     def test_report(self):
         report = compressed_image.cuda.report()
         self.assertIsInstance(report, str)
-        for section in ("available", "devices", "filter plugins", "resolved libraries"):
+        for section in ("available", "devices", "plugins", "resolved libraries"):
             self.assertIn(section, report)
 
 
@@ -125,7 +132,7 @@ class TestBuildVariant(unittest.TestCase):
         package_dir = os.path.dirname(os.path.abspath(compressed_image.__file__))
         paths = compressed_image.cuda.library_paths()
         # cudart is only exercised here on the platforms it ships for.
-        expected = {"cudart", "nvcomp", "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert", "planepack", "f2h", "med2", "q255", "q65535"}
+        expected = {"cudart", "nvcomp"} | PLUGINS
         for name in expected:
             path = paths[name]
             self.assertIsNotNone(path, f"{name} did not load: {compressed_image.cuda.report()}")
