@@ -7,8 +7,8 @@
 #include <type_traits>
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/format.h"
-#include "compressed/blosc2/chunk_select.h"
+#include "compressed/blosc2/detail/format.h"
+#include "compressed/blosc2/detail/chunk_select.h"
 
 #include "blosc2.h"
 

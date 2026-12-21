@@ -14,9 +14,9 @@ The per-chunk pipeline choice of adaptive cpu contexts (`compress_bytes`): size 
 #include <utility>
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/format.h"
-#include "compressed/blosc2/residual.h"
-#include "compressed/blosc2/predict.h"
+#include "compressed/blosc2/detail/format.h"
+#include "compressed/blosc2/kernels/residual.h"
+#include "compressed/blosc2/kernels/predict.h"
 
 #include "blosc2.h"
 

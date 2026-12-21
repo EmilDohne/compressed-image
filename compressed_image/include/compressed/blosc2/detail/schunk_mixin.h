@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 #include "compressed/macros.h"
-#include "wrapper.h"
+#include "compressed/blosc2/wrapper.h"
 #include "compressed/constants.h"
 #include "compressed/context.h"
 #include "compressed/cuda/compressors/chunk.h"

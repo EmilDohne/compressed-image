@@ -7,10 +7,10 @@
 #include <variant>
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/util.h"
+#include "compressed/blosc2/detail/util.h"
 #include "compressed/util.h"
 #include "wrapper.h"
-#include "schunk_mixin.h"
+#include "compressed/blosc2/detail/schunk_mixin.h"
 #include "compressed/cuda/compression.h"
 
 #include "compressed/detail/scoped_timer.h"

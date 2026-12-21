@@ -2,7 +2,7 @@
 
 #include "compressed/macros.h"
 
-#include "schunk_mixin.h"
+#include "compressed/blosc2/detail/schunk_mixin.h"
 #include "lazyschunk.h"
 #include "schunk.h"
 

@@ -10,9 +10,9 @@
 #include <vector>
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/format.h"
-#include "compressed/blosc2/residual.h"
-#include "compressed/blosc2/residual_avx2.h"
+#include "compressed/blosc2/detail/format.h"
+#include "compressed/blosc2/kernels/residual.h"
+#include "compressed/blosc2/kernels/residual_avx2.h"
 
 #include "blosc2.h"
 

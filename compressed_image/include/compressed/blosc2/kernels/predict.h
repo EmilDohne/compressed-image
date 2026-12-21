@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/residual.h"
+#include "compressed/blosc2/kernels/residual.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE

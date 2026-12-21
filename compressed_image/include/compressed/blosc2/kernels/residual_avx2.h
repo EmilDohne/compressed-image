@@ -10,7 +10,7 @@ The AVX2 bit-plane kernels of `residual` (x86-64 only, chosen at runtime by `pla
 #include <cstring>
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/residual.h"
+#include "compressed/blosc2/kernels/residual.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE

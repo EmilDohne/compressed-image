@@ -31,7 +31,7 @@
 #endif
 
 #include "compressed/macros.h"
-#include "compressed/blosc2/format.h"
+#include "compressed/blosc2/detail/format.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE

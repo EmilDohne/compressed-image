@@ -4,12 +4,12 @@
 
 #include "compressed/macros.h"
 #include "compressed/enums.h"
-#include "compressed/blosc2/util.h"
+#include "compressed/blosc2/detail/util.h"
 #include "compressed/constants.h"
-#include "compressed/blosc2/filters.h"
-#include "compressed/blosc2/predict.h"
-#include "compressed/blosc2/chunk_select.h"
-#include "compressed/blosc2/colour.h"
+#include "compressed/blosc2/detail/filters.h"
+#include "compressed/blosc2/kernels/predict.h"
+#include "compressed/blosc2/detail/chunk_select.h"
+#include "compressed/blosc2/detail/colour.h"
 #include "compressed/detail/scoped_timer.h"
 #include "compressed/detail/scratch_buffer_pool.h"
 
