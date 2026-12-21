@@ -42,7 +42,7 @@ Entry point for the various compressors of nvcomp
 #include "compressed/enums.h"
 
 #include "compressed/cuda/memory.h"
-#include "compressed/cuda/compressors/util.h"
+#include "compressed/cuda/compressors/detail/util.h"
 #include "compressed/cuda/cuda_hook.h"
 #include "compressed/cuda/cross.h"
 #include "compressed/cuda/layers.h"
@@ -51,8 +51,8 @@ Entry point for the various compressors of nvcomp
 #include "compressed/cuda/gpu.h"
 #include "compressed/cuda/filters/filter.h"
 #include "compressed/cuda/compressors/chunk.h"
-#include "compressed/cuda/compressors/lanes.h"
-#include "compressed/cuda/compressors/parent_cache.h"
+#include "compressed/cuda/compressors/detail/lanes.h"
+#include "compressed/cuda/compressors/detail/parent_cache.h"
 
 
 namespace

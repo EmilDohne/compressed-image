@@ -4,7 +4,7 @@
 
 #include "compressed/cuda/nvcomp_hook.h"
 #include "compressed/cuda/compressors/base.h"
-#include "compressed/cuda/compressors/util.h"
+#include "compressed/cuda/compressors/detail/util.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE::cuda

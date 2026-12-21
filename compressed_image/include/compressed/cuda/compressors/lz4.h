@@ -3,7 +3,7 @@
 #include "compressed/macros.h"
 
 #include "compressed/cuda/compressors/base.h"
-#include "compressed/cuda/compressors/util.h"
+#include "compressed/cuda/compressors/detail/util.h"
 #include "compressed/cuda/nvcomp_hook.h"
 
 #include <algorithm>
