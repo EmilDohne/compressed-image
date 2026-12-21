@@ -1141,6 +1141,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     return BLOSC2_ERROR_INVALID_PARAM;
                 }
+                if (length == 0)
+                {
+                    // Nothing to filter, and empty buffers may be null: memcpy(nullptr, nullptr, 0) is undefined.
+                    return BLOSC2_ERROR_SUCCESS;
+                }
                 const auto bytes = static_cast<size_t>(length);
                 switch (meta & 0x0f)
                 {

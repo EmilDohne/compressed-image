@@ -1047,7 +1047,7 @@ TEST_CASE("CPU residual filter round-trips every meta, bit pattern and odd tail"
                 const auto n = static_cast<int32_t>(length);
                 REQUIRE(b2::detail::residual_forward_cb(input.data(), filtered.data(), n, meta, nullptr, 0) == 0);
                 REQUIRE(b2::detail::residual_backward_cb(filtered.data(), output.data(), n, meta, nullptr, 0) == 0);
-                CHECK(std::memcmp(output.data(), input.data(), length) == 0);
+                CHECK(std::equal(output.begin(), output.end(), input.begin()));
             }
         }
     }
@@ -1063,8 +1063,9 @@ namespace
     void planes_match_scalar(const std::vector<uint8_t>& input)
     {
         namespace b2 = compressed::blosc2;
-        // Odd tails, a partial tile, and whole 64 KB blocks (several tiles of 16 groups).
-        for (const size_t length : {size_t{0}, size_t{5}, size_t{127} * sizeof(U) + 1, size_t{1000} * sizeof(U) + 3,
+        // Odd tails, a partial tile, and whole 64 KB blocks (several tiles of 16 groups). No empty buffer: the
+        // callbacks return before these (empty vectors hand out null pointers, which memcpy must not get).
+        for (const size_t length : {size_t{5}, size_t{127} * sizeof(U) + 1, size_t{1000} * sizeof(U) + 3,
                                     size_t{65536}, input.size()})
         {
             INFO("typesize ", sizeof(U), " fmap ", Fmap, " signmag ", Signmag, " delta ", Delta, " length ", length);
@@ -1075,9 +1076,9 @@ namespace
             CHECK(fast == portable);
             std::vector<uint8_t> back(length);
             b2::detail::planes_backward<U, Fmap, Signmag, Delta>(portable.data(), back.data(), length);
-            CHECK(std::memcmp(back.data(), input.data(), length) == 0);
+            CHECK(std::equal(back.begin(), back.end(), input.begin()));
             b2::detail::planes_backward_scalar<U, Fmap, Signmag, Delta>(fast.data(), back.data(), length);
-            CHECK(std::memcmp(back.data(), input.data(), length) == 0);
+            CHECK(std::equal(back.begin(), back.end(), input.begin()));
         }
     }
 

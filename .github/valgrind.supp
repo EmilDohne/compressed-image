@@ -18,3 +18,14 @@
    ...
    fun:*ustring*make_unique*
 }
+
+# OpenImageIO converts a whole tile buffer when it reads a tiled file into another type (here float -> half in
+# test_util::read_oiio): OpenEXR leaves the padding of edge tiles, outside the data window, uninitialised. The padding
+# is never copied out.
+{
+   oiio_read_tile_converts_uninitialised_edge_tile_padding
+   Memcheck:Cond
+   fun:*convert_type*
+   ...
+   fun:*read_tile*
+}

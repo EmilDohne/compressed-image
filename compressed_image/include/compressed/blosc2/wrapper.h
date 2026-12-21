@@ -1086,7 +1086,8 @@ NAMESPACE_COMPRESSED_IMAGE
             return detail::compress_bytes(context, reinterpret_cast<const std::byte*>(data.data()), data.size_bytes(), chunk, colour);
         }
 
-        /// \copydoc compress(context_raw_ptr, std::span<const T>, std::span<std::byte>, const bool)
+        /// Compress a mutable span: forwards `data` as `std::span<const T>` to the overload above.
+        /// (Not a copydoc: doxygen resolves the const-span signature back to this overload and reports a recursion.)
         template <typename T>
         size_t compress(context_raw_ptr context, std::span<T> data, std::span<std::byte> chunk, const bool colour = false)
         {

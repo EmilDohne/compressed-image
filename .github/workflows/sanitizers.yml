@@ -35,6 +35,9 @@ jobs:
              os: ubuntu-24.04
              compiler: gcc-13
              compilercxx: g++-13
+             # 4 parallel gcc compiles with ASan / UBSan of the test sources ran the runner out of memory (killed
+             # with "The runner has received a shutdown signal").
+             build_jobs: 2
              multiline-separator: \
            - name: linux-clang
              os: ubuntu-24.04
@@ -102,7 +105,7 @@ jobs:
       run:  |
           cmake --build ${{github.workspace}}/build ${{ matrix.multiline-separator}}
             --config ${{env.BUILD_TYPE}}            ${{ matrix.multiline-separator}}
-            --parallel $(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)
+            --parallel ${{ matrix.build_jobs || '$(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)' }}
 
     - name: test
       working-directory: ${{github.workspace}}/build/test
