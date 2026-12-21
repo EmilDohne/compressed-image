@@ -41,7 +41,9 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                     std::optional<uint8_t>,
                     std::optional<size_t>,
                     std::optional<size_t>,
-                    compressed::enums::levels>(),
+                    compressed::enums::levels,
+                    std::optional<bool>,
+                    bool>(),
                 py::arg("dtype"),
                 py::arg("channels"),
                 py::arg("width"),
@@ -53,6 +55,8 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
                 py::arg("levels") = compressed::enums::levels::none,
+                py::arg("cross_channel") = py::none(),
+                py::arg("predict_layers") = false,
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
 into compressed_image.Channel instances. The compresion settings can be controlled with 
@@ -84,6 +88,8 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
 :param levels: Downsampled levels to build while compressing, for fast reads with ``get_decompressed(scale=...)``.
                    ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes); with a gpu codec they are reduced on
                    the gpu inside the compression. Default ``Levels.none``; see also `build_levels`.
+:param cross_channel: See `read`.
+:param predict_layers: See `read`.
             )doc")
             .def_static("read", &compressed_py::dynamic_image::read,
                 py::arg("dtype"),
@@ -141,9 +147,10 @@ with the image metadata.
 :param levels: Downsampled levels to build while compressing, for fast reads with ``get_decompressed(scale=...)``.
                    ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes); with a gpu codec they are reduced on
                    the gpu inside the compression. Default ``Levels.none``; see also `build_levels`.
-:param cross_channel: gpu codecs only: predict the R, G, B (or X, Y, Z) channels of a layer from each other where
-                      that compresses better, chosen per chunk. Decoding such a channel on its own then also decodes
-                      the channels it is predicted from. None (default): on, except for cascaded_gpu.
+:param cross_channel: Predict the R, G, B (or X, Y, Z) channels of a layer from each other where that compresses
+                      better, chosen per chunk: gpu codecs, and cpu codecs for untiled images built from host memory or
+                      read from files. Decoding such a channel on its own then also decodes the channels it is predicted
+                      from. None (default): on, except for cascaded_gpu.
 :param predict_layers: gpu codecs with cross_channel only, opt-in (default False): also predict the R, G, B channels of
                        every other layer (render pass) from the beauty's where that compresses better, chosen per chunk.
                        Decoding such a channel on its own then also decodes its beauty channel; chunks edited later are
@@ -163,6 +170,8 @@ with the image metadata.
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
                 py::arg("levels") = compressed::enums::levels::none,
+                py::arg("cross_channel") = py::none(),
+                py::arg("predict_layers") = false,
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
 it via OpenImageIO without touching the filesystem. This is the in-memory counterpart to `read`.
@@ -178,6 +187,8 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param block_bytes: Block size for compression (None: the codec's tuned default).
 :param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
 :param levels: Downsampled levels to build while compressing, see `read`.
+:param cross_channel: See `read`.
+:param predict_layers: See `read`.
 :returns: The decoded, compressed image.
             )doc")
 
@@ -277,22 +288,12 @@ Remove the channel by name or index.
 
             .def("__getitem__", [](std::shared_ptr<compressed_py::dynamic_image>& self, std::variant<std::string, size_t> key)
             {
+                // A name that is not there is a KeyError, like a dict; a bad index stays an IndexError.
                 if (std::holds_alternative<size_t>(key))
                 {
                     return self->channel(std::get<size_t>(key));
                 }
-                else
-                {
-                    // A name that is not there is a KeyError, like a dict; a bad index stays an IndexError.
-                    try
-                    {
-                        return self->channel(std::get<std::string>(key));
-                    }
-                    catch (const std::out_of_range&)
-                    {
-                        throw py::key_error(std::get<std::string>(key));
-                    }
-                }
+                return self->channel(std::get<std::string>(key));
 
 			}, py::arg("key"), R"doc(
 Retrieve a channel by name or index.
@@ -415,6 +416,8 @@ on the host; passing ``levels=`` when reading or constructing builds them during
                 py::arg("level") = py::none(),
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
+                py::arg("cross_channel") = py::none(),
+                py::arg("predict_layers") = false,
                 R"doc(
 Construct an image by compressing channels straight from GPU memory: one 2D ``(height, width)`` CuPy array,
 PyTorch cuda tensor or other ``__cuda_array_interface__`` object per channel, all with the same dtype and shape.
@@ -423,6 +426,8 @@ With a gpu codec every channel is compressed on the device in batched calls and 
 :param arrays: The CUDA arrays, one per channel.
 :param channel_names: Optional names, one per channel.
 :param codec: The codec, a gpu codec by default.
+:param cross_channel: See `read`.
+:param predict_layers: See `read`.
 :return: The compressed image.
             )doc")
 
@@ -528,7 +533,11 @@ list must be == len(channel).
             .def("update_nthreads", &compressed_py::dynamic_image::update_nthreads,
                 py::arg("nthreads"),
                 R"doc(
-Update the number of threads used internally for compression/decompression. By default this will use all available system threads.
+Update the number of threads blosc2 uses for compression/decompression of every channel (cpu codecs only). The
+default is half the hardware threads. This does not limit the number of threads for the rest of the compressed_image
+library.
+
+:param nthreads: Number of threads to use.
             )doc")
 
             .def("block_bytes", &compressed_py::dynamic_image::block_bytes,

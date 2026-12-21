@@ -2,6 +2,7 @@
 
 #include <pybind11/pybind11.h>
 
+#include "compressed/constants.h"
 #include "compressed/enums.h"
 
 namespace py = pybind11;
@@ -36,6 +37,21 @@ namespace compressed_py
 			.value("none", compressed::enums::levels::none, "No levels: reads at a scale reduce on the fly from full resolution.")
 			.value("sparse", compressed::enums::levels::sparse, "Every second power of two (4x, 16x, 64x ...): about 6.7% more pixels.")
 			.value("full", compressed::enums::levels::full, "Every power of two: about 33% more pixels.");
+
+		m.def("get_codec_defaults", [](const compressed::enums::codec codec)
+			{
+				const auto defaults = compressed::get_codec_defaults(codec);
+				py::dict out;
+				out["block_bytes"] = defaults.block_bytes;
+				out["chunk_bytes"] = defaults.chunk_bytes;
+				out["level"] = defaults.level;
+				return out;
+			}, py::arg("codec"), R"pbdoc(
+		The block size, chunk size and compression level a codec uses when they are not passed.
+
+		:param codec: The codec.
+		:returns: A dict with the keys ``block_bytes``, ``chunk_bytes`` and ``level``.
+		)pbdoc");
 	}
 
 } // compressed_py

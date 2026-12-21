@@ -238,7 +238,7 @@ class TestCompressedImageParametrized:
         image = compressed.Image(dtype, [], 64, 64)
 
         # We don't and wont support np.bool as its not a typical image format.
-        with pytest.raises(ValueError):
+        with pytest.raises(TypeError):
             image.add_channel(np.full((64, 64), 90, np.bool), 64, 64)
 
     def test_add_channel_invalid_dimensions(self, dtype: npt.DTypeLike):
@@ -246,17 +246,17 @@ class TestCompressedImageParametrized:
 
         # Invalid passed width
         with pytest.raises(ValueError):
-            image.add_channel(np.full((64, 64), 90, np.bool), 32, 64)
+            image.add_channel(np.full((64, 64), 90, dtype), 32, 64)
         # Invalid passed height
         with pytest.raises(ValueError):
-            image.add_channel(np.full((64, 64), 90, np.bool), 64, 32)
+            image.add_channel(np.full((64, 64), 90, dtype), 64, 32)
 
         # Invalid np array width
         with pytest.raises(ValueError):
-            image.add_channel(np.full((64, 32), 90, np.bool), 64, 64)
+            image.add_channel(np.full((64, 32), 90, dtype), 64, 64)
         # Invalid np array height
         with pytest.raises(ValueError):
-            image.add_channel(np.full((32, 64), 90, np.bool), 64, 64)
+            image.add_channel(np.full((32, 64), 90, dtype), 64, 64)
 
     def test_remove_channel(self, dtype: npt.DTypeLike):
         img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
@@ -433,6 +433,13 @@ def test_typed_errors(tmp_path):
         image["Z"]
     with pytest.raises(IndexError):
         image[5]
+    # Every lookup by an unknown name is a KeyError, and a failed one leaves the channel handles valid.
+    red = image["R"]
+    for lookup in (image.channel, image.channel_index, image.remove_channel, image.extract_channel):
+        with pytest.raises(KeyError):
+            lookup("Z")
+    assert image.num_channels == 2
+    red.get_decompressed()
 
 
 def test_channel_handles_survive_add_and_raise_after_remove():
@@ -447,3 +454,18 @@ def test_channel_handles_survive_add_and_raise_after_remove():
     with pytest.raises(RuntimeError):
         handle.get_decompressed()
     assert np.array_equal(image[0].get_decompressed(), data)
+
+
+def test_codec_defaults_and_cross_channel_everywhere():
+    defaults = compressed.get_codec_defaults(compressed.Codec.zstd)
+    assert defaults == {"block_bytes": 32 * 1024, "chunk_bytes": 16 * 1024 * 1024, "level": 4}
+
+    # cross_channel / predict_layers are accepted wherever an image is built, and switching it off round-trips.
+    rgb = [np.full((16, 64), value, np.float32) for value in (1.0, 2.0, 3.0)]
+    image = compressed.Image(np.float32, rgb, 64, 16, ["R", "G", "B"], cross_channel=False, predict_layers=False)
+    for channel, expected in zip(image.get_decompressed(), rgb):
+        assert np.array_equal(channel, expected)
+    with open(os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr"), "rb") as file:
+        encoded = file.read()
+    read = compressed.Image.read_from_memory(np.float16, encoded, "exr", channel_names=["R"], cross_channel=False)
+    assert read.num_channels == 1

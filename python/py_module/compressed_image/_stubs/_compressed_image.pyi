@@ -9,8 +9,8 @@ import typing
 # is hand-written alongside this one.
 from . import cuda as cuda
 
-__all__ = ['Codec', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
-           'scratch_pool_cached_buffers']
+__all__ = ['Codec', 'Levels', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
+           'scratch_pool_cached_buffers', 'get_codec_defaults']
 
 
 # (x, y, width, height) in pixels: the columns [x, x + width) of the rows [y, y + height).
@@ -267,6 +267,8 @@ class Image:
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
         levels: Levels = ...,
+        cross_channel: bool | None = None,
+        predict_layers: bool = False,
     ) -> None:
         ...
 
@@ -302,6 +304,8 @@ class Image:
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
         levels: Levels = ...,
+        cross_channel: bool | None = None,
+        predict_layers: bool = False,
     ) -> Image:
         ...
 
@@ -452,6 +456,8 @@ class Image:
         level: typing.SupportsInt | None = None,
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
+        cross_channel: bool | None = None,
+        predict_layers: bool = False,
     ) -> Image:
         """Construct an image from CUDA arrays, one 2D (height, width) __cuda_array_interface__ object per channel."""
         ...
@@ -471,6 +477,11 @@ class Image:
 
     def __repr__(self) -> str:
         ...
+
+
+def get_codec_defaults(codec: Codec) -> dict[str, int]:
+    """The block size, chunk size and compression level a codec uses when they are not passed: keys ``block_bytes``, ``chunk_bytes``, ``level``."""
+    ...
 
 
 def clear_scratch_pool() -> None:

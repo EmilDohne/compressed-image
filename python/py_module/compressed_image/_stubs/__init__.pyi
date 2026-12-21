@@ -7,7 +7,8 @@ from ._compressed_image import (
     clear_scratch_pool as clear_scratch_pool,
     scratch_pool_cached_bytes as scratch_pool_cached_bytes,
     scratch_pool_cached_buffers as scratch_pool_cached_buffers,
+    get_codec_defaults as get_codec_defaults,
 )
 
 __all__ = ['Codec', 'Levels', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
-           'scratch_pool_cached_buffers']
+           'scratch_pool_cached_buffers', 'get_codec_defaults']

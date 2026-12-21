@@ -134,7 +134,7 @@ namespace compressed_py
 					}
 					catch (const py::cast_error&)
 					{
-						throw std::runtime_error("Could not convert fill_value to the target dtype.");
+						throw py::type_error("Could not convert fill_value to the target dtype.");
 					}
 
 					auto channel = std::make_shared<compressed::channel<T>>(
@@ -157,7 +157,7 @@ namespace compressed_py
 					}
 					catch (const py::cast_error&) 
 					{
-						throw std::runtime_error("Could not convert fill_value to the target dtype.");
+						throw py::type_error("Could not convert fill_value to the target dtype.");
 					}
 
 					auto channel = std::make_shared<compressed::channel<T>>(
@@ -342,7 +342,7 @@ namespace compressed_py
 					// Validate dtype
 					if (!py::isinstance<py::array_t<T>>(array))
 					{
-						throw std::invalid_argument("Array must have dtype matching channel element type.");
+						throw py::type_error("Array must have dtype matching channel element type.");
 					}
 
 					// Validate dimensions and layout: the chunk is written contiguously into the array's buffer.
@@ -401,7 +401,7 @@ namespace compressed_py
 
 					if (!info.item_type_is_equivalent_to<T>())
 					{
-						throw py::value_error(
+						throw py::type_error(
 							std::format("set_chunk requires numpy array of struct type '{}', instead got '{}'",
 								std::string(py::format_descriptor<T>::format()),
 								std::string(info.format)

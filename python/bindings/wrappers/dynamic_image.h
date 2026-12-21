@@ -57,15 +57,23 @@ namespace compressed_py
 			return std::visit([](const auto& img_ptr) { return img_ptr->compressed_bytes(); }, m_ClassVariant);
 		}
 
-		/// The index of the channel called `name`.
+		/// The index of the channel called `name`. Every lookup by name goes through here, so an unknown name is a
+		/// KeyError (like a dict) everywhere, while a bad index stays an IndexError.
 		///
-		/// \throws std::out_of_range if there is none.
+		/// \throws py::key_error if there is none.
 		size_t index_of(const std::string_view name) const
 		{
-			return std::visit([&](const auto& img_ptr)
-				{
-					return img_ptr->channel_index(name);
-				}, m_ClassVariant);
+			try
+			{
+				return std::visit([&](const auto& img_ptr)
+					{
+						return img_ptr->channel_index(name);
+					}, m_ClassVariant);
+			}
+			catch (const std::out_of_range&)
+			{
+				throw py::key_error(std::string(name));
+			}
 		}
 
 		dynamic_image(
@@ -78,7 +86,9 @@ namespace compressed_py
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
 			std::optional<size_t> chunk_bytes = std::nullopt,
-			compressed::enums::levels levels = compressed::enums::levels::none
+			compressed::enums::levels levels = compressed::enums::levels::none,
+			std::optional<bool> cross_channel = std::nullopt,
+			bool predict_layers = false
 		)
 		{
 			// This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated 
@@ -109,7 +119,8 @@ namespace compressed_py
 						width,
 						height,
 						channel_names,
-						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels}
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels,
+										   .cross_channel = cross_channel, .predict_layers = predict_layers}
 					);
 					base_variant_class::m_ClassVariant = image;
 				});
@@ -164,7 +175,9 @@ namespace compressed_py
 			std::optional<uint8_t> level = std::nullopt,
 			std::optional<size_t> block_bytes = std::nullopt,
 			std::optional<size_t> chunk_bytes = std::nullopt,
-			compressed::enums::levels levels = compressed::enums::levels::none
+			compressed::enums::levels levels = compressed::enums::levels::none,
+			std::optional<bool> cross_channel = std::nullopt,
+			bool predict_layers = false
 		)
 		{
 			auto dtype = py::dtype::from_args(dtype_);
@@ -188,7 +201,8 @@ namespace compressed_py
 							.channel_names = channel_names.value_or(std::vector<std::string>{}),
 							.channel_indices = channel_indices.value_or(std::vector<int>{})
 						},
-						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels}
+						{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes, .levels = levels,
+						 .cross_channel = cross_channel, .predict_layers = predict_layers}
 					);
 					return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
 				});
@@ -237,7 +251,7 @@ namespace compressed_py
 
 					if (!py::isinstance<py::array_t<T>>(data))
 					{
-						throw std::invalid_argument("Array must have dtype matching image element type.");
+						throw py::type_error("Array must have dtype matching image element type.");
 					}
 					// Validate dimensions
 					if (data.ndim() != 2)
@@ -276,43 +290,43 @@ namespace compressed_py
 							}
 							else
 							{
-								throw std::invalid_argument(
-									"Channel dtype does not match the image dtype; cannot add it.");
+								throw py::type_error("Channel dtype does not match the image dtype; cannot add it.");
 							}
 						}, channel->variant());
 				}, base_variant_class::m_ClassVariant
 			);
 		}
 
+		/// The index `index_or_name` names: a KeyError for an unknown name (see `index_of`).
+		size_t resolve_index(const std::variant<size_t, std::string>& index_or_name) const
+		{
+			return std::holds_alternative<size_t>(index_or_name)
+				? std::get<size_t>(index_or_name)
+				: this->index_of(std::get<std::string>(index_or_name));
+		}
+
 		void remove_channel(std::variant<size_t, std::string> index_or_name)
 		{
+			const size_t index = this->resolve_index(index_or_name);
 			++*m_generation;
 			// The C++ implementation keeps the channel names in sync (or leaves an unnamed image unnamed) and raises
 			// IndexError (std::out_of_range) for an index past the end.
 			std::visit([&](auto&& img_ptr)
 				{
-					if (std::holds_alternative<size_t>(index_or_name))
-					{
-						img_ptr->remove_channel(std::get<size_t>(index_or_name));
-					}
-					else
-					{
-						img_ptr->remove_channel(std::string_view(std::get<std::string>(index_or_name)));
-					}
+					img_ptr->remove_channel(index);
 				}, base_variant_class::m_ClassVariant
 			);
 		}
 
 		std::shared_ptr<dynamic_channel> extract_channel(std::variant<size_t, std::string> index_or_name)
 		{
+			const size_t index = this->resolve_index(index_or_name);
 			++*m_generation;
 			return std::visit([&](auto&& img_ptr) -> std::shared_ptr<dynamic_channel>
 				{
 					using T = typename std::decay_t<decltype(*img_ptr)>::value_type;
 
-					compressed::channel<T> extracted = std::holds_alternative<size_t>(index_or_name)
-						? img_ptr->extract_channel(std::get<size_t>(index_or_name))
-						: img_ptr->extract_channel(std::get<std::string>(index_or_name));
+					compressed::channel<T> extracted = img_ptr->extract_channel(index);
 
 					auto channel_ptr = std::make_shared<compressed::channel<T>>(std::move(extracted));
 					return std::make_shared<dynamic_channel>(channel_ptr);
@@ -397,7 +411,9 @@ namespace compressed_py
 			std::optional<compressed::enums::codec> codec,
 			std::optional<uint8_t> level,
 			std::optional<size_t> block_bytes,
-			std::optional<size_t> chunk_bytes
+			std::optional<size_t> chunk_bytes,
+			std::optional<bool> cross_channel,
+			bool predict_layers
 		)
 		{
 			if (arrays.empty())
@@ -435,7 +451,9 @@ namespace compressed_py
 					}
 					py::gil_scoped_release release;
 					auto image = std::make_shared<compressed::image<T>>(
-						spans, width, height, channel_names, compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes}
+						spans, width, height, channel_names,
+						compressed::params{.codec = codec, .level = level, .block_bytes = block_bytes, .chunk_bytes = chunk_bytes,
+										   .cross_channel = cross_channel, .predict_layers = predict_layers}
 					);
 					return std::make_shared<dynamic_image>(std::move(image));
 				});
@@ -653,13 +671,9 @@ namespace compressed_py
 			);
 		}
 
-		size_t channel_index(std::string channelname)
+		size_t channel_index(const std::string& channelname) const
 		{
-			return std::visit([&](auto&& img_ptr)
-				{
-					return img_ptr->channel_index(channelname);
-				}, base_variant_class::m_ClassVariant
-			);
+			return this->index_of(channelname);
 		}
 
 		std::vector<std::string> channel_names() const
