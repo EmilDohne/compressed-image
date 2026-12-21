@@ -7,7 +7,7 @@
 #
 #   1. The host code (the library, the python extension, tests) only ever needs the
 #      CUDA runtime *headers*. Nothing links against CUDA - cudart, nvcomp and the filter
-#      plugins are all opened at runtime by name (see compressed/cuda/proc_util.h).
+#      plugins are all opened at runtime by name (see compressed/cuda/hooks/proc_util.h).
 #   2. The filter plugins (plugins/*) are real device code and need nvcc.
 #
 # Keeping the two apart is what lets the cpu-only variant build on a machine (or a CI

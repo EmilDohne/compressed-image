@@ -23,7 +23,7 @@ install(TARGETS compressed_image_py
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
 # The filter plugins and nvcomp are dlopen'd by bare name from inside the extension
-# (see compressed/cuda/proc_util.h). On linux glibc resolves a slash-free dlopen name
+# (see compressed/cuda/hooks/proc_util.h). On linux glibc resolves a slash-free dlopen name
 # against the *calling* object's DT_RUNPATH, and the call site is compiled into the
 # extension itself - so $ORIGIN is what lets it find the libraries sitting next to it.
 # Not gated on SKBUILD: auditwheel expects $ORIGIN anyway and appends its own entry.

@@ -3,7 +3,7 @@
 # CUDA runtime *headers* for a build without a CUDA toolkit.
 #
 # The host code never links against CUDA - cudart is opened at runtime by name (see
-# compressed/cuda/cuda_hook.h) - so all a toolkit-less build (the cpu variant, macOS,
+# compressed/cuda/hooks/cuda_hook.h) - so all a toolkit-less build (the cpu variant, macOS,
 # a CI runner) actually needs from CUDA is <cuda_runtime.h> and friends. Those are
 # published as small redistributable archives, fetched here the same way nvcomp is.
 #

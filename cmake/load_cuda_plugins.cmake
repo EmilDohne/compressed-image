@@ -1,5 +1,5 @@
 # One CUDA plugin: the shared library compressed_<NAME>_plugin, which the library dlopens by that name
-# (compressed/cuda/plugin.h). SOURCES default to <NAME>/<NAME>_kernels.cu, relative to the calling directory
+# (compressed/cuda/plugins/plugin.h). SOURCES default to <NAME>/<NAME>_kernels.cu, relative to the calling directory
 # (plugins/), which is also on the include path for plugins/common. Called from plugins/CMakeLists.txt only.
 function(compressed_add_cuda_plugin NAME)
    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES")

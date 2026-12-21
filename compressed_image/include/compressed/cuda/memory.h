@@ -39,7 +39,7 @@ pinned_staging
 
 #include "compressed/macros.h"
 #include "compressed/util.h"
-#include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/hooks/cuda_hook.h"
 
 
 namespace

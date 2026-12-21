@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <atomic>
 
-#include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/hooks/cuda_hook.h"
 
 class cuda_memory_tracker
 {

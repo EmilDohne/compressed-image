@@ -23,7 +23,7 @@ Note: This header should only ever be included on a machine that also has the cu
 #include "compressed/logger.h"
 #include "compressed/macros.h"
 #include "compressed/detail/scoped_timer.h"
-#include "compressed/cuda/proc_util.h"
+#include "compressed/cuda/hooks/proc_util.h"
 
 
 namespace

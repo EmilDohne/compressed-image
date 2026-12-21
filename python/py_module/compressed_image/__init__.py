@@ -48,7 +48,7 @@ if _extension_dir is None:
     )
 
 # On windows the cuda filter plugins and nvcomp are opened by bare name from inside the
-# extension (see compressed/cuda/proc_util.h). The loader's "application directory" there is
+# extension (see compressed/cuda/hooks/proc_util.h). The loader's "application directory" there is
 # python.exe's, not this package's, so the directory holding them has to be registered
 # explicitly. proc_util.h loads with LOAD_LIBRARY_SEARCH_DEFAULT_DIRS precisely so that the
 # directory registered here is part of the search - a plain LoadLibrary would ignore it.

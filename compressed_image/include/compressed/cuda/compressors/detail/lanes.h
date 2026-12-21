@@ -16,7 +16,7 @@ process-wide mutex (shared by every element type, like the pinned staging slots 
 #include <vector>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/hooks/cuda_hook.h"
 #include "compressed/cuda/gpu.h"
 #include "compressed/cuda/memory.h"
 

@@ -33,7 +33,7 @@
 #include "blosc2/lazyschunk.h"
 #include "constants.h"
 #include "reduce.h"
-#include "cuda/reduce.h"
+#include "compressed/cuda/plugins/reduce.h"
 #include "context.h"
 #include "logger.h"
 #include "util.h"

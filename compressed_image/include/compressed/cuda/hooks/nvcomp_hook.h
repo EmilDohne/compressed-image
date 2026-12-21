@@ -15,7 +15,7 @@
 #include <nvcomp/zstd.h>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/proc_util.h"
+#include "compressed/cuda/hooks/proc_util.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE::cuda

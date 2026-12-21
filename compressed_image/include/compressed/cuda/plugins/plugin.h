@@ -10,8 +10,8 @@
 #include <cuda_runtime.h>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/proc_util.h"
-#include "compressed/cuda/cuda_hook.h"
+#include "compressed/cuda/hooks/proc_util.h"
+#include "compressed/cuda/hooks/cuda_hook.h"
 
 
 namespace

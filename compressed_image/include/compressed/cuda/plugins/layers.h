@@ -10,9 +10,9 @@
 #include <cuda_runtime.h>
 
 #include "compressed/macros.h"
-#include "compressed/cuda/cuda_hook.h"
-#include "compressed/cuda/plugin.h"
-#include "compressed/cuda/cross.h"
+#include "compressed/cuda/hooks/cuda_hook.h"
+#include "compressed/cuda/plugins/plugin.h"
+#include "compressed/cuda/plugins/cross.h"
 
 
 namespace

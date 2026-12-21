@@ -13,7 +13,7 @@
 #include "compressed/logger.h"
 #include "compressed/macros.h"
 #include "compressed/detail/scoped_timer.h"
-#include "compressed/cuda/plugin.h"
+#include "compressed/cuda/plugins/plugin.h"
 
 
 namespace

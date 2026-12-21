@@ -13,12 +13,12 @@
 #include "compressed/macros.h"
 #include "compressed/enums.h"
 
-#include "compressed/cuda/cuda_hook.h"
-#include "compressed/cuda/nvcomp_hook.h"
-#include "compressed/cuda/filters/plugins.h"
-#include "compressed/cuda/cross.h"
-#include "compressed/cuda/gather.h"
-#include "compressed/cuda/reduce.h"
+#include "compressed/cuda/hooks/cuda_hook.h"
+#include "compressed/cuda/hooks/nvcomp_hook.h"
+#include "compressed/cuda/plugins/filters.h"
+#include "compressed/cuda/plugins/cross.h"
+#include "compressed/cuda/plugins/gather.h"
+#include "compressed/cuda/plugins/reduce.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
 // somehow bypasses cmake is treated as a gpu build of whatever major its headers are,

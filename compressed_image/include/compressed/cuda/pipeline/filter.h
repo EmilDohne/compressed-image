@@ -10,7 +10,7 @@
 
 #include "compressed/macros.h"
 #include "compressed/cuda/memory.h"
-#include "compressed/cuda/filters/plugins.h"
+#include "compressed/cuda/plugins/filters.h"
 
 namespace
 NAMESPACE_COMPRESSED_IMAGE

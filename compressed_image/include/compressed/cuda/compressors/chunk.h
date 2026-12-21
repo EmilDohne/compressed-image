@@ -27,7 +27,7 @@ only holds chunks (schunk_mixin.h, context.h); the compressors are in base.h.
 #include "compressed/constants.h"
 #include "compressed/enums.h"
 #include "compressed/cuda/memory.h"
-#include "compressed/cuda/filters/plugins.h"
+#include "compressed/cuda/plugins/filters.h"
 
 
 namespace
