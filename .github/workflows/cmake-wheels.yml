@@ -166,7 +166,7 @@ jobs:
         prefix: ${{ matrix.os }}_wheels_vcpkg
 
     - name: build-wheels
-      uses: pypa/cibuildwheel@v2.23.1
+      uses: pypa/cibuildwheel@v4.4.0
       env:
         VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
         # Override the binary sources on linux only

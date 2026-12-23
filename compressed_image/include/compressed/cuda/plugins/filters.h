@@ -57,7 +57,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// \brief The filters and their plugins. For full documentation inspect the filter code itself.
-            inline constexpr std::array<filter_info> s_filters{
+            inline constexpr std::array s_filters{
                 // Per-lane byte delta over already shuffled data (needs `shuffle` before it).
                 filter_info{filter::bytedelta, "bytedelta", "bytedelta"},
                 // Two's-complement delta of whole elements against the left neighbour.
