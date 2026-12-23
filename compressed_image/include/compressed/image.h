@@ -1569,6 +1569,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Create the levels of an image that is about to be compressed on the gpu.
         ///
+        /// \param resolved   How the image is compressed.
+        /// \param width      The width of the image.
+        /// \param height     The height of the image.
+        /// \param names      The names of the channels, which decide how each of them is reduced.
+        /// \param metadata   The metadata of the image, which lists the channels of its cryptomattes.
+        /// \param nchannels  The number of channels.
         /// \param chunk_rows The rows of a chunk, by default those that fit the chunk size.
         ///
         /// \return A nullptr if there are no levels to build or if they have to be built on the host.
