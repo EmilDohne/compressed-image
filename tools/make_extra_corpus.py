@@ -1,4 +1,5 @@
-"""Add images the benchmark harness cannot read directly to the corpus, bit-exact, as files OIIO reads.
+"""
+Convert images that OpenImageIO cannot read to files for the benchmark corpus, without changing their pixels.
 
 cryoet: high-res slices of a CZII cryoET dataset (e.g. EMPIAR/CZ portal deposition 10520) laid out as
         <run>/TiltSeries/100/<run>.zarr, <run>/Reconstructions/VoxelSpacing*/Tomograms/100/<run>.zarr,
@@ -8,8 +9,10 @@ cryoet: high-res slices of a CZII cryoET dataset (e.g. EMPIAR/CZ portal depositi
           cryoet_<run>_frame.tif                 uint8 single raw counting frame (11520 x 8192, sparse)
           cryoet_<run>_framesum.tif              uint16 sum of the movie's frames
           cryoet_<run>_membrane.tif              uint8 centre slice of the membrane segmentation mask
-raw:    camera RAW (.CR2 etc., needs rawpy) -> <name>_cfa.tif: the visible Bayer mosaic as uint16, one channel;
-        <name>_srgb.tif: demosaiced 8-bit sRGB (camera white balance); <name>_lin16.tif: demosaiced 16-bit linear RGB.
+raw:    camera RAW (.CR2 etc., needs rawpy). Per file it writes
+          <name>_cfa.tif                         uint16 visible Bayer mosaic, one channel
+          <name>_srgb.tif                        uint8 demosaiced sRGB with the white balance of the camera
+          <name>_lin16.tif                       uint16 demosaiced linear RGB
 
     python tools/make_extra_corpus.py cryoet --src G:/fideus/open_data/10520 --runs pt709_ts_002 pt740_ts_002
     python tools/make_extra_corpus.py raw [--src benchmark/images]
@@ -23,9 +26,8 @@ import OpenImageIO as oiio
 
 
 def write(path, pixels, fmt, names, compression):
-    """pixels: (height, width) or (height, width, channels); written as is, no conversion."""
-    # A trailing channel axis even for one channel: the pip OpenImageIO binding crashes writing large 2D arrays.
-    # Native byte order too: it rejects zarr's explicit '<f4' as the wrong size.
+    """Write `pixels` with the shape (height, width) or (height, width, channels) without converting them."""
+    # The OpenImageIO bindings from pip need a channel axis for large images, and arrays in native byte order.
     pixels = np.ascontiguousarray(pixels if pixels.ndim == 3 else pixels[:, :, None])
     pixels = pixels.astype(pixels.dtype.type, copy=True)
     channels = pixels.shape[2]
@@ -81,8 +83,6 @@ def raw(args):
         with rawpy.imread(str(path)) as image:
             write(args.dst / f"{path.stem}_cfa.tif", image.raw_image_visible.copy(), oiio.UINT16, ["Y"], "zip")
             rgb = ["R", "G", "B"]
-            # Demosaiced (AHD), camera white balance: 8-bit sRGB as a camera JPEG holds it without the lossy step,
-            # and 16-bit linear as photo / VFX pipelines take it.
             srgb = image.postprocess(use_camera_wb=True, output_bps=8, no_auto_bright=True)
             write(args.dst / f"{path.stem}_srgb.tif", srgb, oiio.UINT8, rgb, "zip")
             lin = image.postprocess(use_camera_wb=True, output_bps=16, gamma=(1, 1), no_auto_bright=True)

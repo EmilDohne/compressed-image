@@ -32,10 +32,10 @@ The python package comes in three flavors, all installing the same `compressed_i
 | `pip install compressed-image-cu12` | CUDA 12         | linux / windows, nvidia driver >= 525 |
 | `pip install compressed-image-cu13` | CUDA 13         | linux / windows, nvidia driver >= 580 |
 
-The gpu packages bundle everything they need (the CUDA runtime, nvcomp and the filter kernels) - no CUDA
-toolkit install required, only a driver new enough for that CUDA version. Install only one of the three at a
-time. With any of them the `*_gpu` codecs are safe to use; where the gpu is not usable they fall back to their
-cpu equivalents, and `compressed_image.cuda.report()` explains why.
+The gpu packages contain the CUDA runtime, nvcomp and the filter kernels, so they only need a driver that supports
+their CUDA version and no CUDA toolkit. Install only one of the three at a time. The `*_gpu` codecs can be used with
+any of them. Without a usable gpu they fall back to their cpu equivalents, and `compressed_image.cuda.report()`
+explains why.
 
 ## When should you use this?
 

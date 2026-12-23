@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""Select which of the three wheel variants a `pip wheel` / cibuildwheel run produces.
+"""
+Select which of the three wheel variants a `pip wheel` or cibuildwheel run produces.
 
-The python package is published as three PyPI projects built from this one tree:
+The python package is published as three PyPI projects:
 
-    compressed-image        cpu-only; no CUDA toolkit needed to build, no gpu components shipped
+    compressed-image        cpu-only, no CUDA toolkit needed to build
     compressed-image-cu12   gpu build against a CUDA 12 toolkit (needs nvidia driver >= 525)
     compressed-image-cu13   gpu build against a CUDA 13 toolkit (needs nvidia driver >= 580)
 
-All three install the same `compressed_image` import package, and the cuNN ones bundle
-the CUDA runtime, nvcomp and the filter kernels so nothing but the driver is needed at
-runtime (see cmake/setup_cuda.cmake).
+All three install the same `compressed_image` package. The gpu ones include the CUDA runtime,
+nvcomp and the filter kernels, so users only need the driver (see cmake/setup_cuda.cmake).
 
-PEP 621 does not allow `project.name` to be dynamic, so the name has to be rewritten in
-pyproject.toml before the build; everything else the variant needs is passed to cmake as
-defines. This script does both:
+This script changes the project name in pyproject.toml, which cannot be dynamic, and prints
+the cmake defines of the variant:
 
     python tools/wheel_variant.py cu12            # rewrite pyproject.toml, print the defines
     python tools/wheel_variant.py cu12 --github   # additionally export them to $GITHUB_ENV
     python tools/wheel_variant.py --restore       # put pyproject.toml back
 
-The defines go out as SKBUILD_CMAKE_DEFINE (scikit-build-core reads it from the
-environment, semicolon separated), which is how cibuildwheel gets them into the build.
+scikit-build-core reads the defines from the environment variable SKBUILD_CMAKE_DEFINE.
 """
 
 from __future__ import annotations
@@ -36,13 +34,9 @@ PYPROJECT = ROOT / "pyproject.toml"
 
 BASE_NAME = "compressed-image"
 
-# GPU architectures baked into the filter kernels of the shipped wheels. CI runners have
-# no GPU so cmake's "native" default is not an option. "all-major" compiles SASS for every
-# major architecture the toolkit knows plus PTX for the newest, so the wheel covers every
-# card its CUDA major supports and can still JIT on newer ones (cmake/setup_cuda.cmake adds
-# sm_75 for CUDA 13, which dropped the sm_70 SASS Turing used to run); the plugins are ~64 KB per
-# architecture, so that costs nothing. (A literal list would need semicolons, which the
-# semicolon-separated SKBUILD_CMAKE_DEFINE cannot carry.)
+# The GPU architectures of the filter kernels. This covers every GPU supported by the CUDA version, and newer ones compile
+# the kernels when they are loaded. See cmake/setup_cuda.cmake for what it expands to. A list is not possible here, as
+# SKBUILD_CMAKE_DEFINE is separated by semicolons itself.
 _ARCHS = "all-major"
 
 VARIANTS = {
@@ -51,8 +45,7 @@ VARIANTS = {
         "defines": {
             "COMPRESSED_IMAGE_GPU_VARIANT": "cpu",
             "COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS": "OFF",
-            # Compile against the pinned redistributable headers even if the building machine
-            # happens to have a toolkit, so the cpu wheel is the same everywhere.
+            # Always use the downloaded headers, so the wheel does not depend on an installed toolkit.
             "CMAKE_DISABLE_FIND_PACKAGE_CUDAToolkit": "ON",
         },
     },
@@ -78,12 +71,9 @@ _NAME_RE = re.compile(r'^(name\s*=\s*")([^"]*)(")\s*$', re.MULTILINE)
 
 
 def _rewrite_name(new_name: str) -> str:
-    # newline="" on both ends keeps the file's line endings byte-for-byte, so the rewrite
-    # (and the later --restore) never shows up as a spurious diff.
+    # newline="" keeps the line endings of the file.
     with open(PYPROJECT, encoding="utf-8", newline="") as handle:
         text = handle.read()
-    # Only the first `name = "..."` is the project name; `[tool.*]` tables come later and
-    # none of them carry one, but anchor on the [project] table anyway to be safe.
     project_start = text.index("[project]")
     match = _NAME_RE.search(text, project_start)
     if match is None:

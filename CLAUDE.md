@@ -10,11 +10,12 @@ denormals).
 
 ## Architecture
 
-- **Filter plugins**: each filter is a separately compiled CUDA shared library
-  (`libcompressed_<name>_plugin.so` / `.dll`), dynamically loaded via a
-  singleton hook header (`filter::<name>::instance()`, `available()`,
-  `forward()`, `backward()`), all sharing the signature
-  `cudaError_t fn(const uint8_t*, uint8_t*, size_t length, size_t typesize, cudaStream_t)`.
+- **Filter plugins**: the filters are separately compiled CUDA shared libraries
+  (`libcompressed_<library>_plugin.so` / `.dll`), loaded at runtime through one hook class
+  (`cuda::filter::<name>::instance()`, `available()`, `forward()`, `backward()`, all in
+  `cuda/plugins/filters.h`). Every entry point has the signature
+  `cudaError_t run_<name>_{forward,backward}(const abi::filter_batch&)`. The structs that cross the
+  boundary are in `cuda/plugins/abi.h`, which both sides include.
 - **Pipeline**: `apply_forward_pipeline<T>` / `apply_backward_pipeline<T>`
   ping-pong between output and a temp buffer; backward iterates the filter
   list in reverse. Filters that fail to load are skipped with a warning.
@@ -246,7 +247,7 @@ only; the compress/decompress timing gate (S3) is still open.
     raw CFA as half collapses levels anyway). Not covered: floats made by division (numpy `a / 255`) - another table.
 
 15. **Per-chunk GPU predictor choice: MED / none / `med2` (Dec 2026, research4/gpu-pred).** The default (or f2h / q)
-    pipeline only, with a known width; explicit `_filters` are kept. `run_med_select_forward_segments` samples every 16th
+    pipeline only, with a known width; explicit `_filters` are kept. `run_med_select_forward` samples every 16th
     row and scores each candidate by the bit length of the OR of each 8-element group's folded residuals (what planepack
     stores); an alternative must be >= 1/32 cheaper. `none` drops med and the fold, `med2` is MED over the 2x2 phase
     planes (Bayer CFA; backward = the same warp wavefront per phase plane). Estimate, choice and forward run in one
@@ -387,7 +388,7 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
   type. Nsight (NVTX build via `build_profile.py`): every GPU path host-bound, GPU idle 49-73%. **Tracing inflates
   per-call costs**: it showed launches as 30-57% of host time, untraced they were ~8% (the A/B below) - verify any
   Nsight share with an A/B before acting on it. Fix shipped: a segment table in the plugin ABI
-  (`run_<name>_{forward,backward}_segments`, `plugins/common/segments.cuh`): `compress_group` / `decompress_group`
+  (`abi::device_segments`, `plugins/common/segments.cuh`): `compress_group` / `decompress_group`
   launch each filter once per batch (runs of consecutive chunks with one pipeline; a segmented scan covers everything
   between its first and last segment, so never group non-consecutive chunks). Bytes identical (unit test
   "Batched filter launches write the per-chunk bytes"; 0 size changes over 288 benchmarks). Paired A/B (A/A noise
@@ -509,14 +510,13 @@ comparison) on a stratified tile-mosaic corpus (`tools/make_bench_corpus.py`); f
 
 ## Conventions for future changes
 
-- New filters follow the plugin pattern: `<name>_kernels.cu` exporting
-  `run_<name>_forward/backward` with the shared signature and `run_<name>_forward/backward_segments` (segment table,
-  `plugins/common/segments.cuh`: segment from `blockIdx.y`, the per-chunk exports are the one-segment case; every
-  segment must be filtered exactly like a buffer of its own); hook header
-  cloned from `bytedelta.h`; CMake target `compressed_<name>_plugin`
-  (name must match the hook header's `s_plugin_name`). Register it in `enums.h`, the `with_plugin` switch
-  (`filter.h`), `gpu.h`'s two listings, `cmake/load_cuda_plugins.cmake` and `python/test/test_cuda.py`, and add it to
-  the pipelines of the "Batched filter launches" test.
+- New filters follow the plugin pattern: `plugins/<name>/<name>_kernels.cu` exporting
+  `run_<name>_forward/backward(const plugin::abi::filter_batch&)`, where every segment of the batch must be filtered
+  exactly like a buffer of its own (`plugins/common/segments.cuh`, `launch.cuh`). An elementwise filter only needs a
+  functor (`common/elementwise.cuh`), a delta to the left neighbour an operator (`common/neighbour_delta.cuh`).
+  Register it in `cuda/plugins/filters.h` (the enum, `s_filters` and the alias), `plugins/CMakeLists.txt`
+  (`compressed_add_cuda_plugin`) and `python/test/test_cuda.py`, and add it to the pipelines of the
+  "Batched filter launches" test and to `test_filter_digests.cpp`.
 - `.cu` files follow the same C++ guidelines as the rest (`C:\repos\claude-setup\guidelines\cpp.md`): `// ####`
   section separators, braces on every branch and loop, no one-line `if`, no C-style arrays (`cuda::std::array`
   for shared memory), `<cstdint>`.

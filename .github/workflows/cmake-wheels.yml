@@ -87,12 +87,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: [select-variants]
     # Toolkit versions per gpu variant, read as `fromJSON(env.CUDA_TOOLKITS)[matrix.variant]` (empty for cpu).
-    # `cuda` is what Jimver/cuda-toolkit installs on windows, `short`/`dnf` address the rhel packages + install
-    # dir inside the manylinux container; the pinned cudart shipped in the wheel is the one from this toolkit
-    # (cmake/setup_cuda.cmake). 12.x ships the crt headers and cicc inside nvcc, from 13 on crt and nvvm are their own sub-packages;
-    # thrust brings the cccl headers nvcc needs. Not matrix `include` entries: one whose variant is not in this
-    # run's matrix (cpu-only on pushes and pull requests) becomes a job of its own without os or python, and its
-    # empty runs-on fails the whole workflow before any wheel builds.
+    # `cuda` is what Jimver/cuda-toolkit installs on windows, `short` and `dnf` are the install directory and the
+    # packages inside the manylinux container. The wheel ships the cudart of this toolkit (cmake/setup_cuda.cmake).
+    # crt and nvvm are part of nvcc in CUDA 12 and separate packages in CUDA 13, thrust contains the cccl headers.
+    # These cannot be matrix `include` entries, as those would add jobs for variants this run does not build.
     env:
       CUDA_TOOLKITS: >-
         {"cu12": {"cuda": "12.9.1", "short": "12.9", "dnf": "12-9",
@@ -127,9 +125,8 @@ jobs:
           brew install libtool
           brew install automake
 
-    # Windows gpu variants: the toolkit is installed natively (cibuildwheel runs natively
-    # there). Only the pieces the build needs - nvcc for the filter kernels, cudart for the
-    # headers and the dll we ship - not the multi-GB full install.
+    # Install only the parts of the toolkit that the gpu variants need on windows. On linux it is installed in the
+    # container by CIBW_BEFORE_ALL_LINUX.
     - name: install-cuda-toolkit-windows
       if: runner.os == 'Windows' && matrix.variant != 'cpu'
       uses: Jimver/cuda-toolkit@v0.2.36
@@ -171,18 +168,15 @@ jobs:
         VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
         # Override the binary sources on linux only
         VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
-        # Linux builds run in the manylinux container; the variant defines have to be passed
-        # through explicitly, and the toolkit installed by CIBW_BEFORE_ALL_LINUX below has no
-        # /usr/local/cuda symlink so cmake is pointed at it directly (harmless for cpu, where
-        # find_package(CUDAToolkit) is disabled by the variant defines anyway).
+        # Linux builds run in the manylinux container, so the variant and the location of the toolkit installed by
+        # CIBW_BEFORE_ALL_LINUX have to be passed to it. The cpu variant ignores the toolkit.
         CIBW_ENVIRONMENT_PASS_LINUX: SKBUILD_CMAKE_DEFINE COMPRESSED_IMAGE_WHEEL_VARIANT
         CIBW_ENVIRONMENT_LINUX: >
             VCPKG_FEATURE_FLAGS="binarycaching"
             VCPKG_BINARY_SOURCES="clear;files,/output/.vcpkg-cache,readwrite"
             CUDAToolkit_ROOT=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}
             CUDACXX=/usr/local/cuda-${{ fromJSON(env.CUDA_TOOLKITS)[matrix.variant].short }}/bin/nvcc
-        # No CC/CXX here: they would apply to the native macOS / windows builds too (gcc cannot parse the macOS 26
-        # SDK headers); each platform uses its default compiler (manylinux's gcc toolset, AppleClang, MSVC).
+        # CC and CXX are not set, so each platform uses its default compiler.
         CIBW_ARCHS: auto64
         MACOSX_DEPLOYMENT_TARGET: 14.0
         CIBW_BUILD: "${{ matrix.python }}-*"
@@ -192,14 +186,13 @@ jobs:
         # directory meant for wheels as that is copied back natively. Note: `zip` is needed here as it doesn't come
         # by default and vcpkg used it for its binary caching
         #
-        # The gpu variants additionally install the CUDA toolkit from nvidia's rhel9 repo
-        # (manylinux_2_34 is AlmaLinux 9): nvcc + crt for the filter kernels, cudart-devel for
-        # the headers and the libcudart.so we ship, cccl for the headers nvcc pulls in.
+        # The gpu variants additionally install the CUDA toolkit from nvidia's rhel9 repo, as manylinux_2_34 is
+        # AlmaLinux 9.
         CIBW_BEFORE_ALL_LINUX: |
             dnf install -y zip
             dnf install -y unzip
-            # vcpkg's openssl (an OpenImageIO dependency) runs perl's Configure, which needs core modules the bare
-            # perl-interpreter lacks (IPC::Cmd, ...): the full `perl` metapackage has them all. Plus kernel headers.
+            # Building openssl with vcpkg (an OpenImageIO dependency) needs all of the perl core modules and the kernel
+            # headers.
             dnf install -y perl kernel-headers
             echo "Copying vcpkg cache into container..."
             mkdir -p /output/.vcpkg-cache
@@ -229,7 +222,7 @@ jobs:
         ls -la ${{ steps.vcpkg-cache.outputs.path }}
 
     - name: restore-pyproject
-      # python3: after cibuildwheel the macOS runners may have no `python` on PATH; windows has only `python`.
+      # There is only `python` on windows, and only `python3` on macOS after cibuildwheel ran.
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/wheel_variant.py --restore
       shell: bash
 

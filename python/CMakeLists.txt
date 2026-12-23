@@ -1,7 +1,5 @@
 cmake_minimum_required(VERSION 3.15...3.26)
-# SKBUILD_PROJECT_NAME is only defined under scikit-build-core. Without a fallback this
-# expands to `project(LANGUAGES CXX)`, which cmake parses as a project literally named
-# "LANGUAGES" (and warns about it).
+# SKBUILD_PROJECT_NAME is only defined by scikit-build-core.
 set(_ci_py_project_name "${SKBUILD_PROJECT_NAME}")
 if (NOT _ci_py_project_name)
     set(_ci_py_project_name compressed_image_python)
@@ -22,25 +20,17 @@ install(TARGETS compressed_image_py
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
-# The filter plugins and nvcomp are dlopen'd by bare name from inside the extension
-# (see compressed/cuda/hooks/proc_util.h). On linux glibc resolves a slash-free dlopen name
-# against the *calling* object's DT_RUNPATH, and the call site is compiled into the
-# extension itself - so $ORIGIN is what lets it find the libraries sitting next to it.
-# Not gated on SKBUILD: auditwheel expects $ORIGIN anyway and appends its own entry.
+# Let the extension find the filter plugins, nvcomp and cudart next to it.
 if (UNIX AND NOT APPLE)
     set_target_properties(compressed_image_py PROPERTIES
             BUILD_RPATH "$ORIGIN"
             INSTALL_RPATH "$ORIGIN")
 endif ()
 
-# ------------------------------------------------------------------------------
-# Local development layout.
-#
-# A plain `cmake --build` used to drop a bare `compressed_image.<ext>` into the
-# build dir, with none of the package wrapper and none of the runtime libraries,
-# so developers had to hand-copy files around after every rebuild. Instead we
-# assemble a complete, importable package in the build tree that mirrors the
-# wheel layout:
+# ##############################################################################
+# Assemble an importable package in the build directory
+# ##############################################################################
+# This has the same layout as the wheel:
 #
 #   <build>/python/[<Config>/]compressed_image/
 #       __init__.py, py.typed, _stubs/...
@@ -49,39 +39,25 @@ endif ()
 #       lib/nvcomp64_5.dll | libnvcomp.so.5          (gpu variants only)
 #       lib/cudart64_<N>.dll | libcudart.so.<N>      (gpu variants only)
 #
-# `<build>/python` is then all that needs to be on sys.path - which is what the
-# repo-root conftest.py and docs/conf.py do automatically.
-#
-# Skipped under scikit-build-core: there the wheel is assembled from the install()
-# rules above and delvewheel's --add-path is pinned to the default output dir, so
-# the wheel build stays byte-for-byte what it was.
-# ------------------------------------------------------------------------------
+# conftest.py and docs/conf.py add `<build>/python` to sys.path. Wheels are assembled from the install rules above instead.
 if (NOT SKBUILD)
     get_property(_ci_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
     if (_ci_multi_config)
-        # A generator expression in the OUTPUT_DIRECTORY suppresses cmake's automatic
-        # per-config subdirectory, so we place it ourselves and keep the package root
-        # (rather than the extension) as the innermost per-config element.
         set(_ci_py_stage_root "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
     else ()
         set(_ci_py_stage_root "${CMAKE_CURRENT_BINARY_DIR}")
     endif ()
     set(_ci_py_package_dir "${_ci_py_stage_root}/compressed_image")
 
-    # Hard-coded `lib` rather than ${CMAKE_INSTALL_LIBDIR}: GNUInstallDirs resolves to
-    # lib64 on RHEL-family distros, and the dev tree layout should not vary per distro.
-    # __init__.py accepts lib, lib64 and a flat layout, so both this and the manylinux
-    # wheel (lib64) work.
+    # This is always lib in the build directory, while CMAKE_INSTALL_LIBDIR may be lib64.
     set_target_properties(compressed_image_py PROPERTIES
             LIBRARY_OUTPUT_DIRECTORY "${_ci_py_package_dir}/lib")
 
-    # Keep the windows import library (.lib/.exp) out of the staged package.
+    # Keep the import library out of the package.
     set_target_properties(compressed_image_py PROPERTIES
             ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-    # Stage the pure-python half of the package. This deliberately is *not* a POST_BUILD
-    # step on compressed_image_py: editing only __init__.py or a .pyi leaves the extension
-    # up to date, the link step never runs, and a POST_BUILD command would never fire.
+    # Copy the python files. This is a target of its own, as a POST_BUILD step would not run if only these were modified.
     add_custom_target(compressed_image_py_module ALL
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/py_module/compressed_image"
@@ -90,29 +66,18 @@ if (NOT SKBUILD)
             VERBATIM)
     add_dependencies(compressed_image_py compressed_image_py_module)
 
-    # Runtime dependencies (filter plugins, nvcomp, cudart - whichever this variant has)
-    # have to sit in the same directory as the extension, mirroring what test/ and
-    # benchmark/ do for their executables.
     compressed_stage_gpu_runtime(compressed_image_py)
 endif ()
 
-# ------------------------------------------------------------------------------
-# Optional: regenerate the .pyi type stubs from the freshly built module so they
-# cannot silently drift out of sync with the bindings. This is opt-in (not part
-# of ALL) because it needs the module's runtime dependencies (nvcomp, the filter
-# plugins and OpenImageIO) importable, plus `pip install pybind11-stubgen`.
+# ##############################################################################
+# Generate the type stubs from the extension
+# ##############################################################################
+# This writes them to _stubs/_generated for comparing them with _stubs/_compressed_image.pyi, which is maintained by hand. It
+# needs `pip install pybind11-stubgen` and is not built by default:
 #
 #   cmake --build <build-dir> --target compressed_image_stubs
 #
-# It writes the generated stub tree under _stubs/_generated so you can diff it
-# against the hand-maintained _stubs/_compressed_image.pyi and copy across what
-# changed (the package uses a custom _stubs layout that stubgen does not mirror
-# 1:1, so this is a review aid rather than a drop-in overwrite).
-#
-# PYTHONPATH points at the directory holding the extension (not the staged package
-# root) so stubgen introspects the raw pybind11 module, which is what
-# _stubs/_compressed_image.pyi describes.
-# ------------------------------------------------------------------------------
+# PYTHONPATH is the directory of the extension so that the stubs describe it instead of the package.
 find_program(PYBIND11_STUBGEN_EXECUTABLE pybind11-stubgen)
 if (PYBIND11_STUBGEN_EXECUTABLE)
     add_custom_target(compressed_image_stubs
@@ -125,6 +90,6 @@ if (PYBIND11_STUBGEN_EXECUTABLE)
         COMMENT "Regenerating .pyi stubs via pybind11-stubgen (into _stubs/_generated for review)"
         VERBATIM)
 else ()
-    message(STATUS "pybind11-stubgen not found; 'compressed_image_stubs' target unavailable "
+    message(STATUS "pybind11-stubgen not found, 'compressed_image_stubs' target unavailable "
                    "(pip install pybind11-stubgen to enable stub regeneration).")
 endif ()

@@ -51,9 +51,8 @@ mirroring the layout of the installed wheel:
                         compressed_xxx_plugin.dll/so       (if the cuda filter kernels are enabled)
                         nvcomp64_5.dll / libnvcomp.so
 
-Everything the module loads at runtime - the cuda filter plugins and the nvcomp
-redistributable, both of which are opened by bare filename - is copied in next to the
-extension, so nothing has to be assembled by hand.
+The libraries that the module loads at runtime (the cuda filter plugins, cudart and nvcomp) are copied next to
+the extension.
 
 .. note::
 
@@ -71,7 +70,7 @@ from the root of the repository:
 - ``cd <dir/to/compressed-image>``
 - ``pytest python/test``
 
-That is the whole procedure - no copying files around, and nothing to redo after a rebuild. A
+This does not require copying any files. A
 ``conftest.py`` at the root of the repository locates the newest local build tree and puts it on
 ``sys.path`` for you. It searches ``build/python``, ``build/*/python``, ``bin-int/*/*/python``
 (what the cmake presets produce), ``out/build/*/python`` and ``cmake-build-*/python``.
@@ -84,8 +83,8 @@ If your build directory is somewhere else, point at it explicitly:
 .. note::
 
     If ``compressed-image`` is pip-installed in the active environment, the conftest leaves it
-    alone and the tests run against the installed package - which is what lets cibuildwheel test
-    the wheel it just built. Setting ``COMPRESSED_IMAGE_BUILD_DIR`` overrides that and forces the
+    alone and the tests run against the installed package, which is how cibuildwheel tests
+    the wheels. Setting ``COMPRESSED_IMAGE_BUILD_DIR`` overrides that and forces the
     build tree to be used.
 
 This will now run the test suite and you should be good to go!
@@ -125,11 +124,11 @@ For building wheels the process is quite similar to the build but even easier!
 
 ``cibuildwheel``
 
-The wheels are published as three PyPI projects - ``compressed-image`` (cpu only), ``compressed-image-cu12`` and
-``compressed-image-cu13`` - built from this one tree. ``tools/wheel_variant.py`` selects which one a build produces:
-it rewrites the project name in ``pyproject.toml`` (PEP 621 does not allow it to be dynamic) and prints the
+The wheels are published as three PyPI projects, ``compressed-image`` (cpu only), ``compressed-image-cu12`` and
+``compressed-image-cu13``. ``tools/wheel_variant.py`` selects which one a build produces.
+It rewrites the project name in ``pyproject.toml`` (PEP 621 does not allow it to be dynamic) and prints the
 ``SKBUILD_CMAKE_DEFINE`` environment variable that has to be set for the build (the gpu variant, the CUDA
-architectures). A ``cu12`` / ``cu13`` build needs that CUDA toolkit installed; the ``cpu`` one needs none. Run
+architectures). A ``cu12`` / ``cu13`` build needs that CUDA toolkit installed, the ``cpu`` one needs none. Run
 ``py tools/wheel_variant.py --restore`` afterwards to put ``pyproject.toml`` back. ``.github/workflows/cmake-wheels.yml``
 is the reference for the whole procedure including the toolkit installs.
 

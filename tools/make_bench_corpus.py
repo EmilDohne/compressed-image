@@ -1,12 +1,11 @@
-"""Build a small, representative benchmark corpus from the full-size images.
+"""
+Build a small, representative benchmark corpus from the full-size images.
 
-Each output is a *stratified mosaic*: the source is split into a grid (at least --grid columns) and one TxT tile is
-cut from the centre of every cell, then the tiles are stitched in grid order. Pixels are copied bit-exactly (no resampling, which would
-average away render noise and blend ID values), and every region of the frame contributes - including the empty /
-zero borders that a single centre crop would drop and that matter a lot for compression of CGI.
+Each output is a mosaic of tiles from all over the image. The image is split into a grid with at least --grid columns, and
+the tile in the centre of every cell is copied without resampling to keep noise and ID values.
 
---verify streams the full source in bands and checks that per-channel zero and constant-tile fractions of each
-mosaic stay close to the full frame, and that the written file round-trips bit-exactly.
+--verify checks that the files round-trip bit-exactly, and that the fraction of zeros and constant tiles in each channel is
+close to that of the full image.
 
     python tools/make_bench_corpus.py [--src benchmark/images] [--dst benchmark/images_small]
                                       [--sizes 512 1024 2048] [--grid 16] [--min-tile 64] [--compression none] [--verify]
@@ -20,7 +19,7 @@ import numpy as np
 import OpenImageIO as oiio
 
 EXTENSIONS = {".exr", ".tif", ".tiff", ".png", ".jpg", ".hdr"}
-STAT_TILE = 64          # constant-tile granularity used as a proxy for constant chunks
+STAT_TILE = 64          # size of the tiles that are checked for being constant
 TOLERANCE_PP = 5.0      # max allowed drift in percentage points
 
 
@@ -35,8 +34,8 @@ _tiled_cache = {}
 
 
 def read_rows(inp, spec, y0, y1):
-    """Rows [y0, y1) of subimage 0 as float32 (C, rows, width). Half/uint -> float is exact."""
-    if spec.tile_width:  # tiled files: read_scanlines fails, so read the whole frame once
+    """Rows [y0, y1) of subimage 0 as float32 (C, rows, width)."""
+    if spec.tile_width:  # read_scanlines does not support tiled files, so read the whole image once.
         key = (id(inp), spec.width, spec.height, spec.nchannels)
         if key not in _tiled_cache:
             _tiled_cache.clear()
@@ -103,7 +102,7 @@ def stats_of_array(arr):
 
 
 def stats_of_source(path, cache_dir):
-    """Full-frame stats, streamed in bands (the full frame can be >10 GB as float). Cached next to the corpus."""
+    """The stats of the full image, which are cached next to the corpus."""
     cache = cache_dir / f".{path.stem}.stats.json"
     if cache.exists() and cache.stat().st_mtime > path.stat().st_mtime:
         return json.loads(cache.read_text())
@@ -140,7 +139,7 @@ def verify_file(path, mosaic):
     spec = inp.spec()
     back = read_rows(inp, spec, 0, spec.height)
     inp.close()
-    # Compare bit patterns; half NaN payloads survive half->float->half, so this is exact.
+    # Compare the bits so NaNs are included.
     return np.array_equal(back.view(np.uint32), mosaic.view(np.uint32))
 
 
@@ -150,9 +149,7 @@ def main():
     ap.add_argument("--src", type=Path, default=root / "benchmark" / "images")
     ap.add_argument("--dst", type=Path, default=root / "benchmark" / "images_small")
     ap.add_argument("--sizes", type=int, nargs="+", default=[512, 1024, 2048])
-    # Tile size trades sample count (representative zero/constant fractions) against seams (one spatially
-    # meaningless residual per tile edge). At least `grid` columns per output keeps the fractions close to the
-    # full frame; `min_tile` bounds the seam density.
+    # More tiles represent the image better but add more seams, which min_tile limits.
     ap.add_argument("--grid", type=int, default=16)
     ap.add_argument("--min-tile", type=int, default=64)
     ap.add_argument("--compression", default="none")
@@ -173,9 +170,9 @@ def main():
                 continue
             tile = max(args.min_tile, width // args.grid)
             if tile > spec.height / grid(spec, width, tile)[1]:
-                continue  # tiles would overhang their grid cells, i.e. read outside the frame (6144 of 6400x3000)
+                continue  # The tiles would be larger than their grid cells.
             mosaic, _ = build_mosaic(inp, spec, width, tile)
-            suffix = ".tif" if src.suffix.lower() in {".jpg", ".jpeg"} else src.suffix  # no lossy re-encode
+            suffix = ".tif" if src.suffix.lower() in {".jpg", ".jpeg"} else src.suffix  # avoid lossy compression
             out_path = args.dst / f"{src.stem}_{mosaic.shape[2]}x{mosaic.shape[1]}{suffix}"
             write_mosaic(out_path, spec, mosaic, args.compression)
             total_bytes += out_path.stat().st_size
@@ -197,7 +194,7 @@ def main():
                                           round(float(np.mean(m_stats["zero_pct"])), 2)]
                 entry["mean_const_tile_pct"] = [round(float(np.mean(src_stats["const_tile_pct"])), 2),
                                                 round(float(np.mean(m_stats["const_tile_pct"])), 2)]
-                # Drift is expected at small sizes (few tiles) and only warned about; a pixel mismatch is fatal.
+                # Small sizes have few tiles, so drift is only a warning.
                 failures += not entry["bit_exact"]
 
             manifest.append(entry)

@@ -1,7 +1,7 @@
-# One CUDA plugin: the shared library compressed_<NAME>_plugin, which the library dlopens by that name
-# (compressed/cuda/plugins/plugin.h). SOURCES default to <NAME>/<NAME>_kernels.cu, relative to the calling directory
-# (plugins/). That directory is on the include path for plugins/common, the headers of the library are for
-# compressed/cuda/plugins/abi.h. Called from plugins/CMakeLists.txt only.
+# Add a CUDA plugin as the shared library compressed_<NAME>_plugin, which is loaded at runtime by that name (see
+# compressed/cuda/plugins/plugin.h).
+#
+# SOURCES default to <NAME>/<NAME>_kernels.cu relative to the calling directory, which has to be plugins/.
 function(compressed_add_cuda_plugin NAME)
    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES")
    if (NOT ARG_SOURCES)
@@ -22,8 +22,7 @@ function(compressed_add_cuda_plugin NAME)
       ${CMAKE_CURRENT_SOURCE_DIR}/../compressed_image/include
    )
 
-   # /Zc:preprocessor is required: from CUDA 13 on, CCCL is pulled into every .cu translation
-   # unit and refuses to compile under MSVC's traditional preprocessor.
+   # The headers of CUDA 13 need the conforming preprocessor of MSVC.
    if (MSVC)
       target_compile_options(${_target} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/MP,/Zc:preprocessor>)
    else ()
@@ -40,9 +39,7 @@ function(compressed_add_cuda_plugin NAME)
 
    target_link_libraries(${_target} PRIVATE CUDA::cudart)
 
-   # Shipped next to whatever opens it (the python extension in a wheel), see
-   # COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR in cmake/setup_cuda.cmake. The windows import
-   # library is deliberately not installed: the plugin is only ever dlopen'd.
+   # The import library is not installed as nothing links against the plugin.
    install(TARGETS ${_target}
       LIBRARY DESTINATION ${COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR}
       RUNTIME DESTINATION ${COMPRESSED_IMAGE_RUNTIME_INSTALL_DIR}
@@ -52,8 +49,7 @@ function(compressed_add_cuda_plugin NAME)
 endfunction()
 
 
-# Copy a single filter plugin next to an executable/module target. A no-op if the plugin
-# target does not exist (cpu variant, or the kernels switched off).
+# Copy a filter plugin next to a target. This does nothing if the plugin is not built.
 function(copy_plugin_to_target EXECUTABLE_TARGET PLUGIN_TARGET)
    if (NOT TARGET ${PLUGIN_TARGET})
       return()
@@ -68,16 +64,10 @@ function(copy_plugin_to_target EXECUTABLE_TARGET PLUGIN_TARGET)
    )
 endfunction()
 
-# Stage everything the gpu path opens at runtime - the filter plugins, nvcomp and cudart -
-# next to a target, so the build tree is runnable as-is. Mirrors what the install rules do
-# for a wheel / `cmake --install`. Does nothing for the cpu variant beyond the (absent)
-# plugins, so callers need no guard.
-#
-# nvcomp and cudart are copied under their soname (NVCOMP_RUNTIME_INSTALL_NAME /
-# CUDART_RUNTIME_INSTALL_NAME) rather than the source file name: on linux the source is
-# the fully versioned real file and the hooks open the soname.
+# Copy the filter plugins, nvcomp and cudart next to a target, so it can load them when run from the build directory. This
+# does nothing for the cpu variant.
 function(compressed_stage_gpu_runtime EXECUTABLE_TARGET)
-   # Everything is dlopen'd by bare name, and glibc does not search the executable's directory on its own.
+   # Libraries next to an executable are not found by default on linux.
    if (UNIX AND NOT APPLE)
       set_property(TARGET ${EXECUTABLE_TARGET} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
    endif ()

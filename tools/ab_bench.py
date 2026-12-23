@@ -1,15 +1,14 @@
-"""A/B benchmark driver for the small corpus (see tools/make_bench_corpus.py).
+"""
+Run the benchmarks on the small corpus (see tools/make_bench_corpus.py) and compare two runs.
 
     python tools/ab_bench.py run NAME [--filter RE] [--reps 5] [--env KEY=VALUE ...]
     python tools/ab_bench.py compare BASE CANDIDATE [--noise NOISE_RUN]
 
-`run` executes the google-benchmark binary against benchmark/images_small and stores the JSON in
-benchmark/ab/results/NAME.json. While it runs, system CPU utilisation (psutil) and GPU utilisation / VRAM
-(nvidia-smi) are sampled every 100 ms and attributed to the benchmark whose result line was printed next;
-stored in NAME.util.json. Note the iter_* benchmarks read (compress) the image before timing starts, so
-their utilisation window includes that setup. `compare` prints a markdown table of median-time / size / memory deltas.
-With --noise (an A/A re-run of BASE) the per-benchmark noise is shown and speed deltas inside 2x noise
-are flagged as '~'.
+`run` stores the results in benchmark/ab/results/NAME.json, and the CPU, GPU and VRAM utilisation of each benchmark in
+NAME.util.json.
+
+`compare` prints a markdown table with the change in time, size and memory. With --noise (another run of BASE) time
+differences within twice the noise are marked with '~'.
 """
 import argparse
 import json
@@ -29,10 +28,8 @@ PRESETS = {
     "CPU": r"(read_compressed|iter_chunked|iter_get_decompressed)<[a-z0-9_]+_(lz4|zstd)>",
     "GPU": r"(read_compressed|iter_chunked|iter_get_decompressed)<[a-z0-9_]+_(zstd_gpu|lz4_gpu|cascaded_gpu)>",
     "ALL": r"(read_compressed|iter_chunked|iter_get_decompressed)<",
-    # Targeted (<= ~3 min): the default gpu codec on 1-, 2- and 3-filter pipelines, compress + decompress.
+    # Short runs of a single codec.
     "GPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t|uint32_t)_zstd_gpu>/",
-    # CPU zstd reads at ~28 MB/s, so only its 512-wide reads are included; lz4 covers read + decompress.
-    # In-memory construction (channel(span) / numpy), the path read() does not cover.
     "MEM_T": r"construct_mem<(float|uint16_t|uint32_t)_zstd_gpu>/",
     "CPU_T": r"(read_compressed|iter_get_decompressed)<(float|uint16_t)_lz4>/.*_(512|1024)x"
              r"|read_compressed<(float|uint16_t)_zstd>/.*_512x",
@@ -88,10 +85,9 @@ class Sampler:
 
 
 def estimate_seconds(pattern, reps):
-    """Predict a run's wall time from any earlier result file that contains the same benchmarks.
+    """Estimate the duration of a run from earlier results.
 
-    Per benchmark: reps x 3 timed iterations x median real time, plus (for iter_* benchmarks) one untimed
-    read_compressed of the same image/type/codec as setup. Returns (seconds, matched, missing).
+    Returns the seconds and the number of benchmarks with earlier results.
     """
     known = {}
     for path in RESULTS.glob("*.json"):
@@ -101,7 +97,7 @@ def estimate_seconds(pattern, reps):
             for name, row in load(path.stem).items():
                 known.setdefault(name, statistics.median(row["times"]) / 1000.0)
         except (json.JSONDecodeError, KeyError):
-            continue  # a run that is still being written
+            continue  # This run is not complete.
     regex = re.compile(pattern)
     total, matched = 0.0, 0
     for name, seconds in known.items():
@@ -122,11 +118,11 @@ def run(args):
     if matched:
         print(f"estimate: {predicted:.0f} s for {matched} known benchmarks (budget {args.budget} s)")
         if predicted > args.budget and not args.force:
-            sys.exit("estimate exceeds the budget - narrow the filter, lower --reps, or pass --force")
+            sys.exit("estimate exceeds the budget, use a narrower filter, fewer --reps or --force")
     else:
-        print(f"estimate: unknown (no earlier results match); hard limit {args.budget} s")
-    # Binaries that know COMPRESSED_BENCH_MARKERS bracket each timed loop with '@@begin' / '@@end' lines; the
-    # utilisation windows are then the timed regions only (older binaries: the whole span between result lines).
+        print(f"estimate: unknown as no earlier results match, stopping after {args.budget * 1.5:.0f} s")
+    # With COMPRESSED_BENCH_MARKERS the benchmarks print '@@begin' and '@@end' around each timed loop, so that the setup
+    # is not part of the utilisation.
     env = dict(os.environ, COMPRESSED_BENCH_IMAGES=str(ROOT / "benchmark" / "images_small"), COMPRESSED_BENCH_MARKERS="1")
     for kv in args.env:
         key, value = kv.split("=", 1)
@@ -134,15 +130,13 @@ def run(args):
     cmd = [str(args.exe), f"--benchmark_filter={pattern}",
            f"--benchmark_repetitions={args.reps}", "--benchmark_out_format=json", f"--benchmark_out={out}"]
     print(" ".join(cmd), flush=True)
-    # cwd = exe dir so the staged plugins/nvcomp/cudart are found. The console reporter prints one line per
-    # finished repetition; the samples between two lines belong to the benchmark on the second line.
+    # Run in the directory of the executable so it finds the plugins, nvcomp and cudart.
     sampler = Sampler()
     util = {}
     proc = subprocess.Popen(cmd + ["--benchmark_color=false"], env=env, cwd=args.exe.parent,
                             stdout=subprocess.PIPE, text=True)
     last = started = time.monotonic()
-    # Hard stop at 1.5x the budget (the estimate is approximate); a killed run leaves no usable JSON.
-    # --force: a week, i.e. no limit (threading.Timer overflows on inf and above threading.TIMEOUT_MAX).
+    # Stop the run at 1.5x the budget, or after a week with --force as the timer does not support infinity.
     killer = threading.Timer(args.budget * 1.5 if not args.force else 7 * 86400, proc.kill)
     killer.daemon = True
     killer.start()
@@ -172,14 +166,13 @@ def run(args):
 
 
 def load(name):
-    """name -> {benchmark: {"times": [...], counters...}} from per-repetition entries."""
+    """Load the times and counters of each repetition as {benchmark: {"times": [...], counter: [...]}}."""
     data = json.loads((RESULTS / f"{name}.json").read_text())
     rows, seen = {}, set()
     for b in data["benchmarks"]:
         if b.get("run_type") != "iteration":
             continue
-        # The first repetition of each benchmark carries warm-up (CUDA/plugin init, first pool growth,
-        # cold file cache) - measured at 2x the steady state - so it is dropped.
+        # Skip the first repetition of each benchmark, as it includes the initialization of CUDA and the plugins.
         if b["run_name"] not in seen:
             seen.add(b["run_name"])
             continue
@@ -198,8 +191,7 @@ def load_util(name):
     out = {}
     for bench, windows in json.loads(path.read_text())["benchmarks"].items():
         def avg(key):
-            # Repetitions are printed together when a benchmark finishes, so one window usually covers all of
-            # them (including warm-up); weight any non-empty windows by their duration.
+            # Weight the windows by their duration.
             vals = [(w[key], w["seconds"]) for w in windows if w[key] is not None and w["seconds"] > 0]
             total = sum(sec for _, sec in vals)
             return sum(v * sec for v, sec in vals) / total if total else None
@@ -256,8 +248,7 @@ def compare(args):
     print(f"\n**summary:** {len(speed)} benchmarks, geomean Δ time {geo:+.2f}%, "
           f"{faster} significantly faster, {slower} significantly slower, "
           f"compressed size changed in {bytes_changed}.\n")
-    # Memory: median peak per group (host = sampled private bytes above the pre-iteration level, vram = exact
-    # high-water mark of live device allocations above the pre-iteration level).
+    # The median of the peak memory per group, which is relative to the usage before the benchmark.
     print("| group | n | geomean Δ time | host peak MB base → cand | vram peak MB base → cand |")
     print("|---|---:|---:|---:|---:|")
     for group, values in sorted(groups.items()):
@@ -279,7 +270,7 @@ def main():
     r.add_argument("--reps", type=int, default=5)
     r.add_argument("--env", nargs="*", default=[], help="extra KEY=VALUE for the benchmark process")
     r.add_argument("--exe", type=Path, default=DEFAULT_EXE)
-    r.add_argument("--budget", type=float, default=300, help="seconds; refuse/kill runs expected to exceed it")
+    r.add_argument("--budget", type=float, default=300, help="seconds, longer runs are refused or stopped")
     r.add_argument("--force", action="store_true", help="ignore the budget (full baselines only)")
     c = sub.add_parser("compare")
     c.add_argument("base")

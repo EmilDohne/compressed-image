@@ -23,7 +23,7 @@ Reading files this way additionally allows for automatic translation of the imag
 compressed image. 
 
 `read` takes what to read (the subimage, the channels and an optional postprocess) and how to compress it as two
-optional structs, ``read_options`` and ``params``; scanline and tiled image formats are both supported. In python the
+optional structs, ``read_options`` and ``params``. Both scanline and tiled images are supported. In python the
 same settings are keyword arguments.
 
 .. tab:: c++
@@ -83,7 +83,7 @@ scanlines, ``read_options::postprocess`` is called on each band of each channel 
 efficient modification on read as it doesn't have the overhead of having to de- and re-compress the image data at a later
 point.
 
-It receives the channel's index in the file and the band's pixels: whole scanlines of one channel, one chunk row with a
+It receives the index of the channel in the file and the pixels of the band, which are whole scanlines of one channel, one chunk row with a
 cpu codec or about 32 MB across the channels read together with a gpu codec. It runs on worker threads, at most two calls
 at once on different bands, so it must be thread-safe.
 

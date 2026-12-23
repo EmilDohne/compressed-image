@@ -40,8 +40,8 @@ jobs:
       with:
         python-version: "3.12"
 
-    # docs/requirements.txt also pulls `compressed-image` from PyPI for Read the Docs. Here it
-    # is removed again: the python reference documents this checkout's bindings, built below.
+    # docs/requirements.txt also installs `compressed-image` from PyPI for Read the Docs. This is
+    # removed again to document the bindings built below.
     - name: install-python-dependencies
       run: |
         python -m pip install -r docs/requirements.txt
@@ -72,11 +72,10 @@ jobs:
             -DPython_EXECUTABLE="$(which python)" \
             -DPYTHON_EXECUTABLE="$(which python)"
         cmake --build build --target compressed_image_py --parallel "$(nproc)"
-        # Fail here, not as empty autodoc pages, if the staged package does not import.
+        # Without the package the python reference would be empty.
         PYTHONPATH=build/python python -c "import compressed_image; print(compressed_image.__file__)"
 
-    # Mirrors what docs/CMakeLists.txt does: doxygen only ever reads the headers, and sphinx only
-    # ever reads doxygen's XML.
+    # The same steps as in docs/CMakeLists.txt.
     - name: generate-doxygen-xml
       run: |
         mkdir -p build/docs

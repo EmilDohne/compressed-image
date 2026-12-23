@@ -102,8 +102,8 @@ jobs:
             --config ${{env.BUILD_TYPE}}            ${{ matrix.multiline-separator}}
             --parallel $(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)
 
-  # The regular jobs above build the cpu variant and need no CUDA toolkit at all (the
-  # runtime headers are fetched, nothing links against CUDA). This job builds explicitly
+  # The regular jobs above build the cpu variant and need no CUDA toolkit at all, as the
+  # runtime headers are fetched and nothing links against CUDA. This job builds explicitly
   # with the CUDA runtime for the supported platforms (windows and linux).
   build-cuda:
     permissions:
@@ -148,8 +148,7 @@ jobs:
         sub-packages: ${{ matrix.sub-packages }}
 
     # `cuda=<path>` in the -T toolset makes MSBuild import the CUDA integration from the toolkit itself instead of the
-    # Visual Studio install. Passed as -T below: plain cmake ignores a CMAKE_GENERATOR_TOOLSET env var unless
-    # CMAKE_GENERATOR is set too.
+    # Visual Studio install.
     - name: select-msvc-toolset-windows
       if: matrix.toolset
       shell: pwsh

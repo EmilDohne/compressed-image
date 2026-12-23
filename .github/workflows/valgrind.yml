@@ -77,9 +77,8 @@ jobs:
             --config ${{env.BUILD_TYPE}} \
             --parallel $(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)
       
-    # Without the "Read compressed file ..." tests: they spend ~95% of the suite's time (2.5 minutes natively) in
-    # OpenEXR's decoder, which under valgrind (one thread, Debug) runs past the 6 hour job limit. The sanitizer job runs
-    # them. The rest of the suite takes seconds natively.
+    # The "Read compressed file ..." tests are skipped, as they would exceed the job limit of 6 hours. The sanitizer job
+    # runs them.
     - name: run-valgrind
       timeout-minutes: 120
       working-directory: ${{github.workspace}}/build/test

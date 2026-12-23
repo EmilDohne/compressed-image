@@ -87,6 +87,6 @@ For more information, please refer to: :ref:`image_postprocesses`.
 
 .. note:: 
 
-	These postprocess callbacks are currently C++ only; they are intended to come to the python api in a
+	These postprocess callbacks are currently C++ only. They are intended to come to the python api in a
 	future release.
 

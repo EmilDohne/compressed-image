@@ -58,11 +58,11 @@ The python package comes in three flavours, all installing the same ``compressed
      - CUDA 13
      - linux / windows, nvidia driver >= 580
 
-The gpu packages bundle everything they need (the CUDA runtime, nvcomp and the filter kernels); you do
-**not** need a CUDA toolkit installed, only a driver new enough for that CUDA version. Pick the newest
-one your driver supports. Install only one of the three at a time - they overwrite each other.
+The gpu packages contain the CUDA runtime, nvcomp and the filter kernels, so they only need a driver that supports
+their CUDA version and **no** CUDA toolkit. Pick the newest one your driver supports. Install only one of the three at
+a time, as they overwrite each other.
 
-With any of them the ``*_gpu`` codecs are safe to use: on the cpu package, or on a machine without a
+The ``*_gpu`` codecs can be used with any of them. On the cpu package, or on a machine without a
 usable gpu, they fall back to their cpu equivalents. ``compressed_image.cuda.build_variant()`` tells you
 which package you have and ``compressed_image.cuda.report()`` why the gpu is (not) being used.
 

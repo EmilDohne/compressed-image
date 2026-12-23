@@ -40,7 +40,7 @@ compressed-image/
                     nvcomp64_5.dll / libnvcomp.so
 ```
 
-Everything the module loads at runtime - the cuda filter plugins and the nvcomp redistributable, both of which are opened by bare filename - is copied in next to the extension, so nothing has to be assembled by hand.
+The libraries that the module loads at runtime (the cuda filter plugins, cudart and nvcomp) are copied next to the extension.
 
 > [!NOTE]
 > Multi-config generators (Visual Studio) nest one level deeper: `build/python/<Config>/compressed_image/...`
@@ -54,7 +54,7 @@ Testing of the python bindings is done via [pytest](https://pypi.org/project/pyt
 - `cd <dir/to/compressed-image>`
 - `pytest python/test`
 
-That is the whole procedure - no copying files around, and nothing to redo after a rebuild. A `conftest.py` at the root of the repository locates the newest local build tree and puts it on `sys.path` for you. It searches `build/python`, `build/*/python`, `bin-int/*/*/python` (what the cmake presets produce), `out/build/*/python` and `cmake-build-*/python`.
+This does not require copying any files. A `conftest.py` at the root of the repository locates the newest local build tree and puts it on `sys.path` for you. It searches `build/python`, `build/*/python`, `bin-int/*/*/python` (what the cmake presets produce), `out/build/*/python` and `cmake-build-*/python`.
 
 If your build directory is somewhere else, point at it explicitly:
 
@@ -62,7 +62,7 @@ If your build directory is somewhere else, point at it explicitly:
 - macOS / Linux: `export COMPRESSED_IMAGE_BUILD_DIR=<dir/to/build>`
 
 > [!NOTE]
-> If `compressed-image` is pip-installed in the active environment, the conftest leaves it alone and the tests run against the installed package - which is what lets cibuildwheel test the wheel it just built. Setting `COMPRESSED_IMAGE_BUILD_DIR` overrides that and forces the build tree to be used.
+> If `compressed-image` is pip-installed in the active environment, the conftest leaves it alone and the tests run against the installed package, which is how cibuildwheel tests the wheels. Setting `COMPRESSED_IMAGE_BUILD_DIR` overrides that and forces the build tree to be used.
 
 This will now run the test suite and you should be good to go!
 

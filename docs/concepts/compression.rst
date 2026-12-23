@@ -60,7 +60,7 @@ gpu codecs
 - ``lz4_gpu``
 	- GPU variant of ``lz4``, higher throughput than the cpu implementation. Falls back to ``lz4``.
 - ``snappy_gpu``
-	- GPU snappy; fast with moderate compression ratios. Falls back to ``lz4``.
+	- GPU variant of ``snappy``, fast with moderate compression ratios. Falls back to ``lz4``.
 - ``zstd_gpu``
 	- GPU variant of ``zstd``, higher throughput than the cpu implementation. Falls back to ``zstd``.
 - ``deflate_gpu``

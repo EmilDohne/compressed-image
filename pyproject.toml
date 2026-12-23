@@ -3,8 +3,7 @@ requires = ["scikit-build-core", "pybind11"]
 build-backend = "scikit_build_core.build"
 
 [project]
-# The name is rewritten by tools/wheel_variant.py for the gpu wheels (compressed-image-cu12 /
-# -cu13); this file always sits at the cpu-only base name in git.
+# This is the name of the cpu wheel. tools/wheel_variant.py replaces it for compressed-image-cu12 and -cu13.
 name = "compressed-image"
 version = "2.0.0"
 description = "Fast and memory-efficient, compressed in-memory image storage for C++ and Python."

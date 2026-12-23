@@ -1,12 +1,11 @@
 """Locate a locally built ``compressed_image`` package inside a cmake build tree.
 
 This is developer tooling, not part of the shipped package. ``python/CMakeLists.txt``
-stages a fully importable package at ``<build>/python/[<Config>/]compressed_image``;
+assembles an importable package at ``<build>/python/[<Config>/]compressed_image`` and
 this module finds that ``<build>/python[/<Config>]`` directory so it can be put on
-``sys.path``. It is used by the repo-root ``conftest.py`` and by ``docs/conf.py``.
+``sys.path``. It is used by ``conftest.py`` and ``docs/conf.py``.
 
-Load it by path rather than by import, so that ``python/`` never ends up on
-``sys.path`` (it holds a ``test`` package that would shadow other things)::
+Load it by path so that ``python/`` is not added to ``sys.path``::
 
     import importlib.util
     spec = importlib.util.spec_from_file_location("compressed_image_dev_path", path)
@@ -38,10 +37,7 @@ def _holds_package(directory: Path) -> bool:
 
 
 def _with_config_subdirs(directory: Path):
-    """Yield `directory`, plus its immediate children for multi-config generators.
-
-    Visual Studio & co. nest one level deeper: <build>/python/<Config>/compressed_image.
-    """
+    """Yield `directory` and its subdirectories, as multi-config generators add one per config."""
     yield directory
     if directory.is_dir():
         yield from (child for child in directory.iterdir() if child.is_dir())
@@ -50,9 +46,8 @@ def _with_config_subdirs(directory: Path):
 def is_installed() -> bool:
     """Whether ``compressed_image`` is already importable as a real package.
 
-    A PEP 420 namespace hit does not count: the repository root contains a
-    ``compressed_image/`` directory of C++ headers which otherwise resolves as an
-    empty namespace package and would masquerade as an installed module.
+    The ``compressed_image/`` directory of C++ headers in the repository root is
+    importable as a namespace package, which does not count.
     """
     try:
         spec = importlib.util.find_spec("compressed_image")

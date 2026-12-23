@@ -52,8 +52,8 @@ The ``*_gpu`` codecs (see :ref:`in_mem_compression`) hand the compression work t
 They are always safe to select, with no gpu or CUDA runtime present they fall back to a cpu equivalent
 (``zstd_gpu`` to ``zstd``, ``lz4_gpu`` to ``lz4``, and so on), so your code does not need to branch.
 
-In python the gpu path only exists in the ``compressed-image-cu12`` / ``compressed-image-cu13`` packages;
-the plain ``compressed-image`` package is the cpu-only build and always takes the fallback (see
+In python the gpu path only exists in the ``compressed-image-cu12`` and ``compressed-image-cu13`` packages.
+The plain ``compressed-image`` package is the cpu-only build and always takes the fallback (see
 :ref:`installing`).
 
 They pay off if you have a discrete GPU that is otherwise sitting idly as gpu compression can achieve much higher
@@ -63,12 +63,11 @@ If you want to know whether the gpu path is actually being taken rather than the
 with ``compressed::cuda::is_available()`` (or ``compressed::cuda::will_use_gpu(codec)``) in c++ or
 ``compressed_image.cuda.available()`` in python.
 
-When the answer is "no" and you expected "yes", ``cuda::report()`` / ``compressed_image.cuda.report()`` prints
-the whole picture in one block -- which of the runtime, nvcomp or the device is missing, what the driver and
-runtime versions are, and which file each library was actually loaded from. That last part is usually the
-answer: a second cuda toolkit earlier on the search path, or filter plugins that never made it next to the
-binary. A missing filter plugin is worth calling out separately, since it is not an error and shows up only as
-a worse compression ratio -- ``cuda.filters_available()`` is the check. See :ref:`gpu_queries`.
+If you expected the gpu to be used but it is not, ``cuda::report()`` / ``compressed_image.cuda.report()`` prints
+whether the runtime, nvcomp or the device is missing, the versions of the driver and the runtime, and the file that
+each library was loaded from. Common causes are a second CUDA toolkit earlier on the search path and filter plugins
+that are not next to the binary. A missing filter plugin is not an error and only leads to a worse compression ratio,
+which can be checked with ``cuda.filters_available()``. See :ref:`gpu_queries`.
 
 prefer lazy channels
 *********************

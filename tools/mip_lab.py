@@ -1,17 +1,17 @@
-"""Mip-pyramid lab (research/mip-pyramid): numpy oracle for reduce2x, the per-channel reduction classifier, and a
-stored-size experiment with the real codecs.
+"""
+A numpy version of the level reduction, the choice of the reduction per channel and the size of the levels.
 
-    python tools/mip_lab.py selftest                   # geometry (P12), region-vs-full consistency (P2 algorithm)
-    python tools/mip_lab.py classify FILE...           # P11
-    python tools/mip_lab.py sizes OUT.jsonl FILE...    # P3 / P9 (needs compressed_image importable)
-    python tools/mip_lab.py oracle OUTDIR              # bit patterns for the C++ determinism test
+    python tools/mip_lab.py selftest                   # sizes of the levels, regions match the full level
+    python tools/mip_lab.py classify FILE...           # the channels that use nearest
+    python tools/mip_lab.py sizes OUT.jsonl FILE...    # compressed sizes, needs compressed_image
+    python tools/mip_lab.py oracle OUTDIR              # expected bits for the C++ tests
 
-Spec (one 2x2 step, clamp-to-edge so odd edges reuse the last row / column):
-    float box   s = (a*.25f + b*.25f) + (c*.25f + d*.25f) in float32, no FMA; NaN -> 0x7FC00000
-    half box    the float formula on the widened values, back to half round-to-nearest-even; NaN -> 0x7E00
+One step reduces 2x2 elements a, b, c, d to one, repeating the last row and column for odd sizes:
+    float box   s = (a*.25f + b*.25f) + (c*.25f + d*.25f) in float32 without FMA, NaN becomes 0x7FC00000
+    half box    the float formula, rounded back to half (nearest even), NaN becomes 0x7E00
     uint box    (a + b + c + d + 2) >> 2 in a wider integer
     nearest     a (top-left)
-Level k = k successive steps; size ceil(w / 2^k) x ceil(h / 2^k) (OpenEXR ROUND_UP).
+Level k is the result of k steps and has the size ceil(w / 2^k) x ceil(h / 2^k), the same as ROUND_UP in OpenEXR.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import numpy as np
 _CANON_NAN = {np.dtype(np.float32): np.uint32(0x7FC00000), np.dtype(np.float16): np.uint16(0x7E00)}
 _ID_NAMES = {"id", "objectid", "materialid", "particleid", "instanceid"}
 _DEPTH_NAMES = {"z", "zback"}  # whole channel name (OpenEXR reserved)
-_DEPTH_LAYERS = {"z", "depth", "zdepth"}  # layer name: depth.Z, depth.R; never the X/Y/Z suffix of a vector AOV
+_DEPTH_LAYERS = {"z", "depth", "zdepth"}  # layer name, such as depth.Z or depth.R
 
 
 # ####################################################################################################################
@@ -69,7 +69,7 @@ def stored_shifts(w: int, h: int, mode: str) -> list[int]:
     kmax = num_levels(w, h)
     if mode == "full":
         return list(range(1, kmax + 1))
-    return list(range(2, kmax + 1, 2))  # coarsest stored level <= 512 when kmax is odd
+    return list(range(2, kmax + 1, 2))
 
 
 def pyramid(x: np.ndarray, method: str, kmax: int) -> list[np.ndarray]:
@@ -81,7 +81,7 @@ def pyramid(x: np.ndarray, method: str, kmax: int) -> list[np.ndarray]:
 
 
 def scaled_read(levels: dict[int, np.ndarray], base_wh, rx, ry, rw, rh, shift, method):
-    """What the library serves: region (base pixels) at 2^shift from the finest stored level <= shift."""
+    """Read a region (in pixels of level 0) of the level `shift` from the closest stored level."""
     w, h = base_wh
     j = max(k for k in levels if k <= shift)
     ox0, oy0 = rx >> shift, ry >> shift
@@ -102,14 +102,14 @@ def scaled_read(levels: dict[int, np.ndarray], base_wh, rx, ry, rw, rh, shift, m
 # ####################################################################################################################
 
 def classify(names: list[str], attribs: dict[str, str], uint_channels: set[str] = frozenset()) -> dict[str, str]:
-    """reduction per channel: metadata, then standard names, then everything else box."""
+    """The reduction of each channel from the metadata and the channel names, box by default."""
     crypto = [v for k, v in attribs.items() if re.fullmatch(r"cryptomatte/[^/]+/name", k)]
     id_re = re.compile(r"(%s)[01]?" % "|".join(_ID_NAMES))
     out = {}
     for n in names:
         parts = n.lower().split(".")
         if any(re.fullmatch(re.escape(c) + r"\d\d\..*", n) for c in crypto):
-            out[n] = "nearest"  # cryptomatte ID / coverage ranks: one shared top-left pixel
+            out[n] = "nearest"  # cryptomatte IDs and coverage
         elif any(n.startswith(c + ".") for c in crypto):
             out[n] = "box"  # cryptomatte preview colours
         elif n in uint_channels or any(id_re.fullmatch(p) for p in parts) or n.lower() in _DEPTH_NAMES \
@@ -147,7 +147,7 @@ def category(path: str, name: str, method: str) -> str:
 
 def selftest() -> None:
     rng = np.random.default_rng(1)
-    # P12: ceil sizes == OpenEXR ROUND_UP levelSize, every base pixel in exactly one level pixel
+    # The sizes match OpenEXR, and every pixel is part of exactly one pixel of each level.
     def exr_round_up(n, k):
         b = 1 << k
         s = n // b
@@ -159,7 +159,7 @@ def selftest() -> None:
             assert level_size(n, k) == exr_round_up(n, k), (n, k)
             idx = np.arange(n) >> k
             assert idx.max() == level_size(n, k) - 1 and len(np.unique(idx)) == level_size(n, k)
-    # P2 (algorithm): a region read from any stored level == the crop of the full cascade, every type
+    # Reading a region from any stored level gives the same pixels as cropping the full level.
     special = np.array([0, -0.0, np.inf, -np.inf, np.finfo(np.float32).max, np.finfo(np.float32).tiny / 3,
                         np.nan], dtype=np.float32)
     for dt in (np.uint8, np.uint16, np.uint32, np.float16, np.float32):
@@ -170,7 +170,7 @@ def selftest() -> None:
                 x = rng.standard_normal((h, w)).astype(dt)
                 mask = rng.random((h, w)) < 0.05
                 x[mask] = rng.choice(special, mask.sum()).astype(dt)
-                if dt == np.float32:  # NaNs with varied payloads
+                if dt == np.float32:  # NaNs with different payloads
                     bits = x.view(np.uint32)
                     m = rng.random((h, w)) < 0.02
                     bits[m] = 0x7F800001 + rng.integers(0, 0x3FFFFF, m.sum(), dtype=np.uint32)
@@ -194,7 +194,7 @@ def selftest() -> None:
 
 
 def oracle(outdir: str) -> None:
-    """Input/output bit patterns for the C++ test: one file per (type, method, shape)."""
+    """Write the inputs and expected outputs of the C++ test, one file per type, method and shape."""
     import os
     os.makedirs(outdir, exist_ok=True)
     rng = np.random.default_rng(7)
@@ -205,7 +205,7 @@ def oracle(outdir: str) -> None:
                             0x3C00], dtype=np.uint16)
     for dt in (np.uint8, np.uint16, np.uint32, np.float16, np.float32):
         for (w, h) in ((1, 1), (2, 1), (15, 17), (64, 64), (101, 37), (33, 9)):
-            if (w, h) == (33, 9) and np.dtype(dt).kind == "f":  # all denormal (+-): where FMA contraction differs
+            if (w, h) == (33, 9) and np.dtype(dt).kind == "f":  # only denormals, as these differ with FMA
                 ut = np.uint32 if dt == np.float32 else np.uint16
                 mant = 0x7FFFFF if dt == np.float32 else 0x3FF
                 sign = 0x80000000 if dt == np.float32 else 0x8000
@@ -220,7 +220,7 @@ def oracle(outdir: str) -> None:
                 sp = f32_special if dt == np.float32 else f16_special
                 m = rng.random((h, w)) < 0.3
                 x.view(ut)[m] = rng.choice(sp, m.sum())
-                m = rng.random((h, w)) < 0.1  # random bit patterns: denormals, NaN payloads, everything
+                m = rng.random((h, w)) < 0.1  # random bits
                 x.view(ut)[m] = rng.integers(0, np.iinfo(ut).max, m.sum(), dtype=ut, endpoint=True)
             for method in ("box", "nearest"):
                 y = reduce2x(x, method)
@@ -239,7 +239,7 @@ def classify_cmd(paths: list[str]) -> None:
 
 
 def read_channels(ci, path: str):
-    """Yield (name, h x w array in the file's type, reduction) per channel, reading one channel type at a time."""
+    """Yield the name, the pixels and the reduction of each channel."""
     dtypes = ci.Image.dtypes_from_file(path)
     for dt in dict.fromkeys(dtypes):
         idx = [k for k, d in enumerate(dtypes) if d == dt]

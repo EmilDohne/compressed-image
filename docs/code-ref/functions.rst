@@ -31,9 +31,8 @@ Querying gpu availability
 **************************
 
 The gpu codecs fall back to their cpu equivalents (with a logged warning) when no nvidia gpu or CUDA runtime is
-present, so calling them is always safe.The flip side is that a misconfigured machine looks exactly like a working one apart from
-the throughput, so these functions exist to make that state inspectable -- see :ref:`best_practices` for when
-that matters.
+present, so calling them is always safe. A misconfigured machine therefore looks the same as a working one apart from
+the throughput. These functions show which of the two it is, see :ref:`best_practices` for when that matters.
 
 Start with ``report()``, which answers "is the gpu path on, and if not why" in one block. The individual
 queries below are the same information in pieces.
@@ -98,7 +97,7 @@ queries below are the same information in pieces.
     .. rubric:: Tuning
 
     How many batches are in flight per device and how large the batches and pinned staging buffers are. The defaults
-    were tuned on one RTX 5080; lower them to trade speed for VRAM.
+    were tuned on an RTX 5080. Lower values use less VRAM but are slower.
 
     .. doxygenstruct:: compressed::cuda::gpu_settings
         :members:
@@ -129,7 +128,7 @@ Codec introspection
 Chunk and block sizing
 ***********************
 
-The utilities used to validate and align the ``chunk_bytes`` / ``block_bytes`` of ``compressed::params``.``align_chunk_to_scanlines_*`` is what makes a chunk hold a whole number of
+The utilities used to validate and align the ``chunk_bytes`` / ``block_bytes`` of ``compressed::params``. ``align_chunk_to_scanlines_*`` is what makes a chunk hold a whole number of
 scanlines, which is why chunk sizes are rarely exactly the value you pass in.
 
 .. doxygennamespace:: compressed::util
@@ -158,7 +157,7 @@ memory back.
 
 .. tab:: python
 
-    Logging is not exposed to python; the scratch pool controls are module-level functions.
+    Logging is not exposed to python. The scratch pool controls are module-level functions.
 
     .. autofunction:: compressed_image.clear_scratch_pool
 
@@ -170,9 +169,8 @@ Compression parameters
 ***********************
 
 Every constructor, factory and ``read`` that compresses takes a trailing ``compressed::params`` (keyword-only
-arguments in python): the codec, level, block size, chunk size and gpu device. Every field is optional
-(``std::nullopt`` in c++, ``None`` in python) and then resolves to the codec's tuned default; explicit values
-always win. ``read`` takes what to read as a ``compressed::read_options`` before it.
+arguments in python) with the codec, level, block size, chunk size and gpu device. Fields that are not set
+(``std::nullopt`` in c++, ``None`` in python) use the default of the codec. ``read`` takes what to read as a ``compressed::read_options`` before it.
 
 .. code-block:: cpp
 
@@ -201,14 +199,17 @@ always win. ``read`` takes what to read as a ``compressed::read_options`` before
 Exceptions
 ***********
 
-Errors use the standard exception types: bad arguments throw ``std::invalid_argument`` (python ``ValueError``); an
-unknown channel index, channel name or subimage ``std::out_of_range`` (``IndexError``, and ``image["name"]`` raises
-``KeyError``); a missing file ``std::filesystem::filesystem_error`` (``FileNotFoundError``); and codec or I/O failures
-``std::runtime_error`` (``RuntimeError``). The library never prints errors to stdout.
+Errors use the standard exception types:
+
+- ``std::invalid_argument`` (python ``ValueError``) for invalid arguments
+- ``std::out_of_range`` (``IndexError``, or ``KeyError`` for channel names) for an unknown channel or subimage
+- ``std::filesystem::filesystem_error`` (``FileNotFoundError``) for a missing file
+- ``std::runtime_error`` (``RuntimeError``) if a codec or reading a file fails
+
+The library never prints errors to stdout.
 
 Thrown when the CUDA or nvcomp shared libraries are present but cannot be loaded or resolved. Catch these if
-you want to distinguish "no gpu on this machine" (which is not an error -- the codecs fall back silently)
-from a broken CUDA installation.
+you want to distinguish a broken CUDA installation from a machine without a gpu, which is not an error.
 
 .. doxygenclass:: compressed::cuda::library_not_found
     :members:

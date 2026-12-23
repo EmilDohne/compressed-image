@@ -14,38 +14,32 @@ target_link_libraries(compressed_image INTERFACE
         compressed::bs_thread_pool
 )
 
-# Which gpu variant this build is (cpu / cu12 / cu13), see cmake/setup_cuda.cmake. The
-# cpu variant ships no gpu components, and cuda/gpu.h uses this to say so instead of
-# reporting a missing library.
+# The gpu variant of this build (cpu, cu12 or cu13), see cmake/setup_cuda.cmake.
 target_compile_definitions(compressed_image INTERFACE
         COMPRESSED_IMAGE_GPU_VARIANT="${COMPRESSED_IMAGE_GPU_VARIANT}"
 )
 
-# `enums.h` pulls in <OpenImageIO/half.h> and the library instantiates half<->float conversions, but
-# the conversion tables (imath_half_to_float_table) live in Imath itself, so it has to be linked
-# explicitly. The target is provided by OpenImageIO's config, which does find_dependency(Imath).
+# Converting between half and float needs Imath, which OpenImageIO's config finds.
 if (TARGET Imath::Imath)
     target_link_libraries(compressed_image INTERFACE Imath::Imath)
 endif ()
 
-# /bigobj: a translation unit using the library exceeds the default 2^16 sections in Debug (C1128).
+# The default section limit of MSVC is too low for debug builds of the library, hence /bigobj.
 if (MSVC)
     target_compile_options(compressed_image INTERFACE /utf-8 /MP /DNOMINMAX /bigobj)
 endif ()
 
-# Apple's libc++ only offers the parallel algorithms (std::execution::par) behind -fexperimental-library, for
-# compiling and for linking libc++experimental.
+# The parallel algorithms (std::execution::par) of Apple's libc++ need -fexperimental-library.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     target_compile_options(compressed_image INTERFACE -fexperimental-library)
     target_link_options(compressed_image INTERFACE -fexperimental-library)
 endif ()
 
-# See the TBB lookup in the root CMakeLists.txt.
 if (TARGET TBB::tbb)
     target_link_libraries(compressed_image INTERFACE TBB::tbb)
 endif ()
 
-# OpenImageIO is optional: without it the headers compile without read()/write().
+# OpenImageIO is optional. Without it there are no functions for reading and writing files.
 if (COMPRESSED_IMAGE_HAVE_OIIO)
     target_link_libraries(compressed_image INTERFACE OpenImageIO::OpenImageIO)
     target_compile_definitions(compressed_image INTERFACE COMPRESSED_IMAGE_OIIO_AVAILABLE)
@@ -62,8 +56,7 @@ if (COMPRESSED_IMAGE_EXTENDED_WARNINGS)
                 -Werror
                 -Wextra
         )
-        # libc++'s libdispatch backend of the parallel algorithms makes clang's optimizer remark "loop not vectorized"
-        # from inside the SDK headers; optimizer remarks ignore system-header suppression, so -Werror would fail on them.
+        # Clang reports loops it could not vectorize even for system headers.
         if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             target_compile_options(compressed_image INTERFACE -Wno-pass-failed)
         endif ()

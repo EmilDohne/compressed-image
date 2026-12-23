@@ -17,9 +17,8 @@ project(CompressedImageBuild)
 # Options
 #########################################################################################
 
-# If we are compiling from this source tree, every option below defaults to ON. Each one can still be overridden on
-# the command line (e.g. -DCOMPRESSED_IMAGE_BUILD_DOCS=OFF), and -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF turns the
-# main-project defaults off altogether.
+# If this is the main project, all of the options below are ON by default. This can be disabled with
+# -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF.
 set(_COMPRESSED_MAIN_PROJECT OFF)
 option(
         COMPRESSED_DETERMINE_MAIN_PROJECT
@@ -78,16 +77,14 @@ add_library(compressed::blosc2_include ALIAS compressed__blosc2_include)
 # Third-party libraries - GPU Compression
 #########################################################################################
 
-# Resolve the gpu variant (cpu / cu12 / cu13), the CUDA runtime headers and, for the
-# gpu variants, the toolkit + GPU architectures. Defines COMPRESSED_IMAGE_GPU_VARIANT,
-# COMPRESSED_IMAGE_CUDA_MAJOR, compressed::cudart_headers and CUDART_RUNTIME_BINARIES,
-# and may switch COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS off (cpu variant).
+# Select the gpu variant (cpu, cu12 or cu13), the CUDA runtime headers and the GPU architectures. For the cpu variant this
+# disables COMPRESSED_IMAGE_BUILD_CUDA_FILTER_KERNELS.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/setup_cuda.cmake)
 
 # Nvcomp, this is our CUDA accelerated gpu compression/decompression library
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/fetch_nvcomp.cmake)
-# Expose `copy_plugin_to_target` / `compressed_stage_gpu_runtime` to put the cuda filter
-# plugins and runtime libraries next to a target.
+
+# The functions for adding the filter plugins and copying them next to a target.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/load_cuda_plugins.cmake)
 
 #########################################################################################
@@ -119,12 +116,11 @@ else ()
     set(COMPRESSED_IMAGE_HAVE_OIIO FALSE)
 endif ()
 
-# libstdc++ runs std::execution::par in parallel only through TBB, and fails to link if TBB's headers are installed
-# but the library is not linked. MSVC's STL and Apple's libc++ bring their own backends.
+# The parallel algorithms of libstdc++ need TBB. MSVC and Apple's libc++ have their own implementation.
 if (UNIX AND NOT APPLE)
     find_package(TBB CONFIG QUIET)
     if (NOT TBB_FOUND)
-        message(WARNING "TBB not found: the parallel algorithms (std::execution::par) run serially with libstdc++")
+        message(WARNING "TBB not found, the parallel algorithms (std::execution::par) will run serially")
     endif ()
 endif ()
 

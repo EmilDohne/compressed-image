@@ -1,11 +1,8 @@
 # The sphinx template and setup was mostly adopted from openimageios docs to mimic their styling
 import subprocess, os, sys
 
-# This is for local development: autodoc can only document the python bindings if it
-# can import them, and a local cmake build stages an importable package inside the build
-# tree. Discovery is shared with the repo-root conftest.py so the two cannot drift apart.
-# CI (.github/workflows/docs.yml) builds the bindings into build/python the same way. On
-# Read the Docs this finds nothing and is a no-op: there they come from PyPI (docs/requirements.txt).
+# Documenting the python bindings requires them to be importable, so use those of a local build if there is one.
+# Read the Docs installs them from PyPI instead (docs/requirements.txt).
 import importlib.util
 
 _repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -79,17 +76,12 @@ html_theme_options = {
 html_static_path = ['_static']
 html_css_files = ['custom.css']
 
-# image<T>::channels() has two variadic overloads that differ only in their
-# `requires` clause. Doxygen does not emit constraints, so breathe hands sphinx
-# two identical C++ declarations and the domain cannot tell them apart.
+# image<T>::channels() has two overloads that only differ in their constraints, which
+# doxygen does not include in its output.
 suppress_warnings = ['duplicate_declaration.cpp']
 
-# NOTE: the python bindings are an optional build product. When 'compressed_image'
-# is not importable the autoclass/autofunction blocks in code-ref/ render empty and
-# sphinx emits 'autodoc: failed to import' warnings. Those warnings carry no
-# subtype, so suppress_warnings cannot filter them - which is why -W is opt-in via
-# COMPRESSED_IMAGE_DOCS_WARNINGS_AS_ERRORS (docs/CMakeLists.txt) and is only turned
-# on where the bindings are installed (CI builds them, Read the Docs pip-installs them).
+# NOTE: without the python bindings their reference is empty and sphinx emits warnings that cannot be
+# suppressed here. Only enable COMPRESSED_IMAGE_DOCS_WARNINGS_AS_ERRORS if they are installed.
 
 autodoc_member_order = 'bysource'
 
@@ -97,8 +89,8 @@ autodoc_member_order = 'bysource'
 breathe_default_project = "CompressedImage"
 
 
-# pybind11 lists every overload's signature in the docstring of an overloaded function; a keyword-only marker in
-# one (`*, codec=...`) reads to docutils as an unterminated emphasis. Render those signature lines literally.
+# pybind11 lists the signature of every overload in the docstring of a function. Escape the keyword-only marker
+# (`*, codec=...`) in these, as docutils reads it as the start of emphasized text.
 import re
 
 _OVERLOAD_SIGNATURE = re.compile(r"^\d+\. \w+\(")
