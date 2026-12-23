@@ -17,7 +17,7 @@ namespace py = pybind11;
 
 namespace compressed_py
 {
-    /// A region as Python passes it: `(x, y, width, height)`, or None for the whole image.
+    /// \brief A region as `(x, y, width, height)`, or None for the whole image.
     using py_region = std::optional<std::tuple<size_t, size_t, size_t, size_t>>;
 
     inline compressed::region to_region(const std::tuple<size_t, size_t, size_t, size_t>& area)
@@ -26,45 +26,50 @@ namespace compressed_py
         return compressed::region{.x = x, .y = y, .width = width, .height = height};
     }
 
-    /// Dynamic, variant-based wrapper around a compressed::channel allowing us to bind only a single type
-    /// to python exposing the data in a more pythonic dynamic fashion that is more akin to a np.ndarray
+    /// \brief A compressed::channel of any type, which python sees as a single class similar to np.ndarray.
     struct dynamic_channel : public base_variant_class<compressed::channel>
     {
-        using base_variant_class::base_variant_class; // inherit constructors
+        using base_variant_class::base_variant_class;
 
-        /// Where a channel handle taken from an image points: the image and the channel's index in it. The handle
-        /// resolves the channel on every call, so it survives `add_channel` (which may move the image's channels),
-        /// and raises once `generation` moved past `expected`, i.e. after a remove_channel / extract_channel.
-        /// ponytail: a remove invalidates every handle into the image, not only the affected ones; and mutating an
-        /// image from another thread while a handle uses it stays undefined.
+        /// \brief The channel of an image that a handle refers to.
+        ///
+        /// The channel is looked up on every call, as `add_channel` may move the channels of the image.
+        ///
+        /// \note Removing or extracting any channel of the image invalidates all of its handles. Handles must not be
+        ///       used while another thread modifies the image.
         struct image_slot
         {
             variant_t<compressed::image> image;
             size_t index = 0;
+            /// Incremented when a channel is removed from the image or extracted.
             std::shared_ptr<const size_t> generation;
+            /// The value of `generation` when the handle was created.
             size_t expected = 0;
         };
 
-        /// A handle to an image's channel; `typed` only carries the dtype (a null pointer of the channel's type).
+        /// \brief Create a handle to the channel of an image.
+        ///
+        /// \param typed A null pointer of the channel's type, which is only used for the dtype.
+        /// \param slot The channel to refer to.
         dynamic_channel(variant_t<compressed::channel> typed, image_slot slot)
             : base_variant_class(std::move(typed))
             , m_slot(std::move(slot))
         {
         }
 
-        /// The channel this refers to: its own, or the image's channel for a handle taken from an image.
+        /// \brief The channel this holds, or the one of the image if this is a handle.
         ///
-        /// \throws std::runtime_error if the image removed or extracted a channel since the handle was taken.
+        /// \throws std::runtime_error if the image removed or extracted a channel since the handle was created.
         variant_t<compressed::channel> variant() const
         {
             if (!m_slot)
             {
-                return m_ClassVariant;
+                return this->m_class_variant;
             }
             if (*m_slot->generation != m_slot->expected)
             {
                 throw std::runtime_error(
-                    "This channel handle was invalidated by remove_channel / extract_channel on its image; get the "
+                    "This channel handle was invalidated by remove_channel or extract_channel on its image, get the "
                     "channel from the image again.");
             }
             return std::visit(
@@ -90,15 +95,14 @@ namespace compressed_py
                 [&](auto tag)
                 {
                     using T = decltype(tag);
-                    static_assert(np_bitdepth<T>, "Unsupported type passed to full");
+                    static_assert(np_bitdepth<T>, "Unsupported type passed to the constructor");
 
                     py::array_t<T> typed_array = data.cast<py::array_t<T>>();
                     const auto view = py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height);
 
-                    // Compress without the GIL. Declared after the converted arrays, so it is destroyed first: the GIL
-                    // is back before their references are dropped, unwinding included.
+                    // Declared after the converted arrays, so the GIL is acquired again before these are released.
                     py::gil_scoped_release release;
-                    base_variant_class::m_ClassVariant = std::make_shared<compressed::channel<T>>(
+                    this->m_class_variant = std::make_shared<compressed::channel<T>>(
                         view,
                         width,
                         height,
@@ -111,7 +115,7 @@ namespace compressed_py
         }
 
         static std::shared_ptr<dynamic_channel> full(
-            const py::object& dtype_,
+            const py::object& _dtype,
             size_t width,
             size_t height,
             py::object fill_value,
@@ -120,9 +124,8 @@ namespace compressed_py
             std::optional<size_t> block_bytes = std::nullopt,
             std::optional<size_t> chunk_bytes = std::nullopt)
         {
-            // This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated
-            // numpy.dtype
-            auto dtype = py::dtype::from_args(dtype_);
+            // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
+            auto dtype = py::dtype::from_args(_dtype);
             return dispatch_by_dtype(
                 dtype,
                 [&](auto tag) -> std::shared_ptr<dynamic_channel>
@@ -133,7 +136,6 @@ namespace compressed_py
                     T value{};
                     try
                     {
-                        // Attempt to cast the fill_value to the correct target type
                         value = fill_value.cast<T>();
                     }
                     catch (const py::cast_error&)
@@ -163,7 +165,6 @@ namespace compressed_py
                     T value{};
                     try
                     {
-                        // Attempt to cast the fill_value to the correct target type
                         value = fill_value.cast<T>();
                     }
                     catch (const py::cast_error&)
@@ -179,7 +180,7 @@ namespace compressed_py
         }
 
         static std::shared_ptr<dynamic_channel> zeros(
-            const py::object& dtype_,
+            const py::object& _dtype,
             size_t width,
             size_t height,
             std::optional<compressed::enums::codec> codec = std::nullopt,
@@ -187,9 +188,8 @@ namespace compressed_py
             std::optional<size_t> block_bytes = std::nullopt,
             std::optional<size_t> chunk_bytes = std::nullopt)
         {
-            // This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated
-            // numpy.dtype
-            auto dtype = py::dtype::from_args(dtype_);
+            // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
+            auto dtype = py::dtype::from_args(_dtype);
             return dispatch_by_dtype(
                 dtype,
                 [&](auto tag) -> std::shared_ptr<dynamic_channel>
@@ -222,7 +222,7 @@ namespace compressed_py
                 other->variant());
         }
 
-        /// Create an independent, cheap deep copy of this channel (copies compressed bytes only).
+        /// \brief An independent copy of this channel. This only copies the compressed bytes.
         std::shared_ptr<dynamic_channel> copy() const
         {
             return std::visit(
@@ -232,46 +232,46 @@ namespace compressed_py
                     auto channel = std::make_shared<compressed::channel<T>>(ch_ptr->clone());
                     return std::make_shared<dynamic_channel>(channel);
                 },
-                variant());
+                this->variant());
         }
 
-        /// Returns the shape of the channel as (height, width).
+        /// \brief The shape of the channel as (height, width).
         std::tuple<size_t, size_t> shape() const
         {
             return std::visit(
                 [](auto&& ch_ptr) { return std::make_tuple(ch_ptr->height(), ch_ptr->width()); },
-                variant());
+                this->variant());
         }
 
         size_t width() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->width(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->width(); }, this->variant());
         }
 
         size_t height() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->height(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->height(); }, this->variant());
         }
 
-        /// Returns the size in bytes of the compressed data.
+        /// \brief The size of the compressed data in bytes.
         size_t compressed_bytes() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->compressed_bytes(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->compressed_bytes(); }, this->variant());
         }
 
-        /// Returns the size in elements of the uncompressed data.
+        /// \brief The size of the uncompressed data in bytes.
         size_t uncompressed_bytes() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->uncompressed_bytes(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->uncompressed_bytes(); }, this->variant());
         }
 
-        /// Returns the number of chunks in the compressed channel.
+        /// \brief The number of chunks of the channel.
         size_t num_chunks() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->num_chunks(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->num_chunks(); }, this->variant());
         }
 
-        /// `(tile_width, tile_height)` if the chunks are tiles, else None (runs of whole scanlines).
+        /// \brief `(tile_width, tile_height)` if the chunks are tiles, or None if they are consecutive scanlines.
         std::optional<std::pair<size_t, size_t>> tile() const
         {
             return std::visit(
@@ -283,39 +283,40 @@ namespace compressed_py
                     }
                     return std::pair{ch_ptr->tile_width(), ch_ptr->tile_height()};
                 },
-                variant());
+                this->variant());
         }
 
-        /// Returns the block size used for compression.
+        /// \brief The block size used for compression in bytes.
         size_t block_bytes() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->block_bytes(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->block_bytes(); }, this->variant());
         }
 
-        /// Returns the chunk size used for compression.
+        /// \brief The chunk size used for compression in bytes.
         size_t chunk_bytes() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->chunk_bytes(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->chunk_bytes(); }, this->variant());
         }
 
+        /// \brief The number of elements in a chunk.
         size_t chunk_elems() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->chunk_elems(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->chunk_elems(); }, this->variant());
         }
 
-        /// Returns the size of a specific chunk by index.
-        /// \param chunk_index Index of the chunk to query.
+        /// \brief The size of the chunk at `chunk_index` in bytes.
         size_t chunk_bytes(size_t chunk_index) const
         {
-            return std::visit([&](auto&& ch_ptr) { return ch_ptr->chunk_bytes(chunk_index); }, variant());
+            return std::visit([&](auto&& ch_ptr) { return ch_ptr->chunk_bytes(chunk_index); }, this->variant());
         }
 
+        /// \brief The number of elements in the chunk at `chunk_index`.
         size_t chunk_elems(size_t chunk_index) const
         {
-            return std::visit([&](auto&& ch_ptr) { return ch_ptr->chunk_elems(chunk_index); }, variant());
+            return std::visit([&](auto&& ch_ptr) { return ch_ptr->chunk_elems(chunk_index); }, this->variant());
         }
 
-        // Fill the passed array with the chunk data.
+        /// \brief Decompress the chunk at `chunk_idx` into `array`.
         void get_chunk(size_t chunk_idx, py::array& array) const
         {
             std::visit(
@@ -323,13 +324,12 @@ namespace compressed_py
                 {
                     using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
 
-                    // Validate dtype
                     if (!py::isinstance<py::array_t<T>>(array))
                     {
                         throw py::type_error("Array must have dtype matching channel element type.");
                     }
 
-                    // Validate dimensions and layout: the chunk is written contiguously into the array's buffer.
+                    // The chunk is written to the array's buffer without gaps.
                     if (array.ndim() != 1)
                     {
                         throw std::invalid_argument("Array must be 1-dimensional.");
@@ -339,23 +339,20 @@ namespace compressed_py
                         throw std::invalid_argument("Array must be C-contiguous.");
                     }
 
-                    // Validate size
                     if (array.shape(0) != static_cast<py::ssize_t>(ch_ptr->chunk_elems(chunk_idx)))
                     {
                         throw std::invalid_argument("Array length does not match number of chunk elements.");
                     }
 
-                    // Get a mutable span and fill it
                     auto buf = static_cast<T*>(array.mutable_data());
                     std::span<T> buffer(buf, ch_ptr->chunk_elems(chunk_idx));
 
                     ch_ptr->get_chunk(chunk_idx, buffer);
                 },
-                variant());
+                this->variant());
         }
 
-        /// Copies decompressed chunk data into the provided buffer.
-        /// \param chunk_idx Index of the chunk to retrieve.
+        /// \brief Decompress the chunk at `chunk_idx` into a new array.
         py::array get_chunk(size_t chunk_idx) const
         {
             return std::visit(
@@ -365,13 +362,12 @@ namespace compressed_py
                     compressed::util::default_init_vector<T> buffer(this->chunk_elems(chunk_idx));
                     ch_ptr->get_chunk(chunk_idx, std::span<T>(buffer));
 
-                    // Use the size, ptr overload of array_t. Since array_t is an extension of py::array we can
-                    // implicitly cast back down.
                     return py::array_t<T>(static_cast<py::ssize_t>(buffer.size()), buffer.data());
                 },
-                variant());
+                this->variant());
         }
 
+        /// \brief Replace the chunk at `chunk_idx` with the elements of `array`.
         void set_chunk(size_t chunk_idx, py::array array)
         {
             std::visit(
@@ -379,7 +375,6 @@ namespace compressed_py
                 {
                     using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
 
-                    // Request buffer info
                     py::buffer_info info = array.request();
                     if (info.ndim != 1)
                     {
@@ -395,8 +390,7 @@ namespace compressed_py
                                 std::string(info.format)));
                     }
 
-                    // The chunk is read contiguously from the buffer, so a strided view (e.g. `a[::2]`) would be
-                    // misread.
+                    // The chunk is read from the buffer without gaps, which rules out views such as `a[::2]`.
                     if (!(array.flags() & py::array::c_style))
                     {
                         throw py::value_error("set_chunk requires a C-contiguous numpy array");
@@ -406,10 +400,10 @@ namespace compressed_py
 
                     ch_ptr->set_chunk(chunk_idx, buffer);
                 },
-                variant());
+                this->variant());
         }
 
-        /// Compress a channel straight from a CUDA array (__cuda_array_interface__: CuPy, PyTorch, Numba).
+        /// \brief Compress a channel from a CUDA array, such as those of CuPy, PyTorch and Numba.
         static std::shared_ptr<dynamic_channel> from_cuda(
             const py::object& array,
             std::optional<size_t> width,
@@ -459,7 +453,7 @@ namespace compressed_py
                 });
         }
 
-        /// Decompress the channel, or `region` of it, into a numpy or CUDA array of the same dtype and size.
+        /// \brief Decompress the channel, or `region` of it, into a numpy or CUDA array of the same dtype and size.
         void decompress_into(const py::object& out, const py_region& region) const
         {
             if (is_host_array(out))
@@ -481,7 +475,7 @@ namespace compressed_py
                         py::gil_scoped_release release;
                         ch_ptr->get_decompressed(area, span);
                     },
-                    variant());
+                    this->variant());
                 return;
             }
             const auto cuda = parse_cuda_array(out, true, "Channel.decompress_into");
@@ -516,10 +510,10 @@ namespace compressed_py
                         ch_ptr->get_decompressed(cuda.template span<T>(), cuda.stream);
                     }
                 },
-                variant());
+                this->variant());
         }
 
-        /// The channel, or `region` of it, as a new 2D (height, width) numpy array.
+        /// \brief Decompress the channel, or `region` of it, into a new 2D (height, width) numpy array.
         py::array get_decompressed(const py_region& region) const
         {
             return std::visit(
@@ -528,7 +522,7 @@ namespace compressed_py
                     using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
                     const auto area = region ? to_region(*region)
                                              : compressed::region{.width = ch_ptr->width(), .height = ch_ptr->height()};
-                    // numpy leaves new arrays uninitialized, so the decoder is the first to touch the memory.
+                    // The elements are uninitialized here.
                     py::array_t<T> result({area.height, area.width});
                     const auto span = std::span<T>(result.mutable_data(), area.size());
                     {
@@ -544,22 +538,22 @@ namespace compressed_py
                     }
                     return result;
                 },
-                variant());
+                this->variant());
         }
 
         void update_nthreads(size_t nthreads)
         {
-            std::visit([=](auto&& ch_ptr) { ch_ptr->update_nthreads(nthreads); }, variant());
+            std::visit([=](auto&& ch_ptr) { ch_ptr->update_nthreads(nthreads); }, this->variant());
         }
 
         compressed::enums::codec codec() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->codec(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->codec(); }, this->variant());
         }
 
         size_t level() const
         {
-            return std::visit([](auto&& ch_ptr) { return ch_ptr->level(); }, variant());
+            return std::visit([](auto&& ch_ptr) { return ch_ptr->level(); }, this->variant());
         }
 
     private:

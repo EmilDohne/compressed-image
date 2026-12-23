@@ -1,3 +1,18 @@
+/*
+Helpers for OpenImageIO.
+
+This header file includes the following:
+
+open_input, utf8_path
+    Open an image file.
+
+get_contiguous_channels
+    Finds the channels that can be read together.
+
+param_value::to_json, param_value::from_json
+    Convert the metadata of an image from and to json.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -23,8 +38,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
-        /// A path as the UTF-8 string OpenImageIO expects: path::string() converts to the ANSI code page on Windows,
-        /// which breaks (or throws on) any path outside it.
+        /// Convert a path to the UTF-8 string OpenImageIO expects. On Windows `path::string()` returns a different
+        /// encoding.
         inline std::string utf8_path(const std::filesystem::path& path)
         {
             const auto utf8 = path.u8string();
@@ -117,14 +132,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         namespace param_value
         {
             /// \brief JSON-like types that we can store
-            enum class _JSONType
+            enum class json_type
             {
-                _int,
-                _float,
-                _string
+                integer,
+                floating_point,
+                string
             };
 
-            inline _JSONType to_json_type(const OIIO::ParamValue& pvalue)
+            /// The json type of a metadata value.
+            ///
+            /// \throws std::invalid_argument if there is none.
+            inline json_type to_json_type(const OIIO::ParamValue& pvalue)
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 auto type = pvalue.type();
@@ -132,30 +150,32 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 if (type == OIIO::TypeDesc::STRING || type == OIIO::TypeDesc::USTRINGHASH)
                 {
-                    return _JSONType::_string;
+                    return json_type::string;
                 }
                 else if (
                     type == OIIO::TypeDesc::UINT8 || type == OIIO::TypeDesc::INT8 || type == OIIO::TypeDesc::UINT16 ||
                     type == OIIO::TypeDesc::INT16 || type == OIIO::TypeDesc::UINT32 || type == OIIO::TypeDesc::INT32 ||
                     type == OIIO::TypeDesc::UINT64 || type == OIIO::TypeDesc::INT64)
                 {
-                    return _JSONType::_int;
+                    return json_type::integer;
                 }
                 else if (
                     type == OIIO::TypeDesc::HALF || type == OIIO::TypeDesc::FLOAT || type == OIIO::TypeDesc::DOUBLE)
                 {
-                    return _JSONType::_float;
+                    return json_type::floating_point;
                 }
 
                 throw std::invalid_argument(
                     std::format("Unknown json type for param value: {}", pvalue.name().string()));
             }
 
+            /// Whether a metadata value holds more than one element.
             inline bool is_array(const OIIO::ParamValue& pvalue)
             {
                 return pvalue.nvalues() > 1;
             }
 
+            /// Get a metadata value as the type T.
             template<typename T>
                 requires std::is_same_v<T, std::string> || std::is_same_v<T, int> || std::is_same_v<T, float>
             T decode(const OIIO::ParamValue& pvalue)
@@ -176,6 +196,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
 
+            /// Get all elements of a metadata value as the type T.
             template<typename T>
                 requires std::is_same_v<T, std::string> || std::is_same_v<T, int> || std::is_same_v<T, float>
             std::vector<T> decode_array(const OIIO::ParamValue& pvalue)
@@ -201,6 +222,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
 
+            /// Convert the metadata of an image to json. Values without an equivalent are skipped.
             inline json_ordered to_json(const OIIO::ParamValueList& list)
             {
                 _COMPRESSED_PROFILE_FUNCTION();
@@ -209,10 +231,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 for (const auto& pvalue : list)
                 {
                     const auto& name = pvalue.name().string();
-                    _JSONType json_type = _JSONType::_string;
+                    auto type = json_type::string;
                     try
                     {
-                        json_type = param_value::to_json_type(pvalue);
+                        type = param_value::to_json_type(pvalue);
                     }
                     catch ([[maybe_unused]] const std::invalid_argument& e)
                     {
@@ -221,7 +243,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     auto is_p_array = param_value::is_array(pvalue);
 
 
-                    if (json_type == _JSONType::_string)
+                    if (type == json_type::string)
                     {
                         if (is_p_array)
                         {
@@ -232,7 +254,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             out[name] = param_value::decode<std::string>(pvalue);
                         }
                     }
-                    else if (json_type == _JSONType::_int)
+                    else if (type == json_type::integer)
                     {
                         if (is_p_array)
                         {
@@ -243,7 +265,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             out[name] = param_value::decode<int>(pvalue);
                         }
                     }
-                    else if (json_type == _JSONType::_float)
+                    else if (type == json_type::floating_point)
                     {
                         if (is_p_array)
                         {
@@ -259,10 +281,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return out;
             }
 
-            /// \brief Write simple json metadata back onto an OIIO ImageSpec (inverse of \ref to_json).
+            /// \brief Add json metadata to an OIIO ImageSpec.
             ///
-            /// Only scalar string / integer / floating-point entries are written; array-valued and
-            /// nested-object entries are skipped, so this is not a fully lossless inverse of `to_json`.
+            /// \note This only adds strings, integers and floating point values. Arrays and nested objects are skipped,
+            ///       so this is not a full inverse of `to_json`.
             ///
             /// \param spec     The spec to attach the attributes to.
             /// \param metadata The json metadata to encode.
@@ -291,7 +313,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         spec.attribute(name, static_cast<float>(value.get<double>()));
                     }
-                    // Arrays and nested objects are intentionally not round-tripped (v1 limitation).
                 }
             }
         } // namespace param_value

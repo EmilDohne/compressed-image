@@ -23,7 +23,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \brief The hook of the `gather` plugin.
         ///
         /// Without the plugin every copy is enqueued on its own, so the functions can always be called.
-        class gather final : public detail::plugin_library
+        class gather final : public cuda::detail::plugin_library
         {
         public:
             static gather& instance()

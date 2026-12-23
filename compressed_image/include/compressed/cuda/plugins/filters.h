@@ -83,7 +83,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 filter_info{filter::zigzag, "zigzag", "zigzag"},
                 // Signed residuals to sign-magnitude (|r| << 1 | sign): keeps trailing zero bits zero.
                 filter_info{filter::signmag, "signmag", "signmag"},
-                // Bit planes over the chunk (plane k = bit k of every element); the tail past full 32-element groups
+                // Bit planes over the chunk (plane k = bit k of every element). The tail past full 32-element groups
                 // is copied.
                 filter_info{filter::bitshuffle, "bitshuffle", "bitshuffle"},
                 // Residuals against the 2D median edge detector (MED / LOCO-I) over 128-column strips, row_stride as
@@ -128,7 +128,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \brief One stage of a gpu filter pipeline.
         struct gpu_filter
         {
-            enums::filter type;
+            cuda::enums::filter type;
 
             friend bool operator==(const gpu_filter&, const gpu_filter&) = default;
         };
@@ -143,11 +143,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// \brief The hook of the filter `F`.
             ///
             /// The functions process all segments of a batch in one launch. The input and output may not overlap.
-            template<enums::filter F>
-            class plugin_filter final : public detail::plugin_library
+            template<cuda::enums::filter F>
+            class plugin_filter final : public cuda::detail::plugin_library
             {
             public:
-                static constexpr enums::filter filter_type() noexcept
+                static constexpr cuda::enums::filter filter_type() noexcept
                 {
                     return F;
                 }
@@ -172,14 +172,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             private:
                 plugin_filter()
-                    : plugin_library(enums::s_filters[static_cast<size_t>(F)].library)
+                    : plugin_library(cuda::enums::s_filters[static_cast<size_t>(F)].library)
                 {
                 }
 
                 using function = proc::dynamic_function<cudaError_t(const abi::filter_batch&)>;
 
-                function m_forward{this->library(), std::format("run_{}_forward", enums::to_string(F))};
-                function m_backward{this->library(), std::format("run_{}_backward", enums::to_string(F))};
+                function m_forward{this->library(), std::format("run_{}_forward", cuda::enums::to_string(F))};
+                function m_backward{this->library(), std::format("run_{}_backward", cuda::enums::to_string(F))};
             };
 
 
@@ -187,24 +187,24 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             // Plugin classes/aliases
             // ##########################################################################
 
-            using bytedelta = plugin_filter<enums::filter::bytedelta>;
-            using delta = plugin_filter<enums::filter::delta>;
-            using xordelta = plugin_filter<enums::filter::xordelta>;
-            using shuffle = plugin_filter<enums::filter::shuffle>;
-            using fmap = plugin_filter<enums::filter::fmap>;
-            using zigzag = plugin_filter<enums::filter::zigzag>;
-            using signmag = plugin_filter<enums::filter::signmag>;
-            using bitshuffle = plugin_filter<enums::filter::bitshuffle>;
-            using med = plugin_filter<enums::filter::med>;
-            using hilbert = plugin_filter<enums::filter::hilbert>;
-            using f2h = plugin_filter<enums::filter::f2h>;
-            using med2 = plugin_filter<enums::filter::med2>;
-            using q255 = plugin_filter<enums::filter::q255>;
-            using q65535 = plugin_filter<enums::filter::q65535>;
+            using bytedelta = plugin_filter<cuda::enums::filter::bytedelta>;
+            using delta = plugin_filter<cuda::enums::filter::delta>;
+            using xordelta = plugin_filter<cuda::enums::filter::xordelta>;
+            using shuffle = plugin_filter<cuda::enums::filter::shuffle>;
+            using fmap = plugin_filter<cuda::enums::filter::fmap>;
+            using zigzag = plugin_filter<cuda::enums::filter::zigzag>;
+            using signmag = plugin_filter<cuda::enums::filter::signmag>;
+            using bitshuffle = plugin_filter<cuda::enums::filter::bitshuffle>;
+            using med = plugin_filter<cuda::enums::filter::med>;
+            using hilbert = plugin_filter<cuda::enums::filter::hilbert>;
+            using f2h = plugin_filter<cuda::enums::filter::f2h>;
+            using med2 = plugin_filter<cuda::enums::filter::med2>;
+            using q255 = plugin_filter<cuda::enums::filter::q255>;
+            using q65535 = plugin_filter<cuda::enums::filter::q65535>;
 
 
             /// \brief The hook of the function of the `med` plugin that chooses the predictor of every segment.
-            class med_select final : public detail::plugin_library
+            class med_select final : public cuda::detail::plugin_library
             {
             public:
                 static med_select& instance()
@@ -224,7 +224,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             private:
                 med_select()
-                    : plugin_library(enums::s_filters[static_cast<size_t>(enums::filter::med)].library)
+                    : plugin_library(cuda::enums::s_filters[static_cast<size_t>(cuda::enums::filter::med)].library)
                 {
                 }
 
@@ -238,12 +238,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             ///
             /// planepack changes the length of the data. It is therefore not run by the filter pipeline but around the
             /// nvcomp call (see pack_forward and unpack_backward in pipeline/filter.h).
-            class planepack final : public detail::plugin_library
+            class planepack final : public cuda::detail::plugin_library
             {
             public:
-                static constexpr enums::filter filter_type() noexcept
+                static constexpr cuda::enums::filter filter_type() noexcept
                 {
-                    return enums::filter::planepack;
+                    return cuda::enums::filter::planepack;
                 }
 
                 static planepack& instance()
@@ -289,10 +289,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
-            template<enums::filter F, typename Fn>
+            template<cuda::enums::filter F, typename Fn>
             [[nodiscard]] bool call_with_plugin(Fn& fn)
             {
-                if constexpr (F == enums::filter::planepack)
+                if constexpr (F == cuda::enums::filter::planepack)
                 {
                     NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(
                         "The planepack filter must be the last one of a pipeline and is applied by the compressor.");
@@ -300,7 +300,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 else
                 {
-                    return fn(filter::plugin_filter<F>::instance());
+                    return fn(cuda::filter::plugin_filter<F>::instance());
                 }
             }
 
@@ -312,10 +312,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 const bool known = [&]<size_t... I>(std::index_sequence<I...>)
                 {
                     return (
-                        (filter.type == static_cast<enums::filter>(I) &&
-                         (result = call_with_plugin<static_cast<enums::filter>(I)>(fn), true)) ||
+                        (filter.type == static_cast<cuda::enums::filter>(I) &&
+                         (result = call_with_plugin<static_cast<cuda::enums::filter>(I)>(fn), true)) ||
                         ...);
-                }(std::make_index_sequence<enums::s_filters.size()>{});
+                }(std::make_index_sequence<cuda::enums::s_filters.size()>{});
                 if (!known)
                 {
                     NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(
@@ -333,18 +333,18 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     ((
                          [&]
                          {
-                             constexpr auto type = static_cast<enums::filter>(I);
-                             if constexpr (type == enums::filter::planepack)
+                             constexpr auto type = static_cast<cuda::enums::filter>(I);
+                             if constexpr (type == cuda::enums::filter::planepack)
                              {
-                                 fn(enums::to_string(type), filter::planepack::instance());
+                                 fn(cuda::enums::to_string(type), cuda::filter::planepack::instance());
                              }
                              else
                              {
-                                 fn(enums::to_string(type), filter::plugin_filter<type>::instance());
+                                 fn(cuda::enums::to_string(type), cuda::filter::plugin_filter<type>::instance());
                              }
                          }()),
                      ...);
-                }(std::make_index_sequence<enums::s_filters.size()>{});
+                }(std::make_index_sequence<cuda::enums::s_filters.size()>{});
             }
         } // namespace detail
     } // namespace cuda

@@ -1,3 +1,7 @@
+/*
+The json type of the metadata of an image.
+*/
+
 #pragma once
 
 #include "nlohmann/json.hpp"

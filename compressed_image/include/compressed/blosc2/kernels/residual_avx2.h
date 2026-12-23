@@ -1,5 +1,6 @@
 /*
-The AVX2 bit-plane kernels of `residual` (x86-64 only, chosen at runtime by `planes_forward` / `planes_backward`).
+The kernels of residual.h that store the residuals as bit planes, for cpus with AVX2. The result is the same as that of
+`planes_forward_scalar` and `planes_backward_scalar`.
 */
 
 #pragma once
@@ -20,22 +21,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         {
 #if defined(COMPRESSED_RESIDUAL_AVX2)
 #if defined(__GNUC__)
-// std::array<__m256i, N> drops __m256i's alignment attribute from the template argument; the arrays live in registers.
+// gcc warns that std::array<__m256i, N> ignores the alignment of __m256i, which is not needed here.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wignored-attributes"
 #endif
-            // ##########################################################################
-            // AVX2 kernels (x86-64, chosen at runtime): residuals and bit planes fused into one pass per 32-element
-            // group, byte for byte the scalar format. Groups run in tiles of 16 (64 bytes of every plane row) through a
-            // small local buffer: the rows of a 64 KB block are 4 KB apart, so touching every row per group evicted
-            // them from L1 (they share one cache set) and cost 1.5-3.6x. Backward reads a tile's 64 bytes of every row
-            // in place and turns 8 rows at a time into byte planes with register bit transposes
-            // (`byte_plane_from_bits`).
-            // ##########################################################################
-
+            /// The number of groups that are processed together. These take up 64 bytes in each row of the bit planes,
+            /// which is a cache line. The rows are far apart, so writing them for each group on its own would be a lot
+            /// slower.
             constexpr size_t s_plane_tile = 16;
 
-            /// Copies `groups` plane words of one row: one 64-byte line for a whole tile.
+            /// Copy the 4 bytes of each of the `groups` in a row of the bit planes.
             COMPRESSED_AVX2_TARGET inline void copy_tile_row(uint8_t* dest, const uint8_t* src, const size_t groups)
             {
                 if (groups == s_plane_tile)
@@ -51,7 +46,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// AVX2 lane ops for 16- and 32-bit elements (16 / 8 per vector).
+            /// The AVX2 operations for elements of 16 and 32 bits.
             template<typename U>
             struct avx2_lanes;
 
@@ -90,17 +85,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     return _mm256_set1_epi16(static_cast<short>(v));
                 }
-                /// Inclusive prefix sum over the 16 lanes.
+                /// The sum of each element and all before it in the vector.
                 COMPRESSED_AVX2_TARGET static __m256i scan(__m256i r)
                 {
                     r = _mm256_add_epi16(r, _mm256_slli_si256(r, 2));
                     r = _mm256_add_epi16(r, _mm256_slli_si256(r, 4));
                     r = _mm256_add_epi16(r, _mm256_slli_si256(r, 8));
-                    // Add the low half's total to the high half.
+                    // Add the total of the low half to the high half.
                     const __m256i last = _mm256_shuffle_epi8(r, _mm256_set1_epi16(0x0F0E));
                     return _mm256_add_epi16(r, _mm256_permute2x128_si256(last, last, 0x08));
                 }
-                /// The last lane in every lane.
+                /// The last element of the vector as all of its elements.
                 COMPRESSED_AVX2_TARGET static __m256i broadcast_last(__m256i r)
                 {
                     const __m256i pair = _mm256_permutevar8x32_epi32(r, _mm256_set1_epi32(7));
@@ -156,7 +151,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            /// The vector versions of fmap / fold / unfold, bit for bit.
+            /// The functions map_value, unmap_value, fold and unfold for a vector of elements.
             template<typename U, bool Fmap, bool Signmag>
             struct avx2_residual
             {
@@ -218,8 +213,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            /// 32 elements (sizeof(U) vectors in element order) as sizeof(U) byte vectors in element order (vector j:
-            /// byte j of every element).
+            /// Split 32 elements into their bytes. The vector j of the result holds the byte j of every element.
             template<typename U>
             COMPRESSED_AVX2_TARGET void to_byte_planes(
                 const std::array<__m256i, sizeof(U)>& e,
@@ -320,8 +314,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// The residual codes of the 32 elements from `g` (without `Delta` the elements themselves), as sizeof(U)
-            /// vectors in element order.
+            /// Compute the folded residuals of the 32 elements from `g` on, or only load the elements if `Delta` is not
+            /// set.
             template<typename U, bool Fmap, bool Signmag, bool Delta>
             COMPRESSED_AVX2_TARGET void group_residuals(const U* in, const size_t g, std::array<__m256i, sizeof(U)>& e)
             {
@@ -334,7 +328,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 else if constexpr (sizeof(U) == 1)
                 {
-                    // ponytail: 8-bit residuals stay scalar (AVX2 has no 8-bit shifts); only the planes are vectorised.
+                    // This is not vectorised as AVX2 has no shifts for 8-bit integers.
                     alignas(32) std::array<U, s_plane_group> r{};
                     for (size_t k = 0; k < s_plane_group; ++k)
                     {
@@ -354,7 +348,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         __m256i prev{};
                         if (i == 0)
                         {
-                            // The first element is taken against 0: shift the mapped vector up by one lane.
+                            // The first element has none before it, so shift the vector by one element instead.
                             alignas(32) std::array<U, lanes + 1> shifted{};
                             _mm256_storeu_si256(reinterpret_cast<__m256i*>(shifted.data() + 1), cur);
                             prev = _mm256_load_si256(reinterpret_cast<const __m256i*>(shifted.data()));
@@ -368,6 +362,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// Store a block of `length` bytes as bit planes, see `planes_forward_scalar`.
             template<typename U, bool Fmap, bool Signmag, bool Delta>
             COMPRESSED_AVX2_TARGET void planes_forward_avx2(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -388,15 +383,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         to_byte_planes<U>(e, p);
                         for (size_t j = 0; j < sizeof(U); ++j)
                         {
-                            // movemask takes the top bit of every byte: bit 7 first, then shift the next one up.
+                            // Collect the highest bit of every byte, then shift the next one up.
                             __m256i v = p[j];
                             for (size_t s = 0; s < 8; ++s)
                             {
-                                const auto word = static_cast<uint32_t>(_mm256_movemask_epi8(v));
+                                const auto plane = static_cast<uint32_t>(_mm256_movemask_epi8(v));
                                 std::memcpy(
                                     local.data() + (8 * j + 7 - s) * s_plane_tile * 4 + q * 4,
-                                    &word,
-                                    sizeof(word));
+                                    &plane,
+                                    sizeof(plane));
                                 v = _mm256_add_epi8(v, v);
                             }
                         }
@@ -422,22 +417,27 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// One 8x8 bit-matrix transpose step over registers: swaps bits [s, 2s) of every byte in `a` with bits
-            /// [0, s) of the same byte in `b` (`mask` = the low s bits of each 2s-bit field).
+            /// A step of transposing the 8x8 bits in each byte of 8 vectors. This swaps the bits of `a` shifted right
+            /// by S with those of `b` where the mask is set.
             template<int S>
             COMPRESSED_AVX2_INLINE void swap_bits(__m256i& a, __m256i& b, const __m256i mask)
             {
-                // 16-bit shifts are fine: the mask drops the bits that crossed a byte.
+                // The mask removes the bits that were shifted into another byte.
                 const __m256i t = _mm256_and_si256(_mm256_xor_si256(_mm256_srli_epi16(a, S), b), mask);
                 b = _mm256_xor_si256(b, t);
                 a = _mm256_xor_si256(a, _mm256_slli_epi16(t, S));
             }
 
-            /// Byte j of 256 elements from their 8 plane rows (`rows` + k * `stride` = plane 8j + k, 32 bytes): 8x8 bit
-            /// transposes across the registers (r<b> byte i = byte j of element 8i + b), then a byte interleave,
-            /// written as 8 vectors of 32 elements to `out` + m * `out_stride` in the layout `from_byte_planes<U>`
-            /// reads: element order, for 16-bit elements runs of 8 (lane 0: elements 0-7, 16-23) and for 32-bit ones
-            /// runs of 4 (lane 0: elements 0-3, 8-11, 16-19, 24-27; lane 1 the others).
+            /// Restore one of the bytes of 256 elements from its 8 bit planes.
+            ///
+            /// The result are 8 vectors with the bytes of 32 elements each, in the order `from_byte_planes` expects.
+            /// The bytes of 8-bit elements are in order. For 16-bit elements the low half holds 0-7 and 16-23, for
+            /// 32-bit elements it holds 0-3, 8-11, 16-19 and 24-27. The high half holds the others.
+            ///
+            /// \param rows       The 32 bytes of the first of the bit planes.
+            /// \param stride     The distance between two bit planes in bytes.
+            /// \param out        The first vector of the result.
+            /// \param out_stride The distance between two vectors of the result in bytes.
             template<typename U>
             COMPRESSED_AVX2_INLINE void byte_plane_from_bits(
                 const uint8_t* rows,
@@ -590,8 +590,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// 32 elements (sizeof(U) vectors in element order) from their byte planes as `byte_plane_from_bits<U>`
-            /// writes them.
+            /// Combine the bytes of 32 elements in the order of `byte_plane_from_bits`.
             template<typename U>
             COMPRESSED_AVX2_TARGET void from_byte_planes(
                 const std::array<__m256i, sizeof(U)>& p,
@@ -603,13 +602,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 else if constexpr (sizeof(U) == 2)
                 {
-                    // Runs of 8 (lane 0: elements 0-7, 16-23): interleaving in-lane gives 0-7 | 8-15 and 16-23 | 24-31.
+                    // Each half is interleaved on its own, so this gives the elements 0-15 and 16-31.
                     e[0] = _mm256_unpacklo_epi8(p[0], p[1]);
                     e[1] = _mm256_unpackhi_epi8(p[0], p[1]);
                 }
                 else
                 {
-                    // Runs of 4: interleaving in-lane puts elements 0-3 | 4-7 into e[0], 8-11 | 12-15 into e[1], ...
+                    // Each half is interleaved on its own, so this gives the elements 0-7, 8-15, 16-23 and 24-31.
                     const __m256i lo01 = _mm256_unpacklo_epi8(p[0], p[1]);
                     const __m256i lo23 = _mm256_unpacklo_epi8(p[2], p[3]);
                     const __m256i hi01 = _mm256_unpackhi_epi8(p[0], p[1]);
@@ -621,6 +620,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// The inverse of `planes_forward_avx2`.
             template<typename U, bool Fmap, bool Signmag, bool Delta>
             COMPRESSED_AVX2_TARGET void planes_backward_avx2(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -630,14 +630,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 const size_t row = n_main / 8;
                 U* out = reinterpret_cast<U*>(dest);
                 alignas(64) std::array<uint8_t, bits * s_plane_tile * 4> local{};
-                // Byte planes of the tile: group q, byte j at (q * sizeof(U) + j) * 32.
+                // The bytes of the elements in the tile, those of the byte j of the group q are at (q * sizeof(U) + j)
+                // * 32.
                 alignas(64) std::array<uint8_t, s_plane_tile * sizeof(U) * 32> bp{};
                 __m256i carry = _mm256_setzero_si256();
                 U acc = 0;
                 for (size_t t = 0; t < n_main; t += s_plane_tile * s_plane_group)
                 {
                     const size_t groups = std::min(s_plane_tile, (n_main - t) / s_plane_group);
-                    // Whole tiles read the rows in place (one 64-byte run each); a partial one goes through `local`.
+                    // Read the rows of a whole tile directly and copy those of a partial one.
                     const uint8_t* rows = src + t / 8;
                     size_t stride = row;
                     if (groups < s_plane_tile)
@@ -652,7 +653,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     for (size_t j = 0; j < sizeof(U); ++j)
                     {
-                        // Smooth data leaves whole bytes of the residuals zero over a tile: skip their transposes.
+                        // Skip the bytes that are zero for all elements of the tile, which is common for small
+                        // residuals.
                         __m256i any = _mm256_setzero_si256();
                         for (size_t k = 0; k < 8; ++k)
                         {
@@ -713,7 +715,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             using V = avx2_residual<U, Fmap, Signmag>;
                             constexpr size_t lanes = 32 / sizeof(U);
-                            // Scans first, so the carry chain is one add per vector.
+                            // Sum up within all vectors first, so each one only waits for a single addition.
                             std::array<__m256i, sizeof(U)> sums{};
                             for (size_t k = 0; k < sizeof(U); ++k)
                             {

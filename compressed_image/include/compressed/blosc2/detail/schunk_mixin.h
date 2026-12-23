@@ -1,3 +1,18 @@
+/*
+The parts shared by the types that store the chunks of a channel, schunk and lazy_schunk.
+
+This header file includes the following:
+
+gpu_chunk, cpu_chunk
+    A compressed chunk of a gpu or cpu codec.
+
+decompress_chunk
+    Decompresses a cpu chunk.
+
+schunk_mixin
+    The base class of schunk and lazy_schunk.
+*/
+
 #pragma once
 
 #include <cstddef>
@@ -20,16 +35,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         /// \brief The default storage class for a gpu compressed chunk.
         ///
-        /// \note this chunk may not live on the gpu, this just indicates it was generated
-        ///		  on the gpu.
+        /// \note This chunk may not live on the gpu, this just indicates it was generated on the gpu.
         template<typename T>
         using gpu_chunk = cuda::compressed_chunk<T>;
 
-        /// \brief The default storage class for a cpu compressed chunk: immutable blosc2 chunk bytes, shared by copies.
+        /// \brief The default storage class for a cpu compressed chunk. The bytes of a chunk are never modified and
+        /// shared between its copies.
         ///
-        /// A colour-predicted chunk (header marked with `blosc2::s_colour_filter_id`) holds the difference to the same
-        /// chunk of its colour group's parent channel and keeps a snapshot of that chunk's bytes in `parent` (sharing
-        /// them with the parent channel, which may replace its chunk later). A parent never has a parent itself.
+        /// A chunk may store the difference to the same chunk of another channel, its parent. The header is then marked
+        /// with `blosc2::s_colour_filter_id` and the chunk holds on to the bytes of its parent, so the other channel
+        /// can still be modified. A parent never has a parent itself.
         struct cpu_chunk
         {
             using bytes_type = util::default_init_vector<std::byte>;
@@ -47,7 +62,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
             }
 
-            /// A chunk storing differences to `parent_chunk`.
+            /// A chunk that stores the difference to `parent_chunk`.
             cpu_chunk(bytes_type bytes, const cpu_chunk& parent_chunk)
                 : parent(parent_chunk.m_bytes)
                 , m_bytes(std::make_shared<const bytes_type>(std::move(bytes)))
@@ -74,7 +89,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return data() + size();
             }
 
-            /// An independent copy of the bytes (`clone_value`); the parent snapshot stays shared (it is immutable).
+            /// Copy the bytes of the chunk. The ones of the parent are still shared.
             [[nodiscard]] cpu_chunk clone() const
             {
                 cpu_chunk out = m_bytes ? cpu_chunk(bytes_type(*m_bytes)) : cpu_chunk{};
@@ -82,22 +97,23 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return out;
             }
 
-            /// Identifies the bytes: a child's `parent.get()` equals its parent chunk's `bytes_id()`.
+            /// Identifies the bytes of the chunk, this is equal to `parent.get()` of the chunks predicted from it.
             [[nodiscard]] const bytes_type* bytes_id() const noexcept
             {
                 return m_bytes.get();
             }
 
-            /// The parent's compressed bytes for a colour-predicted chunk, else null. Not counted in `size`.
+            /// The compressed bytes of the parent if there is one, which are not included in `size`.
             std::shared_ptr<const bytes_type> parent{};
 
         private:
             std::shared_ptr<const bytes_type> m_bytes{};
         };
 
-        /// \brief Decompress cpu `chunk` into `buffer`, adding back its decoded parent if it is colour-predicted.
+        /// \brief Decompress a cpu chunk into `buffer`. If it has a parent, that is decompressed and added as well.
         ///
-        /// \throws std::runtime_error if blosc2 fails or the chunk's colour marker and parent link disagree.
+        /// \throws std::runtime_error if blosc2 fails or if the header of the chunk does not match whether it has a
+        /// parent.
         template<typename T>
         void decompress_chunk(blosc2::context_raw_ptr context, std::span<T> buffer, const cpu_chunk& chunk)
         {
@@ -107,7 +123,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             if (colour != static_cast<bool>(chunk.parent))
             {
                 throw std::runtime_error(
-                    "compressed: a colour-predicted blosc2 chunk without its parent chunk (or vice versa)");
+                    colour ? "Cannot decompress a chunk that is predicted from another channel without its parent"
+                           : "Cannot decompress a chunk that has a parent but is not marked as predicted from it");
             }
             if (!colour)
             {
@@ -120,16 +137,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             if (parent_bytes != nbytes || nbytes % sizeof(T) != 0)
             {
                 throw std::runtime_error(
-                    "compressed: a colour-predicted blosc2 chunk whose parent has a different size");
+                    "Cannot decompress a chunk that is predicted from another channel as its parent has a different "
+                    "size");
             }
             blosc2::detail::colour_backward(buffer.data(), parent.data(), n);
         }
 
         /// \brief Create an independent copy of `value`.
         ///
-        /// Types that own device memory (e.g. `cuda::compressed_chunk`) are move-only and expose a
-        /// `clone()` instead of a copy constructor; plain host types are simply copied. This picks
-        /// whichever is available so the chunk containers can be deep-copied generically.
+        /// This calls `clone()` if the type has one, as those that own device memory (e.g. `cuda::compressed_chunk`)
+        /// cannot be copied. All other types are copied.
         template<typename _value_type>
         [[nodiscard]] _value_type clone_value(const _value_type& value)
         {
@@ -218,7 +235,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     else
                     {
-                        // Only the decompression context is used here.
                         if (!cpu_ctx.decompression_ctx)
                         {
                             throw std::invalid_argument(
@@ -249,7 +265,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 for (size_t i = 0; i < this->num_chunks(); ++i)
                 {
-                    if (is_gpu_chunk(i))
+                    if (this->is_gpu_chunk(i))
                     {
                         throw std::runtime_error(
                             std::format(
@@ -268,14 +284,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             ///
             /// \param context the decompression context for the chunks
             ///
-            /// \throws std::runtime_error if the schunk contains one or more gpu chunks.
+            /// \throws std::runtime_error if the schunk contains one or more cpu chunks.
             ///
             /// \returns a contiguous vector representing the uncompressed schunk.
             std::vector<T> to_uncompressed(gpu_compression_context context) const
             {
                 for (size_t i = 0; i < this->num_chunks(); ++i)
                 {
-                    if (!is_gpu_chunk(i))
+                    if (!this->is_gpu_chunk(i))
                     {
                         throw std::runtime_error(
                             std::format(
@@ -308,7 +324,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// \throws std::out_of_range if the index is not valid
             virtual std::vector<T> chunk([[maybe_unused]] const cuda::nvcomp_context context, const size_t index) const
             {
-                // gpu chunks carry their own nvcomp context, so the span overload needs none.
+                // The gpu chunks hold their own context.
                 std::vector<T> buffer(this->chunk_elements(index));
                 this->chunk(std::span<T>(buffer), index);
                 return buffer;
@@ -452,7 +468,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// Retrieve the number of elements (uncompressed) that the schunk stores.
             ///
-            /// \throws std::runtime_error if the chunk_bytes / sizeof(T) is not cleanly divisble
+            /// \throws std::runtime_error if the chunk_bytes / sizeof(T) is not cleanly divisible
             size_t chunk_elements() const
             {
                 auto _size = this->chunk_bytes();
@@ -472,7 +488,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// In all cases except for chunk_elements(num_chunks() - 1) this will return chunk_elements.
             ///
             /// \throws std::out_of_range if the index is not valid in the super-chunk.
-            /// \throws std::runtime_error if the chunk_bytes / sizeof(T) is not cleanly divisble
+            /// \throws std::runtime_error if the chunk_bytes / sizeof(T) is not cleanly divisible
             size_t chunk_elements(size_t index) const
             {
                 auto _size = this->chunk_bytes(index);
@@ -518,7 +534,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// equivalent to size() * sizeof(T)
             size_t byte_size() const noexcept
             {
-                return size() * sizeof(T);
+                return this->size() * sizeof(T);
             }
 
             size_t max_chunk_size() const noexcept
@@ -548,7 +564,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         throw std::invalid_argument(
                             std::format(
-                                "Error while validating chunk sizes; Expected all chunks to have a size equivalent to "
+                                "Error while validating chunk sizes. Expected all chunks to have a size equivalent to "
                                 "{:L} (m_chunk_size)."
                                 " However, chunk {} instead has a chunk size of {:L}. Having a size different from the "
                                 "rest of the chunks"
@@ -566,7 +582,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     throw std::runtime_error(
                         std::format(
-                            "Error while validating chunk sizes; Expected the last chunk to be at most {:L} bytes,"
+                            "Error while validating chunk sizes. Expected the last chunk to be at most {:L} bytes,"
                             " instead got {:L} bytes.",
                             this->chunk_bytes(),
                             this->chunk_bytes(this->num_chunks() - 1)));
@@ -574,11 +590,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
         protected:
-            /// \brief Deep-copy the chunk storage.
-            ///
-            /// Chunks holding device memory cannot be copy-constructed, so each one is cloned through
-            /// `clone_value` (a device-to-device memcpy for gpu chunks, a plain copy for cpu chunks).
-            /// Used by the `clone()` of the derived schunk types.
+            /// \brief Copy all chunks with `clone_value`, for the `clone()` of the derived types.
             [[nodiscard]] std::vector<std::variant<_cpu_container_type, _gpu_container_type>> clone_chunks() const
             {
                 std::vector<std::variant<_cpu_container_type, _gpu_container_type>> chunks;
@@ -596,16 +608,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             std::vector<std::variant<_cpu_container_type, _gpu_container_type>> m_chunks{};
             /// The maximum size a chunk is constrained to, in bytes. This will dictate the size of all chunks from
-            ///  0 - (this->m_chunks.size() - 1). The last chunk may be any other size smaller than or equal to this
-            ///  value.
+            /// 0 to (this->m_chunks.size() - 1). The last chunk may be any other size smaller than or equal to this
+            /// value.
             size_t m_chunk_size = s_default_chunk_bytes;
             size_t m_block_size = s_default_block_bytes;
 
             /// Validate the chunk index throwing a std::out_of_range if the index is not valid.
             void validate_chunk_index(size_t index) const
             {
-                // Deliberately not `index > m_chunks.size() - 1`: that underflows on an empty
-                // schunk and lets every index through.
                 if (index >= m_chunks.size())
                 {
                     throw std::out_of_range(
@@ -618,7 +628,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// Get the buffer size for T for the given byte size. Checks that the buffer
             /// can be divided cleanly by sizeof(T).
-            size_t get_T_buffer_size(size_t byte_size) const
+            size_t get_buffer_size(size_t byte_size) const
             {
                 if (byte_size % sizeof(T) != 0)
                 {

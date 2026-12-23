@@ -20,10 +20,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     namespace cuda
     {
         template<typename T>
-        struct lz4_compressor final : public detail::nvcomp_compressor<T, nvcomp_lz4>
+        struct lz4_compressor final : public cuda::detail::nvcomp_compressor<T, nvcomp_lz4>
         {
             lz4_compressor()
-                : detail::nvcomp_compressor<T, nvcomp_lz4>(nvcomp_api::instance().lz4())
+                : cuda::detail::nvcomp_compressor<T, nvcomp_lz4>(nvcomp_api::instance().lz4())
             {
             }
 
@@ -35,7 +35,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] compression_options default_compression_opts() const noexcept override
             {
                 auto options = nvcompBatchedLZ4CompressDefaultOpts;
-                options.data_type = detail::to_nvcomp_type<T>();
+                options.data_type = cuda::detail::to_nvcomp_type<T>();
                 return options;
             }
 

@@ -27,7 +27,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///
         /// Predicted chunks are reconstructed with cross::backward once the prediction inside of their colour group is
         /// undone, as both are the same addition.
-        class layers final : public detail::plugin_library
+        class layers final : public cuda::detail::plugin_library
         {
         public:
             static layers& instance()
@@ -57,8 +57,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 const auto device_groups = cuda_device_buffer_async<abi::layer_group>::from_host(groups, stream);
-                const auto batch = detail::make_group_batch(base, groups, device_groups, layout, stream);
-                auto costs = detail::make_costs<abi::layer_costs>(groups.size(), stream);
+                const auto batch = cuda::detail::make_group_batch(base, groups, device_groups, layout, stream);
+                auto costs = cuda::detail::make_costs<abi::layer_costs>(groups.size(), stream);
 
                 plugin_library::call(m_estimate, batch, costs.get());
                 plugin_library::call(m_select, costs.get(), flags, groups.size(), stream);

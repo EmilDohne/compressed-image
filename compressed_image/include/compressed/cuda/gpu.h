@@ -239,8 +239,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             info.total_memory = prop.totalGlobalMem;
             info.multiprocessor_count = prop.multiProcessorCount;
             info.memory_bus_width = prop.memoryBusWidth;
-            // cudaDeviceProp::memoryClockRate was removed in CUDA 13; the device attribute is the
-            // portable spelling and is still present across the toolkit majors we load.
+            // cudaDeviceProp::memoryClockRate was removed in CUDA 13. The device attribute is still present across the
+            // toolkit majors we load.
             info.memory_clock_rate = cuda_api::instance().device_attribute(cudaDevAttrMemoryClockRate, device);
             info.l2_cache_size = static_cast<size_t>(prop.l2CacheSize);
             info.integrated = prop.integrated != 0;
@@ -400,7 +400,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             template<typename Fn>
             void for_each_plugin_name(Fn&& fn)
             {
-                for (const auto& info : enums::s_filters)
+                for (const auto& info : cuda::enums::s_filters)
                 {
                     fn(info.name);
                 }
@@ -415,7 +415,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///
         /// A missing filter plugin is not an error, the pipeline skips that filter and carries on, so the
         /// only symptom is a worse compression ratio. This makes that visible. Without gather the batches copy
-        /// block by block; without cross, cross-channel prediction is off.
+        /// block by block. Without cross, cross-channel prediction is off.
         ///
         /// \note Querying forces the plugins to be loaded, which otherwise happens lazily on first
         ///       gpu use.
@@ -424,11 +424,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         inline std::map<std::string, bool> filters_available()
         {
             std::map<std::string, bool> out;
-            detail::for_each_plugin_name([&](const std::string_view name) { out[std::string(name)] = false; });
+            cuda::detail::for_each_plugin_name([&](const std::string_view name) { out[std::string(name)] = false; });
             if (build_has_gpu_support())
             {
-                detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
-                                        { out[std::string(name)] = plugin.available(); });
+                cuda::detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
+                                              { out[std::string(name)] = plugin.available(); });
             }
             return out;
         }
@@ -443,13 +443,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         inline std::map<std::string, std::optional<std::string>> library_paths()
         {
             std::map<std::string, std::optional<std::string>> out{{"cudart", std::nullopt}, {"nvcomp", std::nullopt}};
-            detail::for_each_plugin_name([&](const std::string_view name) { out[std::string(name)] = std::nullopt; });
+            cuda::detail::for_each_plugin_name([&](const std::string_view name)
+                                               { out[std::string(name)] = std::nullopt; });
             if (build_has_gpu_support())
             {
                 out["cudart"] = cuda_api::instance().library_path();
                 out["nvcomp"] = nvcomp_api::instance().library_path();
-                detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
-                                        { out[std::string(name)] = plugin.library_path(); });
+                cuda::detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
+                                              { out[std::string(name)] = plugin.library_path(); });
             }
             return out;
         }

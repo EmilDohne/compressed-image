@@ -1,3 +1,25 @@
+/*
+The kernels that store the difference of each element of an image to its 2D prediction.
+
+The predictor is the median edge detector (MED) known from JPEG-LS, which uses the elements to the left, above and above
+to the left. These are `Stride` elements apart, where a stride of 2 selects the elements of the same colour in the 2x2
+pattern of a camera sensor. Floating point values are mapped to integers of the same order first and the sign of the
+differences is folded as in residual.h.
+
+The rows of a chunk are split into strips that do not depend on each other, so they can be decompressed in parallel.
+
+This header file includes the following:
+
+predict_at
+    The prediction of a single element.
+
+predict_forward_rows, predict_backward_rows
+    Compute the differences for the rows of a strip and the inverse.
+
+predict_dispatch
+    Calls a function template with the arguments stored in the header of a chunk.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -15,22 +37,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            // ##########################################################################
-            // 2D prediction: a pass over a whole chunk run by `compress_bytes` / `decompress` outside blosc2 (blosc2
-            // filters only see one block), whose folded residuals blosc2 then stores with `residual`'s raw bit planes.
-            // MED / LOCO-I from the left, upper and upper-left neighbours `Stride` apart (2: the same colour of a Bayer
-            // mosaic), in the fmap domain for floats. The vertical prediction restarts every `s_predict_strip_rows`
-            // rows (the first `Stride` rows of a strip predict from the left only), so strips decode in parallel; that
-            // cost nothing in the lab (1024 mosaics, every cpu codec within +-0.3%). The chunk header records it in the
-            // meta bytes of the unused filter slots (see `s_predict_meta`), which blosc2 ignores, under
-            // `s_planes_filter_id`.
-            // ##########################################################################
-
+            /// The number of rows in a strip. The first ones of a strip are only predicted from the left.
             constexpr size_t s_predict_strip_rows = 64;
 
-            /// MED / LOCO-I: min(w, n) if nw >= max(w, n), max(w, n) if nw <= min(w, n), else w + n - nw (which then
-            /// lies between them, so the modular sum is exact). Written as selects: branch-free scalar, and the forward
-            /// row loop vectorizes.
+            /// The median edge detector.
+            ///
+            /// This is min(w, n) if nw >= max(w, n), max(w, n) if nw <= min(w, n) and w + n - nw otherwise.
+            ///
+            /// \param w  The element to the left.
+            /// \param n  The element above.
+            /// \param nw The element above to the left.
             template<typename U>
             inline U med_predict(const U w, const U n, const U nw)
             {
@@ -41,7 +57,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return nw <= lo ? hi : upper;
             }
 
-            /// The prediction of element `i` (row `r` of its strip, column `c`) from the mapped values `m`.
+            /// The prediction of a single element.
+            ///
+            /// \param m         Returns the mapped value of an element by its index.
+            /// \param i         The index of the element.
+            /// \param width     The number of elements in a row.
+            /// \param strip_row The row of the element within its strip.
+            /// \param c         The column of the element.
             template<typename U, size_t Stride, typename Map>
             inline U predict_at(
                 const Map& m,
@@ -61,8 +83,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return med_predict<U>(m(i - Stride), m(i - Stride * width), m(i - Stride * width - Stride));
             }
 
-            /// Residuals of the rows [row_begin, row_end) of the `n` elements at `src` (rows of `width`, counted from
-            /// the chunk start; `row_begin` a multiple of `s_predict_strip_rows`).
+            /// Compute the differences for some rows of a chunk.
+            ///
+            /// \param src       The elements of the chunk.
+            /// \param dest      The differences for the chunk, must not overlap with `src`.
+            /// \param n         The number of elements in the chunk.
+            /// \param width     The number of elements in a row.
+            /// \param row_begin The first row, a multiple of `s_predict_strip_rows`.
+            /// \param row_end   The row after the last one.
             template<typename U, bool Fmap, bool Signmag, size_t Stride>
             void predict_forward_rows(
                 const U* src,
@@ -97,8 +125,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         out[c] = fold<U, Signmag>(static_cast<U>(m(row[c]) - m(up[c])));
                     }
-                    // Restrict-qualified so the compiler vectorizes the loop (src and dest never overlap); it does not
-                    // for bytes (promotion to int), so those take SSE2 16 at a time.
+                    // Compilers vectorize the loop below for all types but bytes, which are done explicitly.
                     const U* __restrict cur = row;
                     const U* __restrict above = up;
                     U* __restrict res = out;
@@ -138,11 +165,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
 #if defined(COMPRESSED_RESIDUAL_AVX2)
 #if defined(__GNUC__)
-// std::array<__m128i, N> drops __m128i's alignment attribute from the template argument; the arrays live in registers.
+// gcc warns that std::array<__m128i, N> ignores the alignment of __m128i, which is not needed here.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wignored-attributes"
 #endif
-            /// SSE4.1 operations on 16-byte vectors of U (1, 2 or 4 bytes) for `med_backward_simd`.
+            /// The SSE4.1 operations for elements of 8, 16 and 32 bits.
             template<typename U>
             struct med_lanes;
 
@@ -284,7 +311,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            /// Transpose L x L elements held in L vectors: log2(L) rounds of interleaving vector i with i + L / 2.
+            /// Transpose the matrix that has the vectors as its rows.
             template<typename U>
             COMPRESSED_AVX2_INLINE void transpose_lanes(std::array<__m128i, 16 / sizeof(U)>& v)
             {
@@ -302,14 +329,18 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// \brief The MED inverse of 16 / sizeof(U) rows at once, one row per lane: lane k works `k` columns behind
-            /// lane k - 1, so at each step every lane's left, upper and upper-left neighbours are already decoded (the
-            /// upper ones come from lane k - Stride a step or `Stride` steps earlier, lane < Stride's from `above`).
+            /// \brief Add the predictions to several rows at once, with one row in each element of the vectors.
             ///
-            /// Decodes columns [first, last) of the skewed tile range in place (mapped domain), tiles of `lanes` steps:
-            /// residuals are loaded row-wise and transposed so a vector is one step. Lane k's row is `rows[k]`;
-            /// `above[i]` is the row Stride - i above row 0. Requires first >= lanes - 1 + Stride and every row decoded
-            /// left of the skew; returns the first step not done.
+            /// The row k is processed k columns behind the first one, so the elements it is predicted from are always
+            /// known. In the step t this computes the column t - k of the row k. The columns before `first` - k have to
+            /// be done already.
+            ///
+            /// \param rows  The rows, which are modified in place and stay mapped.
+            /// \param above The `Stride` rows above the first one.
+            /// \param first The first step, at least 16 / sizeof(U) - 1 + Stride.
+            /// \param width The number of elements in a row.
+            ///
+            /// \return The first step that was not done.
             template<typename U, bool Signmag, size_t Stride>
             COMPRESSED_AVX2_TARGET size_t med_backward_simd(
                 const std::array<U*, 16 / sizeof(U)>& rows,
@@ -329,7 +360,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     return _mm_loadu_si128(reinterpret_cast<const __m128i*>(v.data()));
                 };
-                // History of the last Stride steps: values (the left neighbours) and north vectors (the upper-left).
+                // The results of the last `Stride` steps, which are the elements to the left, and those above them.
                 std::array<__m128i, Stride> values{};
                 std::array<__m128i, Stride> norths{};
                 for (size_t j = 0; j < Stride; ++j)
@@ -390,7 +421,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return t0;
             }
 
-            /// AVX2 operations on 32-byte vectors of U for `med_backward_avx2`.
+            /// The AVX2 operations for elements of 8, 16 and 32 bits.
             template<typename U>
             struct med_lanes256;
 
@@ -429,7 +460,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     return _mm256_and_si256(_mm256_srli_epi16(a, 1), _mm256_set1_epi8(0x7f));
                 }
-                /// MED as min(lo + (hi - nw), hi) in saturating arithmetic: the exact LOCO-I select with a 4-op chain.
+                /// The same as `med_predict` but with saturating arithmetic, where it is min(lo + (hi - nw), hi).
                 COMPRESSED_AVX2_INLINE static __m256i med(const __m256i w, const __m256i n, const __m256i nw)
                 {
                     const __m256i lo = _mm256_min_epu8(w, n);
@@ -473,7 +504,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     return _mm256_srli_epi16(a, 1);
                 }
-                /// MED as min(lo + (hi - nw), hi) in saturating arithmetic: the exact LOCO-I select with a 4-op chain.
+                /// The same as `med_predict` but with saturating arithmetic, where it is min(lo + (hi - nw), hi).
                 COMPRESSED_AVX2_INLINE static __m256i med(const __m256i w, const __m256i n, const __m256i nw)
                 {
                     const __m256i lo = _mm256_min_epu16(w, n);
@@ -527,12 +558,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            /// The rows of `med_backward_avx2` per 128-bit half (and steps per tile).
+            /// The number of elements in half of a vector.
             template<typename U>
             constexpr size_t s_med_half = 16 / sizeof(U);
 
-            /// One step of `med_backward_avx2` (step t, history `value` / `north` of step t - Stride): returns the
-            /// decoded values of the step's lanes from their residual codes.
+            /// Compute a single step of `med_backward_avx2`.
+            ///
+            /// \param value The result of the step t - Stride, which is replaced by that of this one.
+            /// \param north The elements above those of `value`, which are replaced as well.
+            /// \param code  The folded differences.
+            /// \param above The `Stride` rows above the first one.
+            /// \param t     The index of the step.
+            /// \param head  Whether any row is still within its first columns, which are predicted from above.
+            /// \param iota  The index of each element in the vector.
+            ///
+            /// \return The same as `value`.
             template<typename U, bool Signmag, size_t Stride>
             COMPRESSED_AVX2_INLINE __m256i med_step_avx2(
                 __m256i& value,
@@ -559,7 +599,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 __m256i diagonal = north;
                 if (head)
                 {
-                    // Lanes at column < Stride (k > t - Stride) predict from north: MED(n, n, n) = n.
+                    // The first columns are predicted from above, which is the median if all three are the same.
                     const __m256i first_columns =
                         ops::gt(iota, ops::set1(static_cast<int>(t) - static_cast<int>(Stride)));
                     left = _mm256_blendv_epi8(left, up, first_columns);
@@ -580,15 +620,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return value;
             }
 
-            /// \brief `med_backward_simd` on 256-bit vectors, 32 / sizeof(U) rows at once, and over every column: the
-            /// skew's ragged edges run in the vector loop too (the scalar edges were as costly as the vectors on
-            /// 1-2 K-wide rows). Each half of the rows is transposed with the 128-bit `transpose_lanes`.
+            /// \brief The same as `med_backward_simd` for twice as many rows and including all columns.
             ///
-            /// Lanes left of their row's start or right of its end compute garbage that no valid lane reads (columns <
-            /// Stride take the north value, as `predict_at` does), and edge tiles store only their valid columns. Loads
-            /// and blended stores reach up to `lanes` columns before a row and `lanes + half` after it, so every row
-            /// pointer needs that much memory around it that no other thread writes and that is not changed between a
-            /// tile's load and store: the rows of one strip, padded scratch rows for the last and the spare lanes.
+            /// \param rows  The rows, which are modified in place and stay mapped.
+            /// \param above The `Stride` rows above the first one.
+            /// \param width The number of elements in a row.
+            ///
+            /// \note This accesses up to 32 / sizeof(U) elements before a row and 48 / sizeof(U) after it. Their values
+            ///       do not change, but no other thread may write to them.
             template<typename U, bool Signmag, size_t Stride>
             COMPRESSED_AVX2_TARGET void med_backward_avx2(
                 const std::array<U*, 32 / sizeof(U)>& rows,
@@ -605,7 +644,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     iota_values[k] = static_cast<U>(k);
                 }
                 const __m256i iota = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(iota_values.data()));
-                // 16 zero bytes, 16 set, 16 zero: windows of it mask the valid columns of an edge tile's row.
+                // Loading from an offset into this gives a mask for the columns that are within a row.
                 alignas(16) static constexpr std::array<uint8_t, 48> window = {
                     0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
                     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -631,8 +670,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     transpose_lanes<U>(low);
                     transpose_lanes<U>(high);
                     const bool head = t0 < head_steps;
-                    // Unrolled by Stride with the history in named locals: indexing an array of them by `j % Stride`
-                    // kept the dependency chain in memory (store-forwarding on every step).
+                    // Two variables instead of an array keep the results of the last steps in registers, which is
+                    // faster.
                     for (size_t j = 0; j < half; j += Stride)
                     {
                         {
@@ -668,7 +707,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         U* p = at(rows[k], t0, k);
                         if (edge)
                         {
-                            // Valid elements e of this row: 0 <= t0 - k + e < width.
+                            // Only store the columns that are within the row.
                             const auto clamp = [](const ptrdiff_t x)
                             { return std::clamp<ptrdiff_t>(x, 0, static_cast<ptrdiff_t>(half)); };
                             const ptrdiff_t lo = clamp(static_cast<ptrdiff_t>(k) - static_cast<ptrdiff_t>(t0)) *
@@ -679,8 +718,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(window.data() + 16 - lo));
                             const __m128i to =
                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(window.data() + 32 - hi));
-                            // SSE2 select (the mask bytes are 0 or 0xFF): a lambda does not inherit the avx2 target on
-                            // gcc / clang, so `_mm_blendv_epi8` would not compile here.
+                            // This has to be SSE2 as gcc and clang do not apply the target attribute to a lambda.
                             const __m128i mask = _mm_and_si128(from, to);
                             v = _mm_or_si128(_mm_and_si128(mask, v), _mm_andnot_si128(mask, original));
                         }
@@ -698,10 +736,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 #endif
 #endif
 
-            /// Inverse of `predict_forward_rows`, in place (`data` holds the residuals of the rows). Decodes in the
-            /// mapped domain, then unmaps the rows, so `row_begin` must start a strip (`s_predict_strip_rows`). Each
-            /// pixel depends on its left neighbour, so a row is one dependency chain; 4 rows run interleaved, each 2
-            /// columns behind the one above, to keep several chains in flight.
+            /// The inverse of `predict_forward_rows`.
+            ///
+            /// \param data      The differences for the chunk, which are replaced by the elements.
+            /// \param n         The number of elements in the chunk.
+            /// \param width     The number of elements in a row.
+            /// \param row_begin The first row, a multiple of `s_predict_strip_rows`.
+            /// \param row_end   The row after the last one.
             template<typename U, bool Fmap, bool Signmag, size_t Stride>
             void predict_backward_rows(
                 U* data,
@@ -713,7 +754,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 constexpr size_t rows_per_group = 4;
                 constexpr size_t lag = 2;
                 const auto row_count = [&](const size_t r) { return std::min(n, (r + 1) * width) - r * width; };
-                // One row on its own: first rows of a strip (left only), partial rows, leftover rows.
+                // A single row, for the first rows of a strip and those that do not fill a group.
                 const auto serial_row = [&](const size_t r)
                 {
                     U* row = data + r * width;
@@ -738,7 +779,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             unfold<U, Signmag>(row[c]) + med_predict<U>(row[c - Stride], up[c], up[c - Stride]));
                     }
                 };
-                // `rows_per_group` full rows that all predict from above, row k `k * lag` columns behind row 0.
+                // Several whole rows at once. Each element depends on the one to its left, so interleaving the rows is
+                // faster than one after the other. The row k is k * lag columns behind the first one.
                 const auto group = [&](const size_t r)
                 {
                     std::array<std::array<U, Stride>, rows_per_group> left{};
@@ -764,11 +806,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     }
-                    // Unrolled over the rows with constant indices, so each row's left neighbours stay in registers.
+                    // Constant indices keep the elements to the left in registers.
                     std::array<U*, rows_per_group> rows{};
                     for (size_t k = 0; k < rows_per_group; ++k)
                     {
-                        // Shifted so index t is the row's column t - k * lag.
+                        // The index t is the column t - k * lag of the row.
                         rows[k] = data + (r + k) * width - k * lag;
                     }
                     const auto steady_step = [&]<size_t... K>(std::index_sequence<K...>, const size_t t)
@@ -803,23 +845,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 };
 #if defined(COMPRESSED_RESIDUAL_AVX2)
-                // SIMD: one row per lane, `lanes` rows at once (fewer at a strip's end: the spare lanes run on a
-                // scratch row and are discarded). Columns left of the skew and right of the last whole tile go scalar.
+                // With SSE4.1, `lanes` rows are processed at once. If there are fewer, the others are done on a row
+                // whose result is not used. The first and last columns are done one by one.
                 constexpr size_t lanes = 16 / sizeof(U);
                 constexpr size_t first = lanes - 1 + Stride;
                 const bool simd = has_avx2() && width >= first + lanes;
-                // ponytail: one scratch row per thread for the spare lanes, kept for the process.
                 thread_local std::vector<U> spare;
                 if (simd && spare.size() < width)
                 {
                     spare.resize(width);
                 }
-                // AVX2: twice the lanes, every column in vectors. The last row of a group decodes in a padded copy (its
-                // tail tiles would touch the next row, which may be another strip's), the spare lanes in a padded row.
+                // With AVX2 this is `wide` rows and includes all columns. As this accesses elements outside of a row,
+                // the last one is copied. Those after it may belong to another strip.
                 constexpr size_t wide = 2 * s_med_half<U>;
                 constexpr size_t pad = wide + 2 * s_med_half<U>;
                 const bool avx2 = simd && width >= 2 * wide + s_med_half<U>;
-                // ponytail: two padded scratch rows per thread, kept for the process.
                 thread_local std::vector<U> wide_spare;
                 thread_local std::vector<U> wide_last;
                 if (avx2 && wide_spare.size() < width + 2 * pad)
@@ -935,12 +975,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// Runs `run.template operator()<U, Fmap, Signmag, Stride>()` for a `residual` meta byte (see
-            /// `meta_dispatch`) and a predictor; false if either is unknown.
+            /// Call `run.template operator()<U, Fmap, Signmag, Stride>()` with the arguments for the meta byte of the
+            /// residual filter and the predictor.
+            ///
+            /// \return false without calling it if either is not known.
             template<typename Run>
             bool predict_dispatch(const uint8_t meta, const uint8_t predictor, Run&& run)
             {
-                if (predictor != 1 && predictor != 2)
+                if (predictor != s_predict_med && predictor != s_predict_bayer)
                 {
                     return false;
                 }
@@ -948,7 +990,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     meta,
                     [&]<typename U, bool Fmap, bool Signmag>()
                     {
-                        if (predictor == 1)
+                        if (predictor == s_predict_med)
                         {
                             run.template operator()<U, Fmap, Signmag, 1>();
                         }

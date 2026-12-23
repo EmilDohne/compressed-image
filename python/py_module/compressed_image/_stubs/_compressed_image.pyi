@@ -5,15 +5,13 @@ import numpy
 import numpy.typing
 import typing
 
-# The `cuda` submodule is created by pybind11 and so has no source file of its own; its stub
-# is hand-written alongside this one.
 from . import cuda as cuda
 
 __all__ = ['Codec', 'Levels', 'Channel', 'Image', 'cuda', 'clear_scratch_pool', 'scratch_pool_cached_bytes',
            'scratch_pool_cached_buffers', 'get_codec_defaults']
 
 
-# (x, y, width, height) in pixels: the columns [x, x + width) of the rows [y, y + height).
+# (x, y, width, height) in pixels.
 _Region: typing.TypeAlias = tuple[typing.SupportsInt, typing.SupportsInt, typing.SupportsInt, typing.SupportsInt]
 
 
@@ -159,11 +157,11 @@ class Channel:
 
     @property
     def chunks(self) -> tuple[int, int]:
-        """(rows per chunk, width): the decode unit; ``dask.array.from_array(channel)`` aligns to it."""
+        """The (rows, columns) of a chunk, which ``dask.array.from_array(channel)`` uses for its own chunks."""
         ...
 
     def __getitem__(self, key: typing.Any) -> numpy.ndarray:
-        """numpy basic indexing over (y, x): only the chunks the slice touches are decompressed."""
+        """numpy basic indexing over (y, x). Only the chunks the slice touches are decompressed."""
         ...
 
     @property
@@ -217,7 +215,7 @@ class Channel:
         ...
 
     def get_decompressed(self, *, region: _Region | None = None) -> numpy.ndarray:
-        """The channel, or only `region` of it (decompressing just the chunks it overlaps), as a (height, width) array."""
+        """The channel, or only `region` of it, as a (height, width) array."""
         ...
 
     @staticmethod
@@ -231,7 +229,7 @@ class Channel:
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
     ) -> Channel:
-        """Compress a channel from a CUDA array (any __cuda_array_interface__ object: CuPy, PyTorch, Numba)."""
+        """Compress a channel from a CUDA array (any __cuda_array_interface__ object, such as CuPy, PyTorch and Numba)."""
         ...
 
     def decompress_into(self, out: typing.Any, *, region: _Region | None = None) -> None:
@@ -243,7 +241,7 @@ class Channel:
 
     @property
     def tile(self) -> tuple[int, int] | None:
-        """``(tile_width, tile_height)`` if the chunks are tiles, else None (runs of whole scanlines)."""
+        """``(tile_width, tile_height)`` if the chunks are tiles, or None if they are consecutive scanlines."""
 
     def update_nthreads(self, nthreads: typing.SupportsInt) -> None:
         ...
@@ -348,7 +346,7 @@ class Image:
 
     @typing.overload
     def __getitem__(self, key: tuple[typing.Any, ...]) -> numpy.ndarray:
-        """``image[channels, y, x]``: channels a name, index, list or slice; returns (C, H, W) or (H, W)."""
+        """``image[channels, y, x]`` as (C, H, W), or (H, W) for a single channel name or index."""
         ...
 
     def __contains__(self, name: str) -> bool:
@@ -435,16 +433,16 @@ class Image:
         scale: typing.SupportsInt = 1,
     ) -> list[numpy.ndarray]:
         """Every channel (or the logical indices `channels`, in that order), or only `region` of it, as (height, width)
-        arrays; downsampled by `scale` (a power of two) from the stored levels."""
+        arrays downsampled by `scale` (a power of two)."""
         ...
 
     def build_levels(self, mode: Levels = ...) -> None:
-        """Store downsampled levels (sparse: 4x, 16x, 64x ...) for fast reads with `get_decompressed(scale=...)`."""
+        """Store downsampled levels for fast reads with `get_decompressed(scale=...)`."""
         ...
 
     @property
     def level_scales(self) -> list[int]:
-        """The scales of the stored levels, ascending; empty without levels."""
+        """The scales of the stored levels in ascending order. Empty without levels."""
         ...
 
     @staticmethod
@@ -480,7 +478,7 @@ class Image:
 
 
 def get_codec_defaults(codec: Codec) -> dict[str, int]:
-    """The block size, chunk size and compression level a codec uses when they are not passed: keys ``block_bytes``, ``chunk_bytes``, ``level``."""
+    """The block size, chunk size and compression level a codec uses when they are not passed, as ``block_bytes``, ``chunk_bytes`` and ``level``."""
     ...
 
 

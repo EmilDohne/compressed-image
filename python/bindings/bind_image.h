@@ -12,7 +12,8 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    void bind_compressed_image(py::module_& m)
+    /// \brief Bind the `Image` class.
+    inline void bind_compressed_image(py::module_& m)
     {
         py::class_<compressed_py::dynamic_image, std::shared_ptr<compressed_py::dynamic_image>>(m, "Image", R"doc(
 A dynamically-typed compressed image composed of multiple channels, supporting
@@ -59,7 +60,7 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                 py::arg("predict_layers") = false,
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
-into compressed_image.Channel instances. The compresion settings can be controlled with 
+into compressed_image.Channel instances. The compression settings can be controlled with 
 the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
 
 :param dtype: The dtype of the image data.
@@ -86,8 +87,8 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                    
                    These defaults are tuned for good performance on a wide range of systems.
 :param levels: Downsampled levels to build while compressing, for fast reads with ``get_decompressed(scale=...)``.
-                   ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes); with a gpu codec they are reduced on
-                   the gpu inside the compression. Default ``Levels.none``; see also `build_levels`.
+                   ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes). The default is ``Levels.none``, see
+                   also `build_levels`.
 :param cross_channel: See `read`.
 :param predict_layers: See `read`.
             )doc")
@@ -125,7 +126,7 @@ with the image metadata.
 :param filepath: The path to the image file, this must be in a format supported by OpenImageIO.
 :param subimage: The subimage within the image to read. Only relevant for a couple of formats such
                  as tiff or exr. If you need to find out how to read the subimage information from
-                 an image please refer to the docs for OpneImageIO.
+                 an image please refer to the docs for OpenImageIO.
 :param channel_names: The names of the channels to read, in any order (the image keeps the file's order). None
                       (default) reads every channel. Exclusive with `channel_indices`.
 :param channel_indices: The indices of the channels to read. Exclusive with `channel_names`.
@@ -147,16 +148,16 @@ with the image metadata.
 
                    These defaults are tuned for good performance on a wide range of systems.
 :param levels: Downsampled levels to build while compressing, for fast reads with ``get_decompressed(scale=...)``.
-                   ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes); with a gpu codec they are reduced on
-                   the gpu inside the compression. Default ``Levels.none``; see also `build_levels`.
+                   ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes). The default is ``Levels.none``, see
+                   also `build_levels`.
 :param cross_channel: Predict the R, G, B (or X, Y, Z) channels of a layer from each other where that compresses
-                      better, chosen per chunk: gpu codecs, and cpu codecs for untiled images built from host memory or
-                      read from files. Decoding such a channel on its own then also decodes the channels it is predicted
-                      from. None (default): on, except for cascaded_gpu.
-:param predict_layers: gpu codecs with cross_channel only, opt-in (default False): also predict the R, G, B channels of
-                       every other layer (render pass) from the beauty's where that compresses better, chosen per chunk.
-                       Decoding such a channel on its own then also decodes its beauty channel; chunks edited later are
-                       compressed without it.
+                      better, chosen per chunk. Decompressing such a channel on its own also decompresses the channels it
+                      is predicted from. For cpu codecs this only applies to untiled images from host memory or files.
+                      None (default) enables this for all codecs except cascaded_gpu.
+:param predict_layers: Also predict the R, G, B channels of every other layer (render pass) from those of the beauty
+                       where that compresses better, chosen per chunk. Decompressing such a channel on its own also
+                       decompresses its beauty channel. This needs a gpu codec and cross_channel, and chunks that are
+                       modified later do not use it. The default is False.
             )doc")
 
             .def_static(
@@ -184,12 +185,12 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param data: The encoded image bytes.
 :param format: Format/extension hint used to pick the OpenImageIO reader, e.g. "exr" or "png".
 :param subimage: The subimage within the image to read.
-:param channel_names: Channels to read; None (default) reads every channel of the subimage.
+:param channel_names: The names of the channels to read. None (default) reads every channel of the subimage.
 :param channel_indices: The indices of the channels to read. Exclusive with `channel_names`.
 :param codec: Compression codec (default: lz4).
 :param level: Compression level (default: None, the codec's tuned default).
-:param block_bytes: Block size for compression (None: the codec's tuned default).
-:param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
+:param block_bytes: Block size for compression (the codec's tuned default if None).
+:param chunk_bytes: Chunk size for compression (the codec's tuned default if None).
 :param levels: Downsampled levels to build while compressing, see `read`.
 :param cross_channel: See `read`.
 :param predict_layers: See `read`.
@@ -214,7 +215,7 @@ recommended method for extracting the files' dtype from an image.
                 R"doc(
 Extract all the dtypes from a given image file without having to read the whole image. This is the 
 recommended method for extracting the files' dtype from an image. This will either extract a list of all dtypes
-of the image with each entry corresponding to the a channel or a list of a single value with the dtype for
+of the image with each entry corresponding to a channel or a list of a single value with the dtype for
 the whole image if the image does not have per-channel dtypes.
 
 So in an image with these channels
@@ -263,7 +264,7 @@ Add a channel to the image from the given uncompressed data. Compresses it and s
 :param block_bytes: The block size used internally. None (default) uses the image's block size (the codec's
                    tuned default if the image has no channels yet).
 :param chunk_bytes: Chunk size used internally. None (default) uses the image's chunk size (the codec's tuned
-                   default if the image has no channels yet); all channels of an image must share one chunk size.
+                   default if the image has no channels yet). All channels of an image must share one chunk size.
             )doc")
 
             .def(
@@ -274,8 +275,7 @@ Add a channel to the image from the given uncompressed data. Compresses it and s
                 py::arg("name") = std::nullopt,
                 R"doc(
 Add an existing compressed_image.Channel to the image. A cheap copy of the channel is stored (only
-the compressed bytes are copied, no decompress/recompress), so the source channel remains valid and
-independent.
+the compressed bytes are copied), so the source channel remains valid and independent.
 
 The channel's dtype must match the image's dtype, and its dimensions must match the rest of the image.
 Together with `extract_channel` this is the recommended way to move a channel from one image to another:
@@ -301,7 +301,6 @@ Remove the channel by name or index.
                 "__getitem__",
                 [](std::shared_ptr<compressed_py::dynamic_image>& self, std::variant<std::string, size_t> key)
                 {
-                    // A name that is not there is a KeyError, like a dict; a bad index stays an IndexError.
                     if (std::holds_alternative<size_t>(key))
                     {
                         return self->channel(std::get<size_t>(key));
@@ -377,7 +376,7 @@ directly but modifying the list will not update the channels of the image. To ad
                 py::arg("indices"),
                 R"doc(
 Retrieve a subset of channels by their logical indices, returned in the requested order. The indices must all be
-valid or a IndexError is raised.
+valid or an IndexError is raised.
 
 :param indices: The indices of the channels to retrieve.
 :returns: The requested channels. These alias the image and may be modified in-place.
@@ -389,7 +388,7 @@ valid or a IndexError is raised.
                 py::arg("names"),
                 R"doc(
 Retrieve a subset of channels by their names, returned in the requested order. The names must all be valid or a
-IndexError is raised.
+KeyError is raised.
 
 :param names: The names of the channels to retrieve.
 :returns: The requested channels. These alias the image and may be modified in-place.
@@ -418,12 +417,13 @@ which discards the channel, this hands ownership of the (still compressed) chann
 Retrieve all the channels, or a region of them, as a list of 2D ``(height, width)`` numpy.ndarrays. These are
 guaranteed to be in the same order as the underlying channels so it is safe to access these by their logical index.
 
-:param region: ``(x, y, width, height)`` in pixels: only the chunks this region overlaps are decompressed. None
+:param region: The region ``(x, y, width, height)`` in pixels. Only the chunks it overlaps are decompressed. None
     (default) decompresses everything.
-:param channels: Logical channel indices to decompress, in the order to return them. None (default): every channel.
-:param scale: A power of two: return the region downsampled by it, each array ``ceil((x + width) / scale) - x // scale``
-    wide (likewise high). Read from the finest stored level at or below the scale (see `build_levels`) and reduced the
-    rest of the way: IDs, cryptomatte ranks and depth take the top-left pixel, everything else the mean.
+:param channels: Logical channel indices to decompress, in the order to return them. None (default) decompresses every
+    channel.
+:param scale: The power of two to downsample the region by. Each array is ``ceil((x + width) / scale) - x // scale``
+    wide, and the height is computed in the same way. The closest stored level is downsampled further if needed (see
+    `build_levels`), using the top-left pixel for IDs, cryptomatte ranks and depth and the mean for everything else.
 :raises IndexError: if the region exceeds the image.
 :raises ValueError: if scale is not a power of two.
             )doc")
@@ -433,15 +433,16 @@ guaranteed to be in the same order as the underlying channels so it is safe to a
                 &compressed_py::dynamic_image::build_levels,
                 py::arg("mode") = compressed::enums::levels::sparse,
                 R"doc(
-Store downsampled levels of every channel for fast reads with ``get_decompressed(scale=...)``: ``Levels.sparse``
-(4x, 16x, 64x ...) or ``Levels.full`` (every power of two), until the coarsest fits 256 pixels. Decodes the whole image
-on the host; passing ``levels=`` when reading or constructing builds them during compression instead.
+Store downsampled levels of every channel for fast reads with ``get_decompressed(scale=...)``. This is either
+``Levels.sparse`` (4x, 16x, 64x ...) or ``Levels.full`` (every power of two), until the smallest one fits into 256 pixels.
+
+This decompresses the whole image. Passing ``levels=`` when reading or constructing an image is faster.
             )doc")
 
             .def_property_readonly(
                 "level_scales",
                 &compressed_py::dynamic_image::level_scales,
-                R"doc(The scales of the stored levels, ascending (e.g. ``[4, 16, 64]``); empty without levels.)doc")
+                R"doc(The scales of the stored levels, ascending (e.g. ``[4, 16, 64]``). Empty without levels.)doc")
 
             .def_static(
                 "from_cuda",
@@ -456,9 +457,9 @@ on the host; passing ``levels=`` when reading or constructing builds them during
                 py::arg("cross_channel") = py::none(),
                 py::arg("predict_layers") = false,
                 R"doc(
-Construct an image by compressing channels straight from GPU memory: one 2D ``(height, width)`` CuPy array,
-PyTorch cuda tensor or other ``__cuda_array_interface__`` object per channel, all with the same dtype and shape.
-With a gpu codec every channel is compressed on the device in batched calls and never leaves it.
+Construct an image by compressing channels straight from GPU memory. Each channel is a 2D ``(height, width)`` CuPy
+array, PyTorch cuda tensor or other ``__cuda_array_interface__`` object, all with the same dtype and shape. With a gpu
+codec the data never leaves the device.
 
 :param arrays: The CUDA arrays, one per channel.
 :param channel_names: Optional names, one per channel.
@@ -475,20 +476,20 @@ With a gpu codec every channel is compressed on the device in batched calls and 
                 py::kw_only(),
                 py::arg("region") = py::none(),
                 R"doc(
-Decompress every channel into preallocated arrays, one per channel (channel order), each with the image's dtype and
-``width * height`` elements. Either all numpy arrays (C-contiguous, writeable) or all CUDA arrays (CuPy, PyTorch
-cuda tensors or other ``__cuda_array_interface__`` objects). Gpu-compressed channels are decompressed in batched
-calls; into CUDA arrays they never touch the host.
+Decompress every channel into preallocated arrays, one per channel, each with the image's dtype and
+``width * height`` elements. These are either all C-contiguous and writeable numpy arrays or all CUDA arrays, such as
+CuPy arrays, PyTorch cuda tensors or other ``__cuda_array_interface__`` objects. Data that is compressed with a gpu
+codec is not copied to the host for CUDA arrays.
 
-Reusing the same numpy arrays across calls is the fastest way to decompress to host memory: nothing is allocated
-and no memory is touched for the first time. The GIL is released while decompressing.
+Reusing the same numpy arrays across calls is the fastest way to decompress to host memory. The GIL is released
+while decompressing.
 
-With CUDA arrays that all name the same stream the call is asynchronous on it; otherwise it returns once every
-array is ready.
+If all CUDA arrays have the same stream the call is asynchronous on it. Otherwise it returns once every array is
+ready.
 
 :param outs: The arrays to write into, one per channel.
-:param region: ``(x, y, width, height)``: only decompress this region of every channel, each array then holding
-    ``width * height`` elements row by row. None (default): the whole image.
+:param region: The region ``(x, y, width, height)`` to decompress of every channel. None (default) decompresses the
+    whole image.
 :raises IndexError: if the region exceeds the image.
             )doc")
 
@@ -497,7 +498,7 @@ array is ready.
                 &compressed_py::dynamic_image::channel_index,
                 py::arg("channelname"),
                 R"doc(
-Return the index of a channel by its name, raising an IndexError if the name is not valid.
+Return the index of a channel by its name, raising a KeyError if the name is not valid.
             )doc")
 
             .def(
@@ -510,7 +511,7 @@ Write the image to disk via OpenImageIO. The output format is inferred from the 
 
 All channels are decompressed, interleaved and written in a single pass, so peak memory use is
 roughly the size of the full uncompressed image. Channel names (if set) and simple scalar metadata
-(str / int / float entries from `get_metadata()`) are written to the file; array-valued metadata is
+(str / int / float entries from `get_metadata()`) are written to the file. Array-valued metadata is
 not currently written back.
 
 :param filepath: The destination path (str or os.PathLike). Its extension selects the output format.
@@ -587,7 +588,7 @@ assigned to them on creation. This is always guaranteed however to be either emp
                 "set_channel_names",
                 py::overload_cast<std::vector<std::string>>(&compressed_py::dynamic_image::channel_names),
                 R"doc(
-Set the channel names, the names of these may be whatever you wish the to be, the only restriction is that the length of this
+Set the channel names, the names of these may be whatever you wish them to be, the only restriction is that the length of this
 list must be == len(channel).
             )doc")
 
@@ -634,12 +635,7 @@ the image metadata which will store additional information.
                 "__iter__",
                 [](const std::shared_ptr<compressed_py::dynamic_image>& self)
                 {
-                    // Materialise the channels into a python list and iterate that; the list keeps the
-                    // aliasing channel handles (and therefore the image) alive for the iterator's lifetime.
-                    //
-                    // Deliberately no py::keep_alive<0, 1>: the ownership above already covers it, and the
-                    // returned object is a builtin list_iterator, which cannot be weak-referenced - pybind11
-                    // implements keep_alive via a weakref and would raise TypeError on every iteration.
+                    // The channels keep the image alive. py::keep_alive does not support list iterators.
                     return py::iter(py::cast(self->channels()));
                 },
                 R"doc(

@@ -1,9 +1,9 @@
-"""numpy-style slicing of Channel and Image: ``channel[y0:y1, x0:x1]``, ``image["R", y0:y1, x0:x1]``,
+"""
+numpy-style slicing of Channel and Image, such as ``channel[y0:y1, x0:x1]``, ``image["R", y0:y1, x0:x1]`` and
 ``image[["R", "G", "B"], y0:y1, x0:x1]`` (C, H, W). Only the chunks the slice touches are decompressed.
 
-Semantics follow numpy basic indexing: slice bounds are clamped, negative indices count from the end, an integer drops
-its axis and raises IndexError when out of range, steps (also negative) are applied to the decoded bounding box.
-There is deliberately no ``__array__``: ``np.asarray(channel)`` must not silently decompress gigabytes.
+This follows the basic indexing of numpy. There is no ``__array__``, as ``np.asarray(channel)`` would decompress the whole
+channel.
 """
 import operator
 
@@ -11,7 +11,7 @@ import numpy as np
 
 
 def _axis(key, n):
-    """(range of indices, drop axis) for one numpy basic-index key over an axis of length n."""
+    """The indices that `key` selects from an axis of length n, and whether it removes the axis."""
     if isinstance(key, slice):
         return range(*key.indices(n)), False
     i = operator.index(key)
@@ -26,7 +26,7 @@ def _bbox(r):
 
 
 def _pick(array, r, lo, axis):
-    """Apply a range's step to the decoded bounding box starting at lo (no copy for step 1)."""
+    """Select the indices r from an array that starts at the index lo."""
     if r.step == 1 or len(r) <= 1:
         return array
     return np.take(array, np.asarray(r) - lo, axis=axis)
@@ -56,7 +56,7 @@ def _channel_getitem(self, key):
 
 
 def _channel_chunks(self):
-    """(rows, columns) of a chunk: the decode unit, so ``dask.array.from_array(channel)`` aligns to it on its own."""
+    """The (rows, columns) of a chunk, which ``dask.array.from_array(channel)`` uses for its own chunks."""
     if self.tile is not None:
         return (min(self.height, self.tile[1]), min(self.width, self.tile[0]))
     return (max(1, min(self.height, self.chunk_elems() // max(1, self.width))), self.width)
@@ -67,7 +67,7 @@ def install(channel_cls, image_cls):
 
     def _image_getitem(self, key):
         if not isinstance(key, tuple):
-            return image_getitem(self, key)  # image["R"] / image[0] -> Channel, unchanged
+            return image_getitem(self, key)  # image["R"] and image[0] return a Channel
         if len(key) > 3:
             raise IndexError(f"too many indices: an image is 3-dimensional (C, H, W), got {len(key)}")
         channels, rest = key[0], key[1:]

@@ -23,16 +23,12 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    /// Dynamic, variant-based wrapper around a compressed::image allowing us to bind only a single type
-    /// to python exposing the data in a more pythonic dynamic fashion that is more akin to a np.ndarray
+    /// \brief A compressed::image of any type, which python sees as a single class similar to np.ndarray.
     struct dynamic_image : public base_variant_class<compressed::image>
     {
-        using base_variant_class::base_variant_class; // inherit constructors
+        using base_variant_class::base_variant_class;
 
-        /// Bumped by remove_channel / extract_channel, which invalidate the channel handles (see dynamic_channel).
-        std::shared_ptr<size_t> m_generation = std::make_shared<size_t>(0);
-
-        /// A handle to the channel at `index` that stays valid until the next remove_channel / extract_channel.
+        /// \brief A handle to the channel at `index` that is valid until a channel is removed or extracted.
         ///
         /// \throws std::out_of_range if there is no such channel.
         std::shared_ptr<dynamic_channel> channel_handle(size_t index) const
@@ -44,26 +40,31 @@ namespace compressed_py
                     img_ptr->channel(index);
                     return std::make_shared<dynamic_channel>(
                         std::shared_ptr<compressed::channel<T>>{},
-                        dynamic_channel::image_slot{m_ClassVariant, index, m_generation, *m_generation});
+                        dynamic_channel::image_slot{
+                            this->m_class_variant,
+                            index,
+                            this->m_generation,
+                            *this->m_generation});
                 },
-                m_ClassVariant);
+                this->m_class_variant);
         }
 
-        /// The compressed size of all channels; chunks that share their bytes count once.
+        /// \brief The compressed size of all channels. Chunks that share their bytes only count once.
         size_t compressed_bytes() const
         {
-            return std::visit([](const auto& img_ptr) { return img_ptr->compressed_bytes(); }, m_ClassVariant);
+            return std::visit([](const auto& img_ptr) { return img_ptr->compressed_bytes(); }, this->m_class_variant);
         }
 
-        /// The index of the channel called `name`. Every lookup by name goes through here, so an unknown name is a
-        /// KeyError (like a dict) everywhere, while a bad index stays an IndexError.
+        /// \brief The index of the channel called `name`.
         ///
-        /// \throws py::key_error if there is none.
+        /// \throws py::key_error if there is no such channel.
         size_t index_of(const std::string_view name) const
         {
             try
             {
-                return std::visit([&](const auto& img_ptr) { return img_ptr->channel_index(name); }, m_ClassVariant);
+                return std::visit(
+                    [&](const auto& img_ptr) { return img_ptr->channel_index(name); },
+                    this->m_class_variant);
             }
             catch (const std::out_of_range&)
             {
@@ -72,7 +73,7 @@ namespace compressed_py
         }
 
         dynamic_image(
-            const py::object& dtype_,
+            const py::object& _dtype,
             std::vector<py::array> channels,
             size_t width,
             size_t height,
@@ -85,18 +86,16 @@ namespace compressed_py
             std::optional<bool> cross_channel = std::nullopt,
             bool predict_layers = false)
         {
-            // This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated
-            // numpy.dtype
-            auto dtype = py::dtype::from_args(dtype_);
+            // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
+            auto dtype = py::dtype::from_args(_dtype);
             dispatch_by_dtype(
                 dtype,
                 [&](auto tag) -> void
                 {
                     using T = decltype(tag);
-                    static_assert(np_bitdepth<T>, "Unsupported type passed to full");
+                    static_assert(np_bitdepth<T>, "Unsupported type passed to the constructor");
 
-                    // A channel that needs a dtype or layout conversion is only owned by its converted array, so every
-                    // array has to outlive the compression below.
+                    // The spans refer to these arrays, which are copies if the channel had to be converted.
                     std::vector<py::array_t<T>> typed_arrays;
                     typed_arrays.reserve(channels.size());
                     std::vector<std::span<const T>> data_span;
@@ -107,8 +106,7 @@ namespace compressed_py
                             py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height));
                     }
 
-                    // Compress without the GIL. Declared after the converted arrays, so it is destroyed first: the GIL
-                    // is back before their references are dropped, unwinding included.
+                    // Declared after the converted arrays, so the GIL is acquired again before these are released.
                     py::gil_scoped_release release;
 
                     auto image = std::make_shared<compressed::image<T>>(
@@ -124,12 +122,12 @@ namespace compressed_py
                             .levels = levels,
                             .cross_channel = cross_channel,
                             .predict_layers = predict_layers});
-                    base_variant_class::m_ClassVariant = image;
+                    this->m_class_variant = image;
                 });
         }
 
         static std::shared_ptr<dynamic_image> read(
-            const py::object& dtype_,
+            const py::object& _dtype,
             const std::filesystem::path& filepath,
             int subimage = 0,
             std::optional<std::vector<std::string>> channel_names = std::nullopt,
@@ -142,9 +140,8 @@ namespace compressed_py
             std::optional<bool> cross_channel = std::nullopt,
             bool predict_layers = false)
         {
-            // This allows to take e.g. np.uint8 or 'uint8' as dtype rather than only allowing for an instantiated
-            // numpy.dtype
-            auto dtype = py::dtype::from_args(dtype_);
+            // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
+            auto dtype = py::dtype::from_args(_dtype);
             return dispatch_by_dtype(
                 dtype,
                 [&](auto tag) -> std::shared_ptr<dynamic_image>
@@ -170,7 +167,7 @@ namespace compressed_py
         }
 
         static std::shared_ptr<dynamic_image> read_from_memory(
-            const py::object& dtype_,
+            const py::object& _dtype,
             py::bytes data,
             std::string format,
             int subimage = 0,
@@ -184,9 +181,8 @@ namespace compressed_py
             std::optional<bool> cross_channel = std::nullopt,
             bool predict_layers = false)
         {
-            auto dtype = py::dtype::from_args(dtype_);
+            auto dtype = py::dtype::from_args(_dtype);
 
-            // Copy the bytes into storage that outlives the (fully-consuming) read below.
             std::string storage = data.cast<std::string>();
             std::span<const std::byte> buffer(reinterpret_cast<const std::byte*>(storage.data()), storage.size());
 
@@ -215,6 +211,7 @@ namespace compressed_py
                 });
         }
 
+        /// \brief The dtype of the image at `filepath`.
         static py::dtype dtype_from_file(const std::filesystem::path& filepath)
         {
             auto input_ptr = compressed::detail::open_input(filepath);
@@ -222,8 +219,7 @@ namespace compressed_py
             return from_type_desc(input_ptr->spec().format);
         }
 
-        // E.g. exr files may have multiple subtypes per-image, this will return all of those dtypes, the indices can be
-        // used
+        /// \brief The dtype of each channel of the image at `filepath`, or a single one if all of them have the same.
         static std::vector<py::dtype> dtypes_from_file(const std::filesystem::path& filepath)
         {
             auto input_ptr = compressed::detail::open_input(filepath);
@@ -241,6 +237,7 @@ namespace compressed_py
             return {from_type_desc(input_ptr->spec().format)};
         }
 
+        /// \brief Compress `data` and add it as a channel.
         void add_channel(
             py::array data,
             size_t width,
@@ -260,14 +257,12 @@ namespace compressed_py
                     {
                         throw py::type_error("Array must have dtype matching image element type.");
                     }
-                    // Validate dimensions
                     if (data.ndim() != 2)
                     {
                         throw std::invalid_argument("Array must be 2-dimensional.");
                     }
 
                     py::array_t<T> typed_array = data.cast<py::array_t<T>>();
-                    // image::add_channel inherits the image's block/chunk size when these are None.
                     img_ptr->add_channel(
                         py_img_util::from_py_array(py_img_util::tag::view{}, typed_array, width, height),
                         width,
@@ -279,12 +274,10 @@ namespace compressed_py
                             .block_bytes = block_bytes,
                             .chunk_bytes = chunk_bytes});
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
-        /// Add a cheap copy of an existing channel to the image. This copies only the compressed
-        /// bytes (no decompress/recompress) and requires the channel dtype to match the image dtype.
-        /// Combined with `extract_channel` this is how channels are moved between images.
+        /// \brief Add a copy of a channel with the same dtype to the image. This only copies the compressed bytes.
         void add_channel(std::shared_ptr<dynamic_channel> channel, std::optional<std::string> name = std::nullopt)
         {
             std::visit(
@@ -302,15 +295,17 @@ namespace compressed_py
                             }
                             else
                             {
-                                throw py::type_error("Channel dtype does not match the image dtype; cannot add it.");
+                                throw py::type_error("Channel dtype does not match the image dtype.");
                             }
                         },
                         channel->variant());
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
-        /// The index `index_or_name` names: a KeyError for an unknown name (see `index_of`).
+        /// \brief The index of the channel with the given index or name.
+        ///
+        /// \throws py::key_error if there is no channel of that name.
         size_t resolve_index(const std::variant<size_t, std::string>& index_or_name) const
         {
             return std::holds_alternative<size_t>(index_or_name) ? std::get<size_t>(index_or_name)
@@ -320,16 +315,14 @@ namespace compressed_py
         void remove_channel(std::variant<size_t, std::string> index_or_name)
         {
             const size_t index = this->resolve_index(index_or_name);
-            ++*m_generation;
-            // The C++ implementation keeps the channel names in sync (or leaves an unnamed image unnamed) and raises
-            // IndexError (std::out_of_range) for an index past the end.
-            std::visit([&](auto&& img_ptr) { img_ptr->remove_channel(index); }, base_variant_class::m_ClassVariant);
+            ++*this->m_generation;
+            std::visit([&](auto&& img_ptr) { img_ptr->remove_channel(index); }, this->m_class_variant);
         }
 
         std::shared_ptr<dynamic_channel> extract_channel(std::variant<size_t, std::string> index_or_name)
         {
             const size_t index = this->resolve_index(index_or_name);
-            ++*m_generation;
+            ++*this->m_generation;
             return std::visit(
                 [&](auto&& img_ptr) -> std::shared_ptr<dynamic_channel>
                 {
@@ -340,25 +333,23 @@ namespace compressed_py
                     auto channel_ptr = std::make_shared<compressed::channel<T>>(std::move(extracted));
                     return std::make_shared<dynamic_channel>(channel_ptr);
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
         void print_statistics()
         {
-            std::visit([](auto&& img_ptr) { img_ptr->print_statistics(); }, base_variant_class::m_ClassVariant);
+            std::visit([](auto&& img_ptr) { img_ptr->print_statistics(); }, this->m_class_variant);
         }
 
         void write(const std::filesystem::path& filepath) const
         {
             py::gil_scoped_release release;
-            std::visit([&](auto&& img_ptr) { img_ptr->write(filepath); }, base_variant_class::m_ClassVariant);
+            std::visit([&](auto&& img_ptr) { img_ptr->write(filepath); }, this->m_class_variant);
         }
 
         double compression_ratio() const noexcept
         {
-            return std::visit(
-                [](auto&& img_ptr) { return img_ptr->compression_ratio(); },
-                base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->compression_ratio(); }, this->m_class_variant);
         }
 
         std::shared_ptr<dynamic_channel> channel(size_t index)
@@ -381,7 +372,7 @@ namespace compressed_py
             return out_channels;
         }
 
-        /// Retrieve a subset of channels by their logical indices, in the requested order.
+        /// \brief The channels at `indices`, in this order.
         std::vector<std::shared_ptr<dynamic_channel>> channels(std::vector<size_t> indices)
         {
             std::vector<std::shared_ptr<dynamic_channel>> out_channels;
@@ -392,7 +383,7 @@ namespace compressed_py
             return out_channels;
         }
 
-        /// Retrieve a subset of channels by their names, in the requested order.
+        /// \brief The channels called `names`, in this order.
         std::vector<std::shared_ptr<dynamic_channel>> channels(std::vector<std::string> names)
         {
             std::vector<std::shared_ptr<dynamic_channel>> out_channels;
@@ -403,7 +394,8 @@ namespace compressed_py
             return out_channels;
         }
 
-        /// Construct an image from CUDA arrays (one 2D (height, width) array per channel, same dtype and shape).
+        /// \brief Compress an image from one 2D (height, width) CUDA array per channel, all with the same dtype and
+        /// shape.
         static std::shared_ptr<dynamic_image> from_cuda(
             const std::vector<py::object>& arrays,
             std::vector<std::string> channel_names,
@@ -431,7 +423,7 @@ namespace compressed_py
                     throw py::value_error("Image.from_cuda: all arrays must share one dtype and shape");
                 }
             }
-            // Order after every producer stream the arrays name, then run on our own stream.
+            // Wait for the streams of all arrays, as these may still be written to.
             for (const auto& c : cuda)
             {
                 if (c.stream)
@@ -466,8 +458,7 @@ namespace compressed_py
                 });
         }
 
-        /// Decompress every channel, or `region` of it, into its numpy or CUDA array (one per channel, in channel
-        /// order, all of one kind).
+        /// \brief Decompress every channel, or `region` of it, into one numpy or CUDA array per channel.
         void decompress_into(const std::vector<py::object>& outs, const py_region& region) const
         {
             const bool host = !outs.empty() && is_host_array(outs.front());
@@ -509,7 +500,7 @@ namespace compressed_py
                             image_ptr->get_decompressed(std::span<const std::span<T>>(spans));
                         }
                     },
-                    base_variant_class::m_ClassVariant);
+                    this->m_class_variant);
                 return;
             }
 
@@ -554,7 +545,7 @@ namespace compressed_py
                         spans.push_back(c.template span<T>());
                         if (c.stream != stream)
                         {
-                            stream.reset(); // several streams: order after all of them and run synchronously
+                            stream.reset(); // Run synchronously if the arrays use different streams.
                         }
                     }
                     if (!stream)
@@ -580,11 +571,15 @@ namespace compressed_py
                         image_ptr->get_decompressed(std::span<const compressed::cuda::device_span<T>>(spans), stream);
                     }
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
-        /// Every channel (or the logical indices `channels`), or `region` of it, as new 2D (height, width) numpy
+        /// \brief Decompress every channel, or those at the indices `channels`, into new 2D (height, width) numpy
         /// arrays.
+        ///
+        /// \param region The region to decompress, or the whole image if not set.
+        /// \param channels The indices of the channels, or all of them if not set.
+        /// \param scale The power of two to downsample by.
         std::vector<py::array> get_decompressed(
             const py_region& region,
             const std::optional<std::vector<size_t>>& channels,
@@ -635,8 +630,7 @@ namespace compressed_py
                         return out;
                     }
                     const auto area = full;
-                    // numpy leaves new arrays uninitialized, so the decoder is the first to touch the memory; one call
-                    // for every channel lets gpu codecs batch the whole image.
+                    // The elements are uninitialized here.
                     std::vector<py::array> out;
                     std::vector<std::span<T>> spans;
                     const size_t count = channels ? channels->size() : image_ptr->num_channels();
@@ -650,7 +644,6 @@ namespace compressed_py
                         py::gil_scoped_release release;
                         if (channels)
                         {
-                            // Only these channels are decompressed (the whole channel when `region` is None).
                             image_ptr->get_decompressed(
                                 area,
                                 std::span<const size_t>(*channels),
@@ -667,10 +660,10 @@ namespace compressed_py
                     }
                     return out;
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
-
+        /// \brief Store downsampled levels of every channel.
         void build_levels(const compressed::enums::levels mode)
         {
             std::visit(
@@ -679,10 +672,10 @@ namespace compressed_py
                     py::gil_scoped_release release;
                     img_ptr->build_levels(mode);
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
-        /// The shifts of the stored levels (of the first channel), ascending.
+        /// \brief The scales of the stored levels in ascending order.
         std::vector<size_t> level_scales() const
         {
             return std::visit(
@@ -698,7 +691,7 @@ namespace compressed_py
                     }
                     return scales;
                 },
-                base_variant_class::m_ClassVariant);
+                this->m_class_variant);
         }
 
         size_t channel_index(const std::string& channelname) const
@@ -708,19 +701,15 @@ namespace compressed_py
 
         std::vector<std::string> channel_names() const
         {
-            return std::visit(
-                [&](auto&& img_ptr) { return img_ptr->channel_names(); },
-                base_variant_class::m_ClassVariant);
+            return std::visit([&](auto&& img_ptr) { return img_ptr->channel_names(); }, this->m_class_variant);
         }
 
-        void channel_names(std::vector<std::string> _channelnames)
+        void channel_names(std::vector<std::string> _channel_names)
         {
-            std::visit(
-                [&](auto&& img_ptr) { img_ptr->channel_names(_channelnames); },
-                base_variant_class::m_ClassVariant);
+            std::visit([&](auto&& img_ptr) { img_ptr->channel_names(_channel_names); }, this->m_class_variant);
         }
 
-        /// Returns the shape of the image as (nchannels, height, width).
+        /// \brief The shape of the image as (nchannels, height, width).
         std::tuple<size_t, size_t, size_t> shape() const noexcept
         {
             return std::make_tuple(this->num_channels(), this->height(), this->width());
@@ -728,49 +717,47 @@ namespace compressed_py
 
         size_t width() const noexcept
         {
-            return std::visit([](auto&& img_ptr) { return img_ptr->width(); }, base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->width(); }, this->m_class_variant);
         }
 
         size_t height() const noexcept
         {
-            return std::visit([](auto&& img_ptr) { return img_ptr->height(); }, base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->height(); }, this->m_class_variant);
         }
 
         size_t num_channels() const noexcept
         {
-            return std::visit(
-                [](auto&& img_ptr) { return img_ptr->num_channels(); },
-                base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->num_channels(); }, this->m_class_variant);
         }
 
         void update_nthreads(size_t nthreads)
         {
-            std::visit([&](auto&& img_ptr) { img_ptr->update_nthreads(nthreads); }, base_variant_class::m_ClassVariant);
+            std::visit([&](auto&& img_ptr) { img_ptr->update_nthreads(nthreads); }, this->m_class_variant);
         }
 
         size_t block_bytes() const
         {
-            return std::visit(
-                [](auto&& img_ptr) { return img_ptr->block_bytes(); },
-                base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->block_bytes(); }, this->m_class_variant);
         }
 
         size_t chunk_bytes() const
         {
-            return std::visit(
-                [](auto&& img_ptr) { return img_ptr->chunk_bytes(); },
-                base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->chunk_bytes(); }, this->m_class_variant);
         }
 
         void set_metadata(const nlohmann::json& _metadata) noexcept
         {
-            std::visit([&](auto&& img_ptr) { img_ptr->metadata(_metadata); }, base_variant_class::m_ClassVariant);
+            std::visit([&](auto&& img_ptr) { img_ptr->metadata(_metadata); }, this->m_class_variant);
         }
 
         nlohmann::json get_metadata() noexcept
         {
-            return std::visit([](auto&& img_ptr) { return img_ptr->metadata(); }, base_variant_class::m_ClassVariant);
+            return std::visit([](auto&& img_ptr) { return img_ptr->metadata(); }, this->m_class_variant);
         }
+
+    private:
+        /// Incremented when a channel is removed or extracted, which invalidates the handles to all channels.
+        std::shared_ptr<size_t> m_generation = std::make_shared<size_t>(0);
     };
 
 } // namespace compressed_py

@@ -23,7 +23,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \brief The hook of the `reduce` plugin.
         ///
         /// The result is identical to two steps of detail::reduce2x on the host, bit by bit.
-        class reduce final : public detail::plugin_library
+        class reduce final : public cuda::detail::plugin_library
         {
         public:
             static reduce& instance()

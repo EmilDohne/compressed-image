@@ -18,10 +18,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     namespace cuda
     {
         template<typename T>
-        struct deflate_compressor final : public detail::nvcomp_compressor<T, nvcomp_deflate>
+        struct deflate_compressor final : public cuda::detail::nvcomp_compressor<T, nvcomp_deflate>
         {
             deflate_compressor()
-                : detail::nvcomp_compressor<T, nvcomp_deflate>(nvcomp_api::instance().deflate())
+                : cuda::detail::nvcomp_compressor<T, nvcomp_deflate>(nvcomp_api::instance().deflate())
             {
             }
 

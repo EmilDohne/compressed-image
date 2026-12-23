@@ -175,11 +175,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
             private:
-                using handle = std::unique_ptr<std::remove_pointer_t<detail::native_handle>, detail::library_deleter>;
+                using handle =
+                    std::unique_ptr<std::remove_pointer_t<proc::detail::native_handle>, proc::detail::library_deleter>;
 
                 static handle open([[maybe_unused]] const std::string& name)
                 {
-                    detail::native_handle library = nullptr;
+                    proc::detail::native_handle library = nullptr;
 #if defined(_WIN32)
                     // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS covers the directories registered with AddDllDirectory, which is
                     // what python's os.add_dll_directory does. It does not cover PATH, the second lookup does.

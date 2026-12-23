@@ -21,10 +21,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     namespace cuda
     {
         template<typename T>
-        struct cascaded_compressor final : public detail::nvcomp_compressor<T, nvcomp_cascaded>
+        struct cascaded_compressor final : public cuda::detail::nvcomp_compressor<T, nvcomp_cascaded>
         {
             cascaded_compressor()
-                : detail::nvcomp_compressor<T, nvcomp_cascaded>(nvcomp_api::instance().cascaded())
+                : cuda::detail::nvcomp_compressor<T, nvcomp_cascaded>(nvcomp_api::instance().cascaded())
             {
             }
 
@@ -42,7 +42,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] compression_options default_compression_opts() const noexcept override
             {
                 auto options = nvcompBatchedCascadedCompressDefaultOpts;
-                options.type = detail::to_nvcomp_type<T>();
+                options.type = cuda::detail::to_nvcomp_type<T>();
                 return options;
             }
 

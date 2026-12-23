@@ -1,3 +1,15 @@
+/*
+Converting between interleaved and planar channels.
+
+This header file includes the following:
+
+interleave
+    Combines several channels into a single interleaved buffer.
+
+deinterleave
+    Splits an interleaved buffer into its channels.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -29,8 +41,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \tparam T The data type to interleave
         ///
-        /// \param buffer The preallocated buffer to interleave into. Must be exactly the size of spans[0].size *
-        /// spans.size()
+        /// \param buffer The preallocated buffer to interleave into. Must be exactly the size of
+        ///               spans[0].size() * spans.size()
         /// \param spans  The input spans to interleave. Must all be the same size
         template<typename T>
         void interleave(std::span<T> buffer, const std::vector<std::span<const T>>& spans)

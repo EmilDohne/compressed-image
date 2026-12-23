@@ -1,6 +1,7 @@
 /*
-The stored format of cpu chunks: blosc2 user filter ids and the meta bytes in a chunk header. Never change what a
-value means; add a new id or meta bit instead.
+The ids of our blosc2 filters and the meaning of the bytes they store in the header of a chunk.
+
+Note: These are part of the compressed data. The meaning of a value must not change, add a new id or bit instead.
 */
 
 #pragma once
@@ -15,38 +16,38 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
-        /// The blosc2 filter id of `residual` (the first user-defined id).
+        /// The filter that stores the difference of each element to the one before it (the residuals).
         constexpr inline uint8_t s_residual_filter_id = BLOSC2_USER_REGISTERED_FILTERS_START;
-        /// The same filter under the next id, for chunks whose meta uses `s_residual_raw` or `s_predict_meta`:
-        /// libraries before Dec 2026 do not register it, so blosc2 refuses such chunks there instead of decoding them
-        /// wrongly.
+        /// The same filter for chunks that use `s_residual_raw` or a 2D predictor.
         constexpr inline uint8_t s_planes_filter_id = BLOSC2_USER_REGISTERED_FILTERS_START + 1;
-        /// Marks a chunk that stores the difference to its parent channel's chunk (cross-channel colour prediction,
-        /// `cpu_chunk::parent`): ints c - p, floats fmap^-1(fmap(c) - fmap(p)). An identity filter in slot
-        /// `s_colour_slot` (free in every pipeline we write): libraries before Dec 2026 do not register it, so blosc2
-        /// refuses such chunks there instead of returning the differences.
+        /// Marks a chunk that stores the difference to a chunk of another channel, see `cpu_chunk::parent`. The filter
+        /// itself does not change the data.
         constexpr inline uint8_t s_colour_filter_id = BLOSC2_USER_REGISTERED_FILTERS_START + 2;
+        /// The filter slot of the marker.
         constexpr inline int s_colour_slot = 3;
 
-        /// `residual` meta: bits 0-3 the typesize (1, 2, 4 or 8), plus these flags.
+        // The meta byte of the residual filter holds the size of an element (1, 2, 4 or 8) in the lowest 4 bits. The
+        // others are the following flags.
+
+        /// Map floating point values to integers of the same order first.
         constexpr inline uint8_t s_residual_fmap = 0x10;
-        /// `residual` meta flag: fold the residuals as sign-magnitude ((|r| << 1) | sign) instead of zigzag.
+        /// Store the sign of the residuals in the lowest bit, as (|r| << 1) | sign. Otherwise they are stored as
+        /// zigzag.
         constexpr inline uint8_t s_residual_signmag = 0x20;
-        /// `residual` meta flag: store the residuals as bit planes (see `to_planes_scalar`) instead of as elements.
+        /// Store the residuals as bit planes, see `to_planes_scalar`.
         constexpr inline uint8_t s_residual_planes = 0x40;
-        /// `residual` meta flag (with `s_residual_planes`): store the values themselves as bit planes, no delta and no
-        /// fold (fmap and signmag are ignored). Wins on sparse small integers (counting detectors) and noisy data where
-        /// a delta doubles the noise. Only written under `s_planes_filter_id`.
+        /// Store the bit planes of the values instead of those of the residuals. The flags for fmap and signmag are
+        /// ignored. This is only used with `s_planes_filter_id`.
         constexpr inline uint8_t s_residual_raw = 0x80;
 
-        /// Filter slot whose meta byte names the 2D predictor of a chunk (`detail::predict_forward_rows`): 0 none, 1
-        /// MED, 2 MED from neighbours 2 apart (Bayer mosaics). The slots before it hold the row width (little endian,
-        /// 24 bits). Their filters are BLOSC_NOFILTER, so blosc2 itself ignores these bytes. Only read in chunks whose
-        /// last filter is `s_planes_filter_id` (older chunks have zeros there).
+        /// The filter slot that holds the 2D predictor of a chunk with `s_planes_filter_id`, see
+        /// `detail::predict_forward_rows`. The three slots before it hold the width of a row (24 bits, little endian).
+        /// These slots have no filter, so blosc2 ignores the values.
         constexpr inline int s_predict_meta = 3;
-        /// The 2D predictors (`s_predict_meta` values).
         constexpr inline uint8_t s_predict_none = 0;
+        /// The median edge detector, which predicts from the elements to the left, above and above to the left.
         constexpr inline uint8_t s_predict_med = 1;
+        /// The same from elements that are 2 apart, for the 2x2 pattern of a camera sensor.
         constexpr inline uint8_t s_predict_bayer = 2;
     } // namespace blosc2
 } // namespace NAMESPACE_COMPRESSED_IMAGE

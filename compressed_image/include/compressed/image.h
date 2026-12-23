@@ -1,3 +1,18 @@
+/*
+A compressed image made up of any number of channels.
+
+This header file includes the following:
+
+detail::classify_reductions
+    How the pixels of each channel are reduced for its downsampled levels.
+
+read_options
+    What to read from an image file.
+
+image
+    The compressed image, which can be read from a file or created from uncompressed channels.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -44,15 +59,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
-        /// The level reduction of each channel, from the image alone (no user input), in this order:
-        /// cryptomatte ID / coverage ranks `<name>NN.*` of every `cryptomatte/<key>/name` = <name> in the metadata
-        /// take the top-left pixel (all ranks of a layer share it, so ID and coverage stay paired) and the preview
-        /// `<name>.*` the mean; a name component in the OpenEXR ID names (id, objectid, materialid, particleid,
-        /// instanceid, optionally suffixed 0/1), a channel named Z / ZBack, or a layer named z / depth / zdepth take
-        /// the top-left pixel; everything else (beauty, alpha, normals, position, AOVs) the mean.
+        /// How to reduce the pixels of each channel for its levels, chosen by the names of the channels.
         ///
-        /// ponytail: the source file's UINT channel type is not known after the read converts it; pass it in if
-        /// uint ID channels with other names turn up.
+        /// Channels whose values cannot be averaged take the top-left pixel. These are:
+        /// - the ID and coverage channels `<name>NN.*` of every cryptomatte `cryptomatte/<key>/name` in the metadata
+        /// - channels where a part of the name is an OpenEXR ID name (id, objectid, materialid, particleid or
+        ///   instanceid, which may be followed by a 0 or 1)
+        /// - depth, which are channels named Z or ZBack and those of a layer named z, depth or zdepth
+        ///
+        /// All others take the mean, including the preview `<name>.*` of a cryptomatte.
+        ///
+        /// \note Integer channels with IDs are not detected if they have another name.
+        ///
+        /// \param names    The names of the channels, may be empty.
+        /// \param metadata The metadata of the image.
+        /// \param count    The number of channels.
         inline std::vector<enums::reduction> classify_reductions(
             const std::vector<std::string>& names,
             const json_ordered& metadata,
@@ -114,12 +135,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     nearest = lowered == "z" || lowered == "zback";
                     for (size_t part = 0; part < parts.size(); ++part)
                     {
-                        std::string_view word = parts[part];
-                        if (word.size() > 1 && (word.back() == '0' || word.back() == '1'))
+                        std::string_view id_name = parts[part];
+                        if (id_name.size() > 1 && (id_name.back() == '0' || id_name.back() == '1'))
                         {
-                            word.remove_suffix(1);
+                            id_name.remove_suffix(1);
                         }
-                        if (std::find(id_names.begin(), id_names.end(), word) != id_names.end() ||
+                        if (std::find(id_names.begin(), id_names.end(), id_name) != id_names.end() ||
                             std::find(id_names.begin(), id_names.end(), std::string_view(parts[part])) !=
                                 id_names.end())
                         {
@@ -138,22 +159,22 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
     } // namespace detail
 
-    /// What `image<T>::read` reads; how it compresses is a separate `params`.
+    /// What to read from an image file.
     template<typename T>
     struct read_options
     {
         /// The subimage (part) of a multi-part file.
         int subimage = 0;
-        /// The channels to read, in any order; the image keeps them in the file's order. Empty reads every channel.
-        /// Exclusive with `channel_indices`.
+        /// The channels to read, which are always stored in the order of the file. All of them are read if this is
+        /// empty. Cannot be combined with `channel_indices`.
         std::vector<std::string> channel_names{};
-        /// The channels to read by their index in the file. Exclusive with `channel_names`.
+        /// The channels to read by their index in the file. Cannot be combined with `channel_names`.
         std::vector<int> channel_indices{};
-        /// If set, called on every band of every channel after it is read and before it is compressed (e.g. a colour
-        /// conversion), as `postprocess(channel index in the file, the band's pixels)`. A band is whole scanlines of
-        /// one channel: one chunk row with a cpu codec, about 32 MB across the channels read together with a gpu
-        /// codec. It runs on worker threads, at most two calls at once on different bands, so it must be thread-safe;
-        /// an exception it throws propagates out of `read`.
+        /// A function that modifies the pixels before they are compressed, e.g. to convert their colours.
+        ///
+        /// It is called with the index of the channel in the file and a number of whole scanlines of that channel. It
+        /// may be called from two threads at once with different scanlines. Exceptions it throws are passed on by
+        /// `read`.
         std::function<void(size_t, std::span<T>)> postprocess{};
     };
 
@@ -189,17 +210,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         image& operator=(const image&) = delete;
         ~image() = default;
 
-
-        /// \brief Construct an image by compressing planar channels straight from device (gpu) memory.
+        /// \brief Construct an image by compressing planar channels from device (gpu) memory.
         ///
-        /// With a gpu codec every chunk of every channel goes through batched nvcomp calls and the data never leaves
-        /// the device; with a cpu codec each channel is downloaded and compressed on the host.
+        /// A gpu codec compresses the data on the device. For a cpu codec it is downloaded first.
         ///
-        /// \param channels      One device buffer of width * height elements per channel; only read.
+        /// \param channels      A device buffer of width * height elements for each channel.
         /// \param width         The width of the image in pixels.
         /// \param height        The height of the image in pixels.
-        /// \param channel_names Optional channel names: none, or one per channel.
-        /// \param compression   How to compress; the codec defaults to `lz4_gpu`.
+        /// \param channel_names The names of the channels, may be empty.
+        /// \param compression   How to compress. The codec defaults to `lz4_gpu`.
         /// \param stream        If given, the channels are read only after the work already enqueued on it.
         ///
         /// \throws std::invalid_argument if a buffer has the wrong size or is not device memory, the names do not
@@ -215,13 +234,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            m_channel_names = validate_channel_names(std::move(channel_names), channels.size());
+            m_channel_names = image::validate_channel_names(std::move(channel_names), channels.size());
             for (const auto& channel : channels)
             {
                 cuda::validate_device_span(channel, width * height, "compressed::image");
             }
 
-            // Resolved once, so a missing gpu warns once rather than once per channel.
+            // Resolving this once for all channels also logs a missing gpu only once.
             const auto resolved = detail::resolve_params(
                 compression,
                 enums::codec::lz4_gpu,
@@ -235,7 +254,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 this->finish_levels(resolved, nullptr);
                 return;
             }
-            auto levels = make_gpu_levels(resolved, width, height, m_channel_names, {}, channels.size());
+            auto levels = image::make_gpu_levels(resolved, width, height, m_channel_names, {}, channels.size());
             for (auto& schunk : detail::compress_gpu<T>(
                      std::span<const cuda::device_span<const T>>(channels),
                      width,
@@ -259,13 +278,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// compressed::enums::codec::zstd});
         /// \endcode
         ///
-        /// \param channels A vector of spans containing the image channels (each channel is a 2D array of pixel data).
-        ///					on construction these will be compressed thus the data can be safely freed after this
-        /// function.
+        /// \param channels The pixels of each channel. These are copied into the compressed image, so they can be freed
+        ///                 afterwards.
         /// \param width The width of the image in pixels.
         /// \param height The height of the image in pixels.
-        /// \param channel_names Optional channel names: none, or one per channel.
-        /// \param compression How to compress; the codec defaults to `lz4`.
+        /// \param channel_names The names of the channels, may be empty.
+        /// \param compression How to compress. The codec defaults to `lz4`.
         ///
         /// \throws std::invalid_argument if a channel does not hold width * height elements, the names do not match the
         ///         channels, or on invalid `compression` parameters.
@@ -279,7 +297,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            m_channel_names = validate_channel_names(std::move(channel_names), channels.size());
+            m_channel_names = image::validate_channel_names(std::move(channel_names), channels.size());
             for (size_t idx = 0; idx < channels.size(); ++idx)
             {
                 if (channels[idx].size() != width * height)
@@ -296,14 +314,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            // Resolved once, so a missing gpu warns once rather than once per channel.
+            // Resolving this once for all channels also logs a missing gpu only once.
             const auto resolved = detail::resolve_params(
                 compression,
                 enums::codec::lz4,
                 detail::layout_hint{width, height, channels.size(), sizeof(T)});
-            // A single channel batches its own chunks (see schunk's constructor), so only several channels gain from
-            // being batched together.
-            auto levels = make_gpu_levels(resolved, width, height, m_channel_names, {}, channels.size());
+            // Compress the chunks of all channels together. A single channel already does this on its own.
+            auto levels = image::make_gpu_levels(resolved, width, height, m_channel_names, {}, channels.size());
             if (enums::is_gpu_codec(resolved.codec) && (channels.size() > 1 || levels))
             {
                 for (auto& schunk : detail::compress_gpu<T>(
@@ -324,7 +341,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             this->finish_levels(resolved, nullptr);
         }
 
-        /// Constructs an image from host vectors, see the `std::span` constructor.
+        /// Constructs an image from vectors, see the constructor taking spans.
         image(
             const std::vector<std::vector<T>>& channels,
             size_t width,
@@ -345,10 +362,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \param channels A vector of compressed::channel instances to initialize the image with.
         /// \param width The width of the image in pixels.
         /// \param height The height of the image in pixels.
-        /// \param channel_names Optional channel names: none, or one per channel.
+        /// \param channel_names The names of the channels, may be empty.
         ///
-        /// \throws std::invalid_argument if a channel's size, block size or chunk size differs from the image's (or
-        ///         the first channel's), or the names do not match the channels.
+        /// \throws std::invalid_argument if the size of a channel is not that of the image, if the channels differ in
+        ///         their block, chunk or tile size, or if the names do not match the channels.
         image(
             std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> channels,
             size_t width,
@@ -358,7 +375,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             m_width = width;
             m_height = height;
-            auto names = validate_channel_names(std::move(channel_names), channels.size());
+            auto names = image::validate_channel_names(std::move(channel_names), channels.size());
             for (size_t idx = 0; idx < channels.size(); ++idx)
             {
                 this->validate_channel(channels[idx], names.empty() ? std::to_string(idx) : names[idx]);
@@ -369,7 +386,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         ///@}
 
-
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 
         /// \name Construction and reading
@@ -379,9 +395,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///
         /// Requires CompressedImage to have been compiled with OpenImageIO support.
         ///
-        /// The file is read in bands that are compressed on the fly, so this takes a fraction of the memory of a plain
-        /// OpenImageIO read at about the same speed. On an image that is well compressible this can easily achieve a
-        /// compression ratio of 5-10x.
+        /// The file is read in bands that are compressed immediately, so the uncompressed image is never held in memory
+        /// as a whole.
         ///
         /// The type does not have to match that of the underlying image as OpenImageIO will take care of converting the
         /// files into the specified format. It is perfectly valid to read a floating point image as e.g. uint16_t etc.
@@ -406,7 +421,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \param filepath The file path of the image to read.
         /// \param options What to read: the subimage, the channels and an optional postprocess.
-        /// \param compression How to compress; the codec defaults to `lz4`.
+        /// \param compression How to compress. The codec defaults to `lz4`.
         /// \return A compressed image instance.
         ///
         /// \throws std::filesystem::filesystem_error if the file does not exist.
@@ -420,11 +435,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Read an image from an already opened OpenImageIO input, compressing it while it is read.
         ///
-        /// See the path overload; this one lets you open the input yourself (e.g. with a configuration or IOProxy).
+        /// This is the same as the overload taking a path, but allows for passing a configuration or IOProxy when
+        /// opening the input.
         ///
         /// \param input_ptr The opened OIIO input pointer.
         /// \param options What to read: the subimage, the channels and an optional postprocess.
-        /// \param compression How to compress; the codec defaults to `lz4`.
+        /// \param compression How to compress. The codec defaults to `lz4`.
         /// \return A compressed image instance.
         ///
         /// \throws std::invalid_argument if the input is null or the options or compression parameters are invalid.
@@ -436,14 +452,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Read a compressed image from an in-memory encoded image buffer via OpenImageIO.
         ///
-        /// This is the in-memory counterpart to \ref read. Instead of a path on disk it takes a buffer
-        /// containing a full encoded image (e.g. the bytes of an `.exr`/`.png` file) and an OpenImageIO
-        /// IOProxy is used to decode it without touching the filesystem. See GitHub issue #7.
-        ///
-        /// \param buffer      The encoded image bytes.
-        /// \param format      Format/extension hint used to select the OpenImageIO reader, e.g. "exr", "png".
+        /// \param buffer      The content of an image file, e.g. an `.exr` or `.png`.
+        /// \param format      The file extension to choose the OpenImageIO reader with, e.g. "exr" or "png".
         /// \param options     What to read: the subimage, the channels and an optional postprocess.
-        /// \param compression How to compress; the codec defaults to `lz4`.
+        /// \param compression How to compress. The codec defaults to `lz4`.
         /// \throws std::runtime_error if the buffer cannot be decoded, otherwise as `read`.
         static image read_from_memory(
             std::span<const std::byte> buffer,
@@ -477,15 +489,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///
         /// The output format is inferred from the file extension (e.g. `.exr`, `.tif`, `.png`).
         ///
-        /// The image is written in bands of whole scanlines: each band is region-read from every channel,
-        /// interleaved and written. Peak extra memory is therefore about two bands (~32 MB) rather than the whole
-        /// uncompressed image, mirroring the streaming behaviour of the `read()` methods.
+        /// The image is decompressed and written in bands of whole scanlines, so the uncompressed image is never held
+        /// in memory as a whole.
         ///
-        /// Channel names (if set) and simple scalar metadata (string / integer / float) are written to
-        /// the file; array-valued metadata is currently not written back
-        /// (handled by the internal `detail::param_value` helpers).
+        /// The names of the channels are written to the file, as well as any metadata that is a string, integer or
+        /// float.
         ///
-        /// \param filepath The destination path; its extension selects the output format.
+        /// \param filepath The path of the file to write.
         /// \throws std::runtime_error if the image has no channels or the file cannot be created/written.
         void write(const std::filesystem::path& filepath) const;
 
@@ -507,11 +517,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \endcode
         ///
         /// \param _channel The channel to be added to the image.
-        /// \param name The channel's name: required when the image's channels are named, not allowed when they are not
-        ///             (an image without channels takes either).
+        /// \param name The name of the channel. This is required if the other channels have names and not allowed if
+        ///             they do not.
         ///
-        /// \throws std::invalid_argument if the channel's size, block size or chunk size differs from the image's, or
-        ///         the name does not follow the rule above.
+        /// \throws std::invalid_argument if the size of the channel, its blocks, chunks or tiles is not that of the
+        ///         image or if the name does not follow the rule above.
         void add_channel(
             NAMESPACE_COMPRESSED_IMAGE::channel<T> _channel,
             std::optional<std::string> name = std::nullopt)
@@ -521,7 +531,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Cannot add channel '{}': the image's channels are {}, so the new one must {}.",
+                        "Cannot add channel '{}', the channels of the image are {} so the new one must {}.",
                         name.value_or(std::to_string(m_channels.size())),
                         m_channel_names.empty() ? "unnamed" : "named",
                         m_channel_names.empty() ? "have no name" : "have a name too"));
@@ -545,13 +555,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \endcode
         ///
         /// \param data The channel to be added to the image.
-        /// \param width The width of the channel
-        /// \param height The height of the channel
-        /// \param name (Optional) Channel name of the channel to be inserted. If no channel names are set this argument
-        /// is ignored.
-        /// \param compression How to compress. An unset codec takes the image's codec and level (lz4 for an image
-        ///                    without channels); unset block / chunk / tile sizes take the image's, which every
-        ///                    channel shares.
+        /// \param width The width of the channel.
+        /// \param height The height of the channel.
+        /// \param name The name of the channel. This is required if the other channels have names and not allowed if
+        ///             they do not.
+        /// \param compression How to compress. The codec and all sizes that are unset are those of the other channels.
         void add_channel(
             std::span<const T> data,
             size_t width,
@@ -562,7 +570,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             if (!m_channels.empty())
             {
                 const auto& first = m_channels.front();
-                // The level only follows the codec: zstd at lz4's level 9 would be zstd-22, ~200x slower.
+                // The levels of the codecs differ, so only use the one of the image together with its codec.
                 if (!compression.codec)
                 {
                     compression.codec = first.codec();
@@ -580,7 +588,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 NAMESPACE_COMPRESSED_IMAGE::channel<T>(data, width, height, compression),
                 std::move(name));
         }
-
 
         /// Remove a channel by its index.
         ///
@@ -619,7 +626,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             auto ret = std::move(m_channels[index]);
 
             m_channels.erase(m_channels.begin() + index);
-            // An unnamed image has no names to keep in sync.
             if (!m_channel_names.empty())
             {
                 m_channel_names.erase(m_channel_names.begin() + index);
@@ -638,8 +644,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::out_of_range if the channel name is invalid.
         NAMESPACE_COMPRESSED_IMAGE::channel<T> extract_channel(const std::string_view name)
         {
-            size_t index = channel_index(name);
-            return extract_channel(index);
+            const size_t index = this->channel_index(name);
+            return this->extract_channel(index);
         }
 
         ///@}
@@ -701,9 +707,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             std::cout << " Metadata:          " << "\n " << m_metadata.dump(4) << std::endl;
         }
 
-
-        /// The compressed size of all channels; gpu chunks that share their bytes (see
-        /// compressor::share_duplicates) count once, so this can be less than the sum over the channels.
+        /// The compressed size of all channels. Identical gpu chunks only store their data once, so this can be less
+        /// than the sum over the channels.
         size_t compressed_bytes() const
         {
             size_t total_compressed = 0;
@@ -747,7 +752,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         ///@}
 
-
         /// \name Iteration
         ///@{
 
@@ -768,7 +772,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return m_channels.end();
         }
         ///@}
-
 
         /// \name Channel access
         ///@{
@@ -794,8 +797,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::out_of_range if the channel name is invalid.
         NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel(const std::string_view name)
         {
-            size_t index = channel_index(name);
-            return m_channels[index];
+            return m_channels[this->channel_index(name)];
         }
 
         /// \copydoc channel(size_t)
@@ -807,7 +809,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \copydoc channel(const std::string_view)
         const NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel(const std::string_view name) const
         {
-            return m_channels[channel_index(name)];
+            return m_channels[this->channel_index(name)];
         }
 
         /// Retrieves references to multiple channels by name and returns them as a tuple.
@@ -870,15 +872,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return m_channels;
         }
 
-        /// \brief Decompress every channel straight into device (gpu) memory, one planar buffer per channel.
+        /// \brief Decompress every channel into device (gpu) memory.
         ///
-        /// Gpu-compressed channels are decompressed on the device in batched calls across all channels and never
-        /// touch the host; cpu-compressed or lazy channels are decompressed on the host and uploaded.
+        /// Channels compressed with a cpu codec are decompressed on the host and uploaded.
         ///
-        /// \param outputs One device buffer of width * height elements per channel, in channel order.
-        /// \param stream  If given, the call is asynchronous: ordered after the work already enqueued on this
-        ///                stream, and work enqueued on it afterwards sees the results. Without it the call returns
-        ///                once every buffer is ready. Per-block status checks only happen in the synchronous form.
+        /// \param outputs A device buffer of width * height elements for each channel.
+        /// \param stream  If given, the work is enqueued on this stream and the call returns without waiting for it.
+        ///                Blocks that fail to decompress are only reported without a stream.
         ///
         /// \throws std::invalid_argument on a buffer count or size mismatch, or a buffer that is not device memory.
         void get_decompressed(
@@ -892,7 +892,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 cuda::validate_device_span(output, m_width * m_height, "compressed::image::get_decompressed");
             }
 
-            // All gpu channels of one codec: a single batched decompression across every channel.
             std::vector<const cuda::compressed_chunk<T>*> chunks;
             std::vector<cuda::device_pitched_span<T>> chunk_outputs;
             if (this->batched_gpu_chunks(outputs, chunks, chunk_outputs))
@@ -915,14 +914,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// \brief Decompress every channel into host memory owned by the caller, one planar buffer per channel.
+        /// \brief Decompress every channel into host memory owned by the caller.
         ///
-        /// Gpu-compressed channels are decompressed in batched calls across all channels, cpu-compressed channels in
-        /// parallel with one task per chunk of every channel. Nothing is written to a buffer before its data is
-        /// decoded, so uninitialized buffers (e.g. numpy.empty) are first touched by the decoder, and reused buffers
-        /// cost no page faults at all.
-        ///
-        /// \param outputs One host buffer of width * height elements per channel, in channel order.
+        /// \param outputs A host buffer of width * height elements for each channel. They do not have to be
+        /// initialized.
         ///
         /// \throws std::invalid_argument on a buffer count or size mismatch.
         void get_decompressed(std::span<const std::span<T>> outputs) const
@@ -933,16 +928,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Decompress all of the channels and return them in planar fashion, one vector per channel.
         ///
-        /// \note The vectors are value-initialized (zero-filled) before decoding, spread over threads; to skip that,
-        ///       pass your own buffers to the span overload.
+        /// \note The vectors are filled with zeros first. Pass own buffers to the overload taking spans to avoid this.
         ///
         /// \return A vector of decompressed channel data, where each inner vector corresponds to a channel.
         std::vector<std::vector<T>> get_decompressed() const
         {
             _COMPRESSED_PROFILE_FUNCTION();
             std::vector<std::vector<T>> result(m_channels.size());
-            // A std::vector cannot skip its zero-fill; doing it per channel in parallel at least spreads the fill
-            // and the first-touch page faults over threads instead of paying them all on this one.
+            // Fill the vectors in parallel as this takes a considerable part of the time.
             std::for_each(
                 std::execution::par,
                 result.begin(),
@@ -953,13 +946,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return result;
         }
 
-        /// \brief Decompress a region of every channel into host memory owned by the caller, one buffer per channel.
+        /// \brief Decompress a region of every channel into host memory owned by the caller.
         ///
-        /// Only the chunks the region overlaps are decompressed, every channel in the same batched calls, see
-        /// `channel::get_decompressed(region, std::span)` for the layout of each buffer.
+        /// Only the chunks that overlap the region are decompressed.
         ///
-        /// \param area    The region to decompress; it must lie inside the image.
-        /// \param outputs One host buffer of area.width * area.height elements per channel, in channel order.
+        /// \param area    The region to decompress, which must lie inside the image.
+        /// \param outputs A host buffer of area.width * area.height elements for each channel, filled with the rows of
+        ///                the region.
         ///
         /// \throws std::out_of_range if the region exceeds the image.
         /// \throws std::invalid_argument on a buffer count or size mismatch.
@@ -975,8 +968,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             this->read_region(this->all_channel_indices(), area, outputs, std::nullopt);
         }
 
-        /// \brief Decompress a region of the channels `channels` (logical indices, any order) into host memory, one
-        /// buffer per requested channel in the order requested; only those channels are decompressed.
+        /// \brief Decompress a region of some of the channels into host memory owned by the caller.
+        ///
+        /// \param area     The region to decompress, which must lie inside the image.
+        /// \param channels The indices of the channels in any order.
+        /// \param outputs  A host buffer of area.width * area.height elements for each index.
         ///
         /// \throws std::out_of_range if the region exceeds the image or an index does not exist.
         /// \throws std::invalid_argument on a buffer count or size mismatch.
@@ -989,11 +985,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             this->read_region(std::vector<size_t>(channels.begin(), channels.end()), area, outputs, std::nullopt);
         }
 
-        /// \brief Decompress a region of every channel straight into device (gpu) memory, one buffer per channel.
+        /// \brief Decompress a region of every channel into device (gpu) memory.
         ///
-        /// \param area    The region to decompress; it must lie inside the image.
-        /// \param outputs One device buffer of area.width * area.height elements per channel, in channel order.
-        /// \param stream  If given, the call is asynchronous on this stream, see the whole-image device overload.
+        /// \param area    The region to decompress, which must lie inside the image.
+        /// \param outputs A device buffer of area.width * area.height elements for each channel.
+        /// \param stream  If given, the work is enqueued on this stream and the call returns without waiting for it.
         ///
         /// \throws std::out_of_range if the region exceeds the image.
         /// \throws std::invalid_argument on a buffer count or size mismatch, or a buffer that is not device memory.
@@ -1012,7 +1008,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             this->read_region(this->all_channel_indices(), area, outputs, stream);
         }
 
-        /// \brief Decompress a region of the channels `channels` straight into device memory, see the host overload.
+        /// \brief Decompress a region of some of the channels into device (gpu) memory.
+        ///
+        /// \param area     The region to decompress, which must lie inside the image.
+        /// \param channels The indices of the channels in any order.
+        /// \param outputs  A device buffer of area.width * area.height elements for each index.
+        /// \param stream   If given, the work is enqueued on this stream and the call returns without waiting for it.
+        ///
+        /// \throws std::out_of_range if the region exceeds the image or an index does not exist.
+        /// \throws std::invalid_argument on a buffer count or size mismatch, or a buffer that is not device memory.
         void get_decompressed(
             const region& area,
             std::span<const size_t> channels,
@@ -1034,18 +1038,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return result;
         }
 
+        ///@}
 
-        /// \name Levels (derived, downsampled copies for fast reads at power-of-two scales)
+        /// \name Levels (downsampled copies for fast reads at power-of-two scales)
         ///@{
 
-        /// \brief Store downsampled levels of every channel (derived data for fast reads at power-of-two scales).
+        /// \brief Store downsampled levels of every channel for fast reads at power-of-two scales.
         ///
-        /// Every second power of two (sparse: 4x, 16x, 64x ...) or every one (full), until the coarsest level fits
-        /// 256 pixels each way. Each channel's reduction is chosen from the image: cryptomatte ID / coverage ranks
-        /// (from the `cryptomatte/<key>/name` metadata), OpenEXR ID names and depth take the top-left pixel,
-        /// everything else the mean. The channels' own chunks are untouched. This decodes and reduces the whole
-        /// image on the host; `params::levels` builds sparse levels on the gpu while a gpu image is compressed, with
-        /// the same result bit for bit.
+        /// The levels are the mean of the pixels, except for channels that cannot be averaged like IDs, cryptomattes
+        /// and depth. These take the top-left pixel instead.
+        ///
+        /// \note This decompresses the whole image. Setting `params::levels` when creating the image avoids that for
+        ///       the gpu codecs and gives the same result.
+        ///
+        /// \param mode Whether to store every second power of two (4x, 16x, 64x, ...) or all of them, up to the level
+        ///             that is at most 256 pixels wide and high.
         void build_levels(const enums::levels mode = enums::levels::sparse)
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -1059,8 +1066,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 return;
             }
-            // gpu: one batched compression per shift across a group of channels; a call per level and channel is
-            // latency bound (levels are small).
+            // The levels are small, so compress those of many channels together.
             const auto resolved =
                 detail::resolve_params(m_channels.front().compression_params(), m_channels.front().codec());
             for (size_t first = 0; first < m_channels.size();)
@@ -1112,10 +1118,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Decompress a region of every channel at 1/2^shift of the full resolution into host buffers.
         ///
-        /// `area` is in full-resolution pixels; each output holds `channel::scaled_region(area, shift)`, row by row.
-        /// When every channel stores level `shift`, one batched region read covers them all; otherwise each channel
-        /// reads its finest stored level at or below `shift` and reduces the rest of the way on the host (see the
-        /// channel overload). shift 0 is a plain region read.
+        /// If the level is not stored, it is computed from the next larger one or from the full resolution.
+        ///
+        /// \param area    The region in pixels of the full resolution.
+        /// \param shift   The level to read, 0 for the full resolution.
+        /// \param outputs A host buffer for each channel, filled with the rows of `channel::scaled_region(area,
+        /// shift)`.
         ///
         /// \throws std::out_of_range if the region exceeds the image.
         /// \throws std::invalid_argument if the outputs are not one per channel of the scaled region's size.
@@ -1169,13 +1177,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             this->get_decompressed(area, shift, std::span<const std::span<T>>(spans));
             return result;
         }
+
         ///@}
 
+        /// \name Image properties
+        ///@{
 
-        /// Retrieve the logical index of the given channel.
-        ///
-        /// This function searches for the specified channel name in the list of available channels.
-        /// If the channel is not found, it throws a `std::invalid_argument`.
+        /// Retrieve the index of the given channel.
         ///
         /// \param channelname The name of the channel to search for.
         /// \return The index of the channel if found.
@@ -1191,11 +1199,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
             throw std::out_of_range(std::format("Unknown channel name '{}'", channelname));
         }
-
-        ///@}
-
-        /// \name Image properties
-        ///@{
 
         /// Width of the Image
         size_t width() const noexcept
@@ -1222,7 +1225,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return m_channel_names;
         }
 
-        /// Set the channelnames according to their logical indices,
+        /// Set the channelnames in the order of the channels.
+        ///
+        /// \throws std::invalid_argument if there is not exactly one name per channel.
         void channel_names(std::vector<std::string> _channel_names)
         {
             if (_channel_names.size() != m_channels.size())
@@ -1232,10 +1237,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         "Invalid number of arguments received for setting channelnames. Expected vector size to be "
                         "exactly {} but instead got {}",
                         m_channels.size(),
-                        _channel_names.size())
-                        .c_str());
+                        _channel_names.size()));
             }
-            m_channel_names = _channel_names;
+            m_channel_names = std::move(_channel_names);
         }
 
         ///@}
@@ -1281,8 +1285,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Get the chunk size used for compression, this is the same across all channels.
         ///
-        /// \throws std::runtime_error If the channels of the image do not all share the same chunk size as this is
-        ///							   currently unsupported.
+        /// \throws std::runtime_error If the channels do not all have the same chunk size.
         ///
         /// \return The chunk size in bytes.
         size_t chunk_bytes() const
@@ -1301,6 +1304,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return chunk_size;
         }
 
+        /// \brief Get the block size used for compression, this is the same across all channels.
+        ///
+        /// \throws std::runtime_error If the channels do not all have the same block size.
+        ///
+        /// \return The block size in bytes.
         size_t block_bytes() const
         {
             size_t block_size = 0;
@@ -1317,13 +1325,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return block_size;
         }
 
-        /// The tile width every channel shares (see `params::tile_width`), 0 for runs of scanlines or no channels.
+        /// The tile width of all channels (see `params::tile_width`), 0 if they are not tiled.
         size_t tile_width() const noexcept
         {
             return m_channels.empty() ? 0 : m_channels.front().tile_width();
         }
 
-        /// The tile height every channel shares, 0 for runs of scanlines or no channels.
+        /// The tile height of all channels, 0 if they are not tiled.
         size_t tile_height() const noexcept
         {
             return m_channels.empty() ? 0 : m_channels.front().tile_height();
@@ -1332,8 +1340,29 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///@}
 
     private:
-        /// \brief The span overload of get_decompressed. `outputs_zeroed`: every output already holds zero bytes (the
-        /// vector API's value-initialized vectors), so constant chunks of zero bits are not written again.
+        /// \brief A chunk to decompress on the host.
+        struct chunk_task
+        {
+            size_t channel = 0;
+            /// The index of the chunk within the channel.
+            size_t chunk = 0;
+            std::span<T> output{};
+            /// The decompressed chunk to add to the output, a nullptr if there is none.
+            const T* parent = nullptr;
+        };
+
+        /// \brief Elements of a chunk to add to the differences in `output`.
+        struct parent_sum
+        {
+            T* output = nullptr;
+            const T* parent = nullptr;
+            size_t count = 0;
+        };
+
+        /// \brief Decompress every channel into host memory.
+        ///
+        /// \param outputs        A buffer of width * height elements for each channel.
+        /// \param outputs_zeroed Whether the buffers are filled with zeros, in which case chunks of zeros are skipped.
         void decompress_into(std::span<const std::span<T>> outputs, const bool outputs_zeroed) const
         {
             this->validate_output_count(outputs.size());
@@ -1376,12 +1405,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 [](const auto& channel) { return channel.is_regular_cpu(); });
             if (all_cpu)
             {
-                // Every chunk of every channel is one task, so the chunks of few-channel images still spread over
-                // all cores and no chunk waits for a channel barrier. A colour-predicted chunk whose parent chunk is
-                // decoded here too (same bytes) decodes to its differences, and a second pass adds the parent's output:
-                // no barrier between the decodes and no second decode of the parent.
-                std::vector<std::tuple<size_t, size_t, std::span<T>, const T*>> tasks;
-                // The decoded parent of chunk `chunk_idx` of channel `idx`, if another channel holds those bytes.
+                // Decompress all chunks at once. Those that are predicted from another channel are decompressed to the
+                // difference to it, which is added once both are done. This way the parent is only decompressed once.
+                std::vector<chunk_task> tasks;
+                // Where the parent of a chunk is decompressed to, if it is still the chunk of another channel.
                 const auto parent_output = [&](const size_t idx, const size_t chunk_idx) -> const T*
                 {
                     const auto* parent =
@@ -1402,7 +1429,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     for (const auto& [chunk_idx, span] : m_channels[idx].cpu_chunk_tasks(outputs[idx]))
                     {
-                        tasks.emplace_back(idx, chunk_idx, span, parent_output(idx, chunk_idx));
+                        tasks.push_back({idx, chunk_idx, span, parent_output(idx, chunk_idx)});
                     }
                 }
                 const size_t chunk_threads = tasks.size() >= std::thread::hardware_concurrency()
@@ -1414,28 +1441,28 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     tasks.end(),
                     [&](const auto& task)
                     {
-                        const auto& [idx, chunk_idx, span, parent] = task;
-                        m_channels[idx].decompress_cpu_chunk(span, chunk_idx, chunk_threads, parent != nullptr);
+                        m_channels[task.channel]
+                            .decompress_cpu_chunk(task.output, task.chunk, chunk_threads, task.parent != nullptr);
                     });
-                // The additions in pieces of 64K elements, so few large chunks still spread over the cores.
-                constexpr size_t piece = size_t{1} << 16;
-                std::vector<std::tuple<T*, const T*, size_t>> pieces;
-                for (const auto& [idx, chunk_idx, span, parent] : tasks)
+
+                // Split the additions so that a few large chunks also use all cores.
+                constexpr size_t piece_elems = size_t{1} << 16;
+                std::vector<parent_sum> sums;
+                for (const auto& task : tasks)
                 {
-                    for (size_t offset = 0; parent && offset < span.size(); offset += piece)
+                    for (size_t offset = 0; task.parent && offset < task.output.size(); offset += piece_elems)
                     {
-                        pieces.emplace_back(
-                            span.data() + offset,
-                            parent + offset,
-                            std::min(piece, span.size() - offset));
+                        sums.push_back(
+                            {task.output.data() + offset,
+                             task.parent + offset,
+                             std::min(piece_elems, task.output.size() - offset)});
                     }
                 }
                 std::for_each(
                     std::execution::par,
-                    pieces.begin(),
-                    pieces.end(),
-                    [](const auto& p)
-                    { blosc2::detail::colour_backward(std::get<0>(p), std::get<1>(p), std::get<2>(p)); });
+                    sums.begin(),
+                    sums.end(),
+                    [](const auto& sum) { blosc2::detail::colour_backward(sum.output, sum.parent, sum.count); });
                 return;
             }
 
@@ -1445,14 +1472,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// \brief Collect every chunk of every channel with its destination view (a run, or a tile's rectangle), if
-        /// all channels are gpu-compressed with one codec in regular schunks (so one batched decompression can cover
-        /// them).
+        /// \brief Collect the chunks of all channels if they can be decompressed in a single batch.
         ///
-        /// \tparam Span std::span<T> (host) or cuda::device_span<T> (device) outputs.
-        /// \tparam View cuda::pitched_span<T> (host) or cuda::device_pitched_span<T> (device).
+        /// \param outputs       The output of each channel.
+        /// \param chunks        Set to the chunks. The content is unspecified if this returns false.
+        /// \param chunk_outputs Set to the part of the output for each chunk.
         ///
-        /// \return false (leaving the vectors unspecified) if the channels cannot be batched.
+        /// \tparam Span std::span<T> for host memory or cuda::device_span<T> for device memory.
+        /// \tparam View cuda::pitched_span<T> for host memory or cuda::device_pitched_span<T> for device memory.
+        ///
+        /// \return False if the channels are not all compressed with the same gpu codec.
         template<typename Span, typename View>
         bool batched_gpu_chunks(
             std::span<const Span> outputs,
@@ -1484,8 +1513,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return indices;
         }
 
-        /// The region read of the channels `indices` into `outputs` (one per index): one plan and one batched call per
-        /// window across all of them if they share a codec, else channel by channel.
+        /// \brief Read a region of the channels `indices` into one output each.
         template<typename Out>
         void read_region(
             const std::vector<size_t>& indices,
@@ -1497,7 +1525,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument(
                     std::format(
-                        "compressed::image::get_decompressed: expected {} buffers (one per channel), got {}",
+                        "compressed::image::get_decompressed: expected a buffer for each of the {} channels, got {}",
                         indices.size(),
                         outputs.size()));
             }
@@ -1539,8 +1567,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// The gpu level builder for an image about to be compressed with `resolved` (see `params::levels`), or null
-        /// when its levels, if it wants any, are built on the host afterwards (finish_levels).
+        /// \brief Create the levels of an image that is about to be compressed on the gpu.
+        ///
+        /// \param chunk_rows The rows of a chunk, by default those that fit the chunk size.
+        ///
+        /// \return A nullptr if there are no levels to build or if they have to be built on the host.
         static std::unique_ptr<detail::gpu_levels<T>> make_gpu_levels(
             const detail::resolved_params& resolved,
             const size_t width,
@@ -1570,7 +1601,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 detail::classify_reductions(names, metadata, nchannels));
         }
 
-        /// Give every channel the levels `resolved.levels` asks for: the gpu builder's, else built on the host now.
+        /// \brief Set the levels of every channel, either from `levels` or by building them on the host.
         void finish_levels(const detail::resolved_params& resolved, detail::gpu_levels<T>* levels)
         {
             if (!levels)
@@ -1607,21 +1638,23 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument(
                     std::format(
-                        "compressed::image::get_decompressed: expected {} buffers (one per channel), got {}",
+                        "compressed::image::get_decompressed: expected a buffer for each of the {} channels, got {}",
                         m_channels.size(),
                         count));
             }
         }
 
-        /// \throws std::invalid_argument if `channel` does not fit this image: another width or height, or another
-        ///         tile, block or chunk size than the image's channels, which all share them.
+        /// Check that a channel can be added to the image.
+        ///
+        /// \throws std::invalid_argument if its size is not that of the image or its tile, block or chunk size is not
+        ///         that of the other channels.
         void validate_channel(const NAMESPACE_COMPRESSED_IMAGE::channel<T>& channel, const std::string_view name) const
         {
             if (channel.width() != m_width || channel.height() != m_height)
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Cannot add channel '{}': it is {}x{} pixels, the image {}x{}.",
+                        "Cannot add channel '{}' with a size of {}x{} to an image with a size of {}x{}.",
                         name,
                         channel.width(),
                         channel.height(),
@@ -1633,8 +1666,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Cannot add channel '{}': its tiles of {} x {} differ from the image's {} x {} (0 x 0: runs of"
-                        " scanlines), which every channel shares.",
+                        "Cannot add channel '{}' with a tile size of {}x{} to an image with a tile size of {}x{}. All"
+                        " channels must have the same tile size, which is 0x0 without tiles.",
                         name,
                         channel.tile_width(),
                         channel.tile_height(),
@@ -1646,8 +1679,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Cannot add channel '{}': its block / chunk size of {:L} / {:L} bytes differs from the image's"
-                        " {:L} / {:L}, which every channel shares.",
+                        "Cannot add channel '{}' with a block size of {:L} and a chunk size of {:L} bytes to an image"
+                        " with sizes of {:L} and {:L}. All channels must have the same sizes.",
                         name,
                         channel.block_bytes(),
                         channel.chunk_bytes(),
@@ -1656,9 +1689,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// `names` if it is empty or holds one name per channel.
+        /// Check that there are either no names or one per channel.
         ///
-        /// \throws std::invalid_argument otherwise.
+        /// \throws std::invalid_argument if the number of names does not match.
+        ///
+        /// \return The names.
         static std::vector<std::string> validate_channel_names(
             std::vector<std::string> names,
             const size_t num_channels)
@@ -1667,14 +1702,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Expected no channel names or one per channel ({}), got {} names.",
+                        "Expected either no names or one for each of the {} channels, got {} names.",
                         num_channels,
                         names.size()));
             }
             return names;
         }
 
-        /// Bytes per channel of a ring slot: a band, which tiled storage holds tile-major with its padding columns.
+        /// The bytes a band of one channel takes in memory, including the padding of its tiles.
         static size_t slot_bytes(
             const size_t band_size_aligned,
             const size_t width,
@@ -1684,7 +1719,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 return band_size_aligned;
             }
-            // Whole padded tiles: an image shorter than a tile still fills a full tile row.
             const size_t padded = (width + resolved.tile_width - 1) / resolved.tile_width * resolved.tile_width;
             const size_t th = resolved.tile_height;
             const size_t rows = (band_size_aligned / (width * sizeof(T)) + th - 1) / th * th;
@@ -1692,18 +1726,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
-        /// \brief Convert pixels read in the file's own channel formats into T, channel `c` to `outputs[c]` (every
-        /// `stride` elements).
+        /// \brief Convert pixels from the formats of the file to T.
         ///
-        /// OIIO's read_scanlines does the same conversion (convert_pixel_values per channel) whenever a file's formats
-        /// differ from the requested type, but on the reading thread, one channel after the other: on MonzaSP1 (mixed
-        /// half/float channels) a read as half took 950 ms where OpenEXR decoding into half buffers takes 640. Here it
-        /// runs over pixel blocks in parallel.
+        /// OpenImageIO can also do this while reading, but only on a single thread.
         ///
-        /// \param native The interleaved pixels as stored, channel c in `formats[c]`.
-        /// \param formats The stored format of each channel.
-        /// \param outputs Where each channel's first converted value goes.
-        /// \param stride The element step between a channel's values in `outputs`.
+        /// \param native  The interleaved pixels.
+        /// \param formats The format of each channel in `native`.
+        /// \param outputs The first element to write for each channel.
+        /// \param stride  The number of elements between two pixels of a channel in `outputs`.
         static void convert_native(
             std::span<const std::byte> native,
             std::span<const OIIO::TypeDesc> formats,
@@ -1713,13 +1743,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         struct ring_buffer_slot
         {
-            /// Planar band per channel; tile-major (chunk order, padded) with tiled storage.
+            /// The band of each channel. With tiles it holds the padded tiles one after another.
             std::vector<util::default_init_vector<T>> deinterleaved_buffer;
 
             /// Resize the ring buffer slots.
             ///
-            /// The buffers are deliberately not page-locked: registering them costs more per read (50-130 ms for
-            /// 64 MB) than the pageable host-to-device copies it would speed up.
+            /// \note These are not page-locked as doing so takes longer than what it saves for the upload.
             static void resize(
                 std::vector<ring_buffer_slot>& buffers,
                 size_t num_channels,
@@ -1745,30 +1774,22 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         using ring_buffer_t = std::vector<ring_buffer_slot>;
 
-        /// Reader threads of a read, each with its own band buffer (and its own ImageInput where the file can be opened
-        /// again): each reads a band, deinterleaves and compresses it, so while one compresses the other keeps
-        /// OpenEXR's pool busy, and two inputs fill the idle tail of each other's read call.
-        /// Three readers were up to 10% faster on full frames but held ~450 MB more host memory on MonzaSP1.
+        /// The number of threads that each read, deinterleave and compress a band at a time.
         static constexpr size_t s_readers = 2;
-        /// Bytes per read_scanlines / read_tiles call. OpenEXR decodes the line blocks of one call in parallel, so
-        /// small calls starve its thread pool: 8 MB (4 zip blocks of an 8000-wide RGBA float image) made a read ~50%
-        /// slower than a plain OIIO read of the whole image, 32 MB is faster than it (Blue_Lagoon float, lz4: 695 ->
-        /// 380 ms).
+        /// The bytes to read per call to OpenImageIO. OpenEXR only decodes the scanlines of one call in parallel, so
+        /// this has to be large enough to use all threads.
         static constexpr size_t s_sub_band_bytes = size_t{32} << 20;
-        /// Input bytes per gpu band, i.e. per batched compress call (see band_chunk_rows). 32 MB is where the per-call
-        /// cost stops showing (Blue_Lagoon float zstd_gpu: one 4 MB chunk row per call 1000 ms, 32 MB bands 362 ms).
+        /// The bytes to compress per call to a gpu codec.
         static constexpr size_t s_gpu_band_bytes = size_t{32} << 20;
 
-        /// \brief How many chunk rows one band of a read spans.
+        /// \brief The number of chunk rows to read and compress at once.
         ///
-        /// A band is one read and one compression task. For gpu codecs that task is one batched compress call with an
-        /// upload, the nvcomp launches, a download and a sync; a single chunk row of a few channels (4 MB for an RGBA
-        /// float image) is far too little work to amortise that, so gpu bands span several chunk rows. The chunks keep
-        /// their size (and so their random access granularity). cpu codecs compress per chunk anyway: one row.
+        /// Every call to a gpu codec has a fixed cost, so they compress several rows. The cpu codecs compress a single
+        /// one.
         ///
-        /// \param codec The compression codec.
-        /// \param chunk_row_bytes The bytes of one chunk row over all channels read together.
-        /// \param total_chunk_rows The chunk rows of the image; a band never spans more.
+        /// \param codec            The compression codec.
+        /// \param chunk_row_bytes  The bytes of a row of chunks over all channels.
+        /// \param total_chunk_rows The number of chunk rows of the image.
         static size_t band_chunk_rows(enums::codec codec, size_t chunk_row_bytes, size_t total_chunk_rows)
         {
             if (!enums::is_gpu_codec(codec) || chunk_row_bytes == 0)
@@ -1780,20 +1801,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
 
     private:
-        /// All the channels, each holding their own decompression and compression context.
+        /// The channels in the order of `m_channel_names`.
         std::vector<NAMESPACE_COMPRESSED_IMAGE::channel<T>> m_channels{};
 
         /// Arbitrary user metadata, not authored or managed by us, it's up to the caller to handle what goes in and
         /// comes out
         json_ordered m_metadata{};
 
-        /// Optional set of channelnames to associate to the channels. If not specified sensible defaults are chosen.
-        /// For example, if 3 channels are provided we default to { "R", "G", "B" }
+        /// The names of the channels, empty if they have none.
         std::vector<std::string> m_channel_names{};
 
-        /// \brief Compress host `channels` into `m_channels` with a cpu codec. With `cross_channel` the members 0 and 2
-        /// of each colour group (R, B / X, Z) store chunks as differences to member 1 where that pays (see
-        /// `detail::schunk::set_chunk_from_parent`); member 1 is compressed first. Tiled channels stay independent.
+        /// \brief Compress the channels with a cpu codec.
+        ///
+        /// If `params::cross_channel` is set, the chunks of R and B (or X and Z) are stored as the difference to G (or
+        /// Y) where that makes them smaller. This is not supported for tiles.
         void construct_cpu_channels(
             const std::vector<std::span<const T>>& channels,
             const size_t width,
@@ -1809,9 +1830,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     parent_of[members[2]] = static_cast<int>(members[1]);
                 }
             }
-            // The colour estimates (`blosc2::detail::colour_pays`, single-threaded per chunk) of every child chunk go
-            // to the shared pool first and run while the parents compress: made one after another between the
-            // children's parallel compressions they left the pool idle (photo_srgb: -10% construct time without them).
+            // Decide which chunks to store as a difference while the parents are being compressed.
             const size_t chunk_elems = util::align_chunk_to_scanlines_elems<T>(width, resolved.chunk_bytes);
             std::vector<std::array<size_t, 2>> estimates; // {channel, first element}
             for (size_t idx = 0; idx < channels.size(); ++idx)
@@ -1858,7 +1877,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                                                                    compcode);
                         }));
             }
-            // Wait for the estimates on every way out: they write into `pays`.
+            // The tasks write into `pays`, so also wait for them if an exception is thrown.
             const auto wait_estimates = [&pending]
             {
                 if (pending)
@@ -1909,7 +1928,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
                 detail::schunk<T> schunk(resolved.block_bytes, parent_schunk->chunk_bytes());
                 schunk.resize(parent_schunk->num_chunks());
-                // The up-front estimates hold only if the parent was cut into the same chunks; otherwise estimate here.
+                // The estimates can only be used if the parent was split into the same chunks.
                 const auto first_estimate =
                     std::find_if(estimates.begin(), estimates.end(), [idx](const auto& e) { return e[0] == idx; });
                 const bool same_chunks =
@@ -1945,8 +1964,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// Point every member of a colour group at its siblings' storage, so chunks compressed back later keep the
-        /// cross-channel prediction (see `channel::m_siblings`). Only where the groups were predicted at construction.
+        /// \brief Let the channels of a colour group know each other, so chunks that are modified later can still be
+        /// predicted from them (see `channel::m_siblings`).
         void link_colour_groups(const detail::resolved_params& resolved)
         {
             if (!enums::is_gpu_codec(resolved.codec) || !resolved.cross_channel)
@@ -1971,14 +1990,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         size_t m_height = 0;
 
     private:
-        // Implementations for the read() functions.
-        // -----------------------------------------------------------------------------------
-        // -----------------------------------------------------------------------------------
-
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 
-        /// \brief `read` over one or more inputs of the same file: one reader thread per input (see
-        /// read_contiguous_channels_impl). Every input must be open on the same file; the first one is configured.
+        /// \brief Read an image from one or more inputs that are opened on the same file.
         static image read_inputs(
             std::vector<std::unique_ptr<OIIO::ImageInput>> inputs,
             const read_options& options,
@@ -1986,27 +2000,24 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Read a contiguous channel sequence from the passed inputs
         ///
-        /// When reading with OpenImageIO it is a lot more efficient to parse as many channels as possible in one go
-        /// rather than reading one channel at a time as the ImageInput keeps the data as compressed (in many cases).
-        /// If we were to read one channel at a time this would significantly slow down our read speeds.
+        /// OpenImageIO can only read contiguous channels at once, which is a lot faster than reading one channel at a
+        /// time.
         ///
-        /// Due to us only being able to read contiguous channels at a time this helper function allows us to do that.
-        ///
-        /// One reader thread per ring buffer slot takes the next band, reads it into its slot, deinterleaves and
-        /// compresses it. Readers share the inputs round robin, one read call per input at a time.
+        /// Each slot of the ring buffer has a thread that reads, deinterleaves and compresses the next band until none
+        /// are left.
         ///
         /// \param inputs The opened OpenImageIO ImageInputs, all on the same file and subimage.
         /// \param subimage The subimage to read
         /// \param chbegin The start channel to read
         /// \param chend The end channel to read
-        /// \param resolved The codec, level, block size and gpu device to compress with
-        /// \param ring_buffer One band buffer per reader thread.
-        /// \param scanlines_per_chunk The number of scanlines that fit into one chunk (exactly).
-        /// \param chunks_per_band How many chunk rows one band (one read and one compression task) spans.
-        /// \param schunks The schunks for compression, must be exactly nchannels amount
-        /// \param postprocess If set, applied to each band of each channel before it is compressed.
-        /// \param levels If set, every gpu chunk is also reduced into its levels while it is on the device.
-        /// \param first_channel The image's index of channel `chbegin` (for `levels`).
+        /// \param resolved The parameters to compress with
+        /// \param ring_buffer The buffers for the bands
+        /// \param scanlines_per_chunk The number of scanlines per chunk
+        /// \param chunks_per_band The number of chunk rows per band
+        /// \param schunks The schunk to write each channel to
+        /// \param postprocess If set, called for each band before it is compressed, see `read_options`
+        /// \param levels If set, the levels to build while compressing with a gpu codec
+        /// \param first_channel The index of channel `chbegin` within the image
         template<bool read_tiles>
         static void read_contiguous_channels_impl(
             std::span<const std::unique_ptr<OIIO::ImageInput>> inputs,
@@ -2021,7 +2032,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             const std::function<void(size_t, std::span<T>)>& postprocess,
             detail::gpu_levels<T>* levels,
             const size_t first_channel);
-
 
 #endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
     };

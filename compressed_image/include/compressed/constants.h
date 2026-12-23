@@ -1,3 +1,18 @@
+/*
+How to compress a channel or an image.
+
+This header file includes the following:
+
+codec_defaults, get_codec_defaults
+    The block size, chunk size and level of each codec.
+
+params
+    The parameters that can be set for compressing a channel or image.
+
+region
+    A rectangle of an image or channel.
+*/
+
 #pragma once
 
 #include <cstddef>
@@ -9,14 +24,12 @@
 
 namespace NAMESPACE_COMPRESSED_IMAGE
 {
-    /// Fallback chunk size (4MB) for internal placeholders and codecs without a tuned entry. The public API defaults
-    /// come from `get_codec_defaults`.
+    /// The chunk size (4MB) where no codec is known, see `get_codec_defaults` for the ones of each codec.
     constexpr static inline size_t s_default_chunk_bytes = 4'194'304;
-    /// Fallback block size (32KB) for internal placeholders and codecs without a tuned entry. The public API defaults
-    /// come from `get_codec_defaults`.
+    /// The block size (32KB) where no codec is known, see `get_codec_defaults` for the ones of each codec.
     constexpr static inline size_t s_default_block_bytes = 32'768;
 
-    /// Block size, chunk size and compression level used when the caller does not pass one.
+    /// The block size, chunk size and compression level that are used if the caller does not pass them.
     struct codec_defaults
     {
         size_t block_bytes;
@@ -24,43 +37,38 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         uint8_t level;
     };
 
-    /// Per-codec defaults measured in the E3 sweep (RTX 5080 / 32 threads); explicit arguments always win.
+    /// The defaults of each codec. The level is ignored by the gpu codecs.
     ///
-    /// The level only matters for the cpu codecs. cpu zstd uses 4 instead of 9: blosc2 maps level 9 to zstd level 22
-    /// (~12 MB/s) while 4 maps to zstd level 7, ~200x faster for ~0.1% ratio.
+    /// \note The levels are those of blosc2, which maps the level 9 of zstd to its level 22. This is a lot slower than
+    ///       the default for almost the same size.
     constexpr codec_defaults get_codec_defaults(const enums::codec codec) noexcept
     {
-        constexpr size_t KB = 1024;
-        constexpr size_t MB = 1024 * KB;
+        constexpr size_t kb = 1024;
+        constexpr size_t mb = 1024 * kb;
         switch (codec)
         {
-        // zstd_gpu 32 KB since planepack (Dec 2026): -24% compress / -27% decode on 1024 mosaics, neutral on full
-        // frames, -0.4% ratio, -17% compress VRAM.
         case enums::codec::zstd_gpu:
-            return {32 * KB, 1 * MB, 9};
-        // lz4_gpu 16 KB since planepack (Dec 2026): nvcomp's lz4 runs one warp per block, ~3x slower per byte on the
-        // literal-heavy packed planes of noisy data, so small images were latency bound. 1024 mosaics -27% compress /
-        // -23% decode, full frames -15% / -16%, bytes +0.1%.
+            return {32 * kb, 1 * mb, 9};
         case enums::codec::lz4_gpu:
-            return {16 * KB, 1 * MB, 9};
+            return {16 * kb, 1 * mb, 9};
         case enums::codec::snappy_gpu:
         case enums::codec::deflate_gpu:
         case enums::codec::gdeflate_gpu:
-            return {32 * KB, 1 * MB, 9};
+            return {32 * kb, 1 * mb, 9};
         case enums::codec::cascaded_gpu:
-            return {128 * KB, 4 * MB, 9};
+            return {128 * kb, 4 * mb, 9};
         case enums::codec::zstd:
-            return {32 * KB, 16 * MB, 4};
+            return {32 * kb, 16 * mb, 4};
         case enums::codec::lz4:
-            return {64 * KB, 16 * MB, 9};
+            return {64 * kb, 16 * mb, 9};
         case enums::codec::lz4hc:
         case enums::codec::blosclz:
-            return {32 * KB, 16 * MB, 9};
+            return {32 * kb, 16 * mb, 9};
         }
         return {s_default_block_bytes, s_default_chunk_bytes, 9};
     }
 
-    /// How to compress a channel or image; every unset field takes the codec's `get_codec_defaults`.
+    /// How to compress a channel or image. Fields that are not set use the defaults of the codec.
     ///
     /// Example:
     /// \code{.cpp}
@@ -69,45 +77,47 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     /// \endcode
     struct params
     {
-        /// Unset: `lz4` for host data, `lz4_gpu` for device data; `image::add_channel` uses the image's codec. A gpu
-        /// codec without a usable gpu falls back to its cpu equivalent (with a warning).
+        /// The codec, by default `lz4` for data in host memory and `lz4_gpu` for data in device memory.
+        /// `image::add_channel` uses the one of the image instead. If there is no usable gpu, a gpu codec falls back to
+        /// its cpu equivalent with a warning.
         std::optional<enums::codec> codec{};
-        /// 0-9, only used by the cpu codecs; anything above 9 throws std::invalid_argument. Note that an integer above
-        /// 255 wraps when converted to uint8_t.
+        /// The compression level between 0 and 9, which is only used by the cpu codecs. Anything above 9 throws a
+        /// std::invalid_argument.
         std::optional<uint8_t> level{};
         /// The size of the blocks inside a chunk, in bytes.
         std::optional<size_t> block_bytes{};
-        /// The size of a chunk in bytes, aligned down to whole scanlines; a multiple of sizeof(T). Ignored with tiles.
+        /// The size of a chunk in bytes, which is rounded down to whole scanlines. This is ignored for tiles.
         std::optional<size_t> chunk_bytes{};
-        /// The gpu to compress on, only used by the gpu codecs; unset: the calling thread's current device.
+        /// The gpu to compress on, by default the current device of the calling thread. This is only used by the gpu
+        /// codecs.
         std::optional<int> gpu_device{};
-        /// Store the channel as tiles of `tile_width` x `tile_height` pixels instead of runs of whole scanlines: each
-        /// tile is one chunk (row by row inside it), so a region read only decompresses the tiles it overlaps rather
-        /// than every full-width row of it. Set both or neither; 0 x 0 forces runs of scanlines. Unset (and with
-        /// `chunk_bytes` unset too), the gpu codecs tile wide images by themselves (`detail::auto_tile_shape`: when a
-        /// chunk of whole scanlines would hold fewer than 64 rows), which gains ratio as well; the cpu codecs keep
-        /// scanlines. Tiles at the right and bottom edges are padded to the full size (repeating the last column and
-        /// row); the padding is never returned.
+        /// The width of the tiles to store the channel as, instead of whole scanlines. Each tile is a chunk, so reading
+        /// a region only decompresses the tiles that overlap it.
+        ///
+        /// Either both the width and height have to be set or none of them. If they are not set, the gpu codecs use
+        /// tiles for wide images unless `chunk_bytes` is set (see `detail::auto_tile_shape`) and the cpu codecs never
+        /// do. Setting both to 0 disables tiles.
         std::optional<size_t> tile_width{};
-        /// See `tile_width`.
+        /// The height of the tiles, see `tile_width`.
         std::optional<size_t> tile_height{};
-        /// Downsampled levels an image builds while it is compressed (`image::build_levels`), for fast reads at a
-        /// power-of-two scale. Only the image constructors and `image::read` use it. With a gpu codec, sparse levels
-        /// are reduced on the gpu inside the compression batches (the chunk rows of bands are then rounded down to a
-        /// multiple of 64, so that every level pixel comes from one chunk); otherwise (cpu codecs, `full`, chunks
-        /// not 64-aligned) they are built on the host afterwards, which costs a decode of the whole image.
+        /// The downsampled levels to store for fast reads at a power-of-two scale, see `image::build_levels`. These are
+        /// only built by the constructors of an image and `image::read`.
+        ///
+        /// \note Only the sparse levels of a gpu codec are built during the compression. All others need to decompress
+        ///       the whole image afterwards.
         enums::levels levels = enums::levels::none;
-        /// Predict the channels of a colour group (R, G, B or X, Y, Z of one layer, found by channel name) from each
-        /// other where that is estimated to compress better, chosen per chunk (cpu codecs: R and B / X and Z from G /
-        /// Y, untiled images built from host memory or read from files). Decoding a predicted channel on its own then
-        /// also decodes the channels it is predicted from. Unset: on, except for `cascaded_gpu`.
+        /// Whether to predict the channels R, G, B or X, Y, Z of a layer from each other, by default for all codecs but
+        /// `cascaded_gpu`. This is decided for each chunk by what is estimated to be smaller.
+        ///
+        /// \note Decompressing such a channel on its own also decompresses those it is predicted from. The cpu codecs
+        ///       do not support this for tiles.
         std::optional<bool> cross_channel{};
-        /// gpu codecs with `cross_channel` only, opt-in: also predict the R, G, B channels of every other layer (render
-        /// pass, e.g. `VRayDiffuseFilter.R`; cryptomatte layers excluded) from the beauty's (unprefixed R, G, B) where
-        /// that is estimated to compress better, chosen per chunk and channel; the colour prediction then works on the
-        /// differences. Costs: decoding such a channel on its own also decodes its beauty channel and their colour
-        /// parents (at most 4 chunks per chunk with the default star modes), and a pass keeps referencing the beauty
-        /// it was compressed against (chunks edited later are compressed without it).
+        /// Whether to predict the R, G and B channels of each layer from those of the beauty (the ones without a layer
+        /// name), except for cryptomattes. This needs a gpu codec and `cross_channel`.
+        ///
+        /// \note Decompressing such a channel on its own also decompresses the beauty and any channels these are
+        ///       predicted from, which are up to 4 chunks for each chunk. Chunks that are modified later are no longer
+        ///       predicted from the beauty.
         bool predict_layers = false;
     };
 

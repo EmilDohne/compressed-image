@@ -53,22 +53,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        /// \brief Sees the chunks of a compress batch on the device, between their upload and the filters.
+        /// \brief A function that is called with the chunks of a batch after they were uploaded.
         ///
-        /// Called on the lane's thread (its `cudaStreamPerThread` orders the work) with input indices and, per index,
-        /// the chunk in device memory (its padded `width` x `height`, row by row), or nullptr for a constant host chunk
-        /// that never reaches the device. Work it enqueues must only read the chunks: the filters run after it in the
-        /// same buffer. Lanes call it concurrently.
+        /// It is called with the indices of the inputs and each chunk in device memory including its padding, or a
+        /// nullptr for a constant chunk as these are not uploaded. It may enqueue work that reads the chunks on
+        /// `cudaStreamPerThread`. It can be called from several threads at once.
         using batch_tap =
             std::function<void(std::span<const size_t> indices, std::span<const std::byte* const> device_chunks)>;
 
 
         namespace detail
         {
-            /// \brief Check that every non-empty output of a decompression holds exactly its chunk's elements: the
-            /// decoders size their segments from the outputs, so a mismatch would decode garbage or overflow them.
+            /// \brief Check that every output has the size of its chunk. Empty outputs are skipped.
             ///
-            /// \throws std::invalid_argument if the counts or any size disagree.
+            /// \throws std::invalid_argument if the counts or any size do not match.
             template<typename T, typename Output>
             void validate_outputs(std::span<const compressed_chunk<T>* const> chunks, std::span<const Output> outputs)
             {
@@ -83,7 +81,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         throw std::invalid_argument(
                             std::format(
-                                "decompress: output {} holds {} elements, its chunk {}",
+                                "decompress: output {} holds {} elements but its chunk holds {}",
                                 i,
                                 outputs[i].size(),
                                 chunks[i]->size()));
@@ -114,13 +112,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             template<typename T>
             struct compressor
             {
+                /// \brief The filters that are applied if the caller does not pass any.
+                ///
+                /// The values are predicted from their neighbours and stored as the bit planes of the differences.
                 virtual std::vector<gpu_filter> get_default_filters() const
                 {
-                    // med predictor -> fold the sign (zigzag / signmag) -> hilbert reorder -> sparse bit planes.
-                    // signmag keeps the trailing zero bits of residuals zero (data converted from a narrower type);
-                    // zigzag is better where there are none. planepack (bit planes that leave out the planes a group of
-                    // 8 residuals does not use) beats bitshuffle with every nvcomp codec: zstd +3%, lz4 / snappy /
-                    // deflate / gdeflate +30..60%, and with it the 2D stages pay for every codec (+4..7% over delta).
                     using enum cuda::enums::filter;
                     std::vector<gpu_filter> filters;
                     if constexpr (!std::is_integral_v<T>)
@@ -128,6 +124,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         filters.push_back(gpu_filter{fmap});
                     }
                     filters.push_back(gpu_filter{med});
+                    // The differences have trailing zero bits if the data was converted from a smaller type. signmag
+                    // keeps these and zigzag does not, which is better if there are none.
                     if constexpr (sizeof(T) == 1 || (!std::is_integral_v<T> && sizeof(T) == 2))
                     {
                         filters.push_back(gpu_filter{zigzag});
@@ -141,26 +139,26 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return filters;
                 }
 
-                /// \brief The per-chunk variants of the default float pipeline, chosen by sampling host chunks
-                /// (`sample_variant`). Each replaces `fmap` at the head by an elementwise involution:
-                /// - f2h: float32 holding half data (full frames: Opel -4.7% / Monza -1.5% bytes on zstd, -12% / -6% on
-                /// lz4);
-                /// - q255 / q65535: integer images read as float or half, levels k * float(1 / N) become k, then
-                ///   zigzag instead of signmag on float32 (integer residuals have no trailing zero bits to keep).
+                /// \brief Pipelines for floating point data that was converted from another type. They use another
+                /// first filter than the default pipeline.
                 enum class pipeline_variant : uint8_t
                 {
+                    /// The default pipeline.
                     none,
+                    /// For float data that was converted from half.
                     f2h,
+                    /// For data that was converted from uint8_t.
                     q255,
+                    /// For data that was converted from uint16_t.
                     q65535,
                 };
                 constexpr static size_t s_variant_count = 4;
                 using variant_pipelines = std::array<std::optional<std::vector<gpu_filter>>, s_variant_count>;
 
-                /// \brief The pipelines this call may take, indexed by pipeline_variant: [none] is `filters`, the
-                /// others exist only if `filters` is the default float pipeline, their gpu_settings switch is on and
-                /// every plugin they need is loaded (explicit filters are kept as given; all heads must run for a mixed
-                /// batch).
+                /// \brief The pipelines that can be used for a chunk, indexed by pipeline_variant.
+                ///
+                /// The variants are only set if `filters` are the default ones, their plugins are available and they
+                /// are enabled in the gpu_settings.
                 variant_pipelines variant_filters(const std::vector<gpu_filter>& filters) const
                 {
                     variant_pipelines out;
@@ -169,7 +167,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         using enum cuda::enums::filter;
                         if (filters.empty() || filters.front().type != fmap || filters != this->get_default_filters() ||
-                            !filter::fmap::instance().available())
+                            !cuda::filter::fmap::instance().available())
                         {
                             return out;
                         }
@@ -187,17 +185,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                             return pipeline;
                         };
-                        if (std::is_same_v<T, float> && settings.f2h && filter::f2h::instance().available())
+                        if (std::is_same_v<T, float> && settings.f2h && cuda::filter::f2h::instance().available())
                         {
                             out[static_cast<size_t>(pipeline_variant::f2h)] = with_head(f2h);
                         }
-                        if (settings.quant && filter::zigzag::instance().available())
+                        if (settings.quant && cuda::filter::zigzag::instance().available())
                         {
-                            if (filter::q255::instance().available())
+                            if (cuda::filter::q255::instance().available())
                             {
                                 out[static_cast<size_t>(pipeline_variant::q255)] = with_head(q255);
                             }
-                            if (filter::q65535::instance().available())
+                            if (cuda::filter::q65535::instance().available())
                             {
                                 out[static_cast<size_t>(pipeline_variant::q65535)] = with_head(q65535);
                             }
@@ -206,7 +204,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return out;
                 }
 
-                /// \brief The variant a pipeline is (from its head), for decoding cross-channel children.
+                /// \brief The variant of a pipeline.
                 static pipeline_variant variant_of(const std::vector<gpu_filter>& filters)
                 {
                     if (filters.empty())
@@ -226,9 +224,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Whether `filters` is the default pipeline, the only one whose med is chosen per chunk
-                /// (explicit filters are kept as given, as for f2h). Its variants (`variant_filters`) choose too: test
-                /// the call's filters, before a variant replaces them. See cuda::predictor_choice_at.
+                /// \brief Whether the predictor may be chosen per chunk (see cuda::predictor_choice_at), which is only
+                /// the case for the default filters.
                 bool chooses_predictor(const std::vector<gpu_filter>& filters) const
                 {
                     return filters == this->get_default_filters();
@@ -251,10 +248,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Whether `pred` holds for 4096 elements of a host chunk in 256 runs of 16 (one cache line
-                /// each, so the scan touches 16 KB of the chunk). The runs start at golden-ratio fractions of the
-                /// chunk, which never align with its scanlines (evenly spaced runs of a tile all started in column 0
-                /// and missed float columns). False for an empty chunk.
+                /// \brief Whether `pred` holds for 4096 elements of a chunk.
+                ///
+                /// These are 256 runs of 16 elements. Their distances are multiples of the golden ratio so that they do
+                /// not all start in the same column.
+                ///
+                /// \return False for an empty chunk.
                 template<typename Pred>
                 static bool all_sampled(const pitched_span<const T>& data, Pred&& pred)
                 {
@@ -277,14 +276,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return count > 0;
                 }
 
-                /// \brief Whether a host chunk holds half data: every sampled element converts to half and back
-                /// bit-exactly. A wrong guess only costs ratio (f2h is lossless on any data); accepting chunks where
-                /// only most samples are half lost ratio (mosaics: 90% -1..5%, 50% -3..8%), so it takes all of them.
+                /// \brief Whether all sampled elements of a chunk can be converted to half and back without a loss.
                 static bool is_halfable(const pitched_span<const T>& data)
                 {
                     if constexpr (std::is_same_v<T, float>)
                     {
-                        return all_sampled(
+                        return compressor::all_sampled(
                             data,
                             [](const float value)
                             {
@@ -298,11 +295,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Whether a host chunk holds an integer image read as float (the levels of the q<N> filters,
-                /// plugins/common/quant.cuh): every sampled element is exactly float(k) * float(1 / N) (half: rounded
-                /// to half; k <= 255 for half and N = 65535), and some is neither 0 nor 1 (black-and-white masks keep
-                /// the default pipeline, which is as good there). A wrong guess only costs ratio (q<N> is lossless on
-                /// any data).
+                /// \brief Whether a chunk was converted from integers with a maximum of N.
+                ///
+                /// All sampled elements have to be float(k) * float(1 / N) for some integer k, which is limited to 255
+                /// for half. This is false if all of them are 0 or 1.
                 template<uint32_t N>
                 static bool is_quantized(const pitched_span<const T>& data)
                 {
@@ -310,7 +306,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         constexpr uint32_t k_max = (sizeof(T) == 2 && N > 255) ? 255 : N;
                         bool inner = false;
-                        const bool all = all_sampled(
+                        const bool all = compressor::all_sampled(
                             data,
                             [&](const T value)
                             {
@@ -332,23 +328,25 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief The variant a host chunk takes: f2h, q255, q65535 in that order, the first whose pipeline
-                /// exists in `pipelines` and whose sample test passes; none otherwise.
+                /// \brief Choose the variant for a chunk by its content.
+                ///
+                /// \param data      The chunk, in host memory.
+                /// \param pipelines The pipelines to choose from.
                 static pipeline_variant sample_variant(
                     const pitched_span<const T>& data,
                     const variant_pipelines& pipelines)
                 {
                     const auto has = [&](const pipeline_variant v)
                     { return pipelines[static_cast<size_t>(v)].has_value(); };
-                    if (has(pipeline_variant::f2h) && is_halfable(data))
+                    if (has(pipeline_variant::f2h) && compressor::is_halfable(data))
                     {
                         return pipeline_variant::f2h;
                     }
-                    if (has(pipeline_variant::q255) && is_quantized<255>(data))
+                    if (has(pipeline_variant::q255) && compressor::template is_quantized<255>(data))
                     {
                         return pipeline_variant::q255;
                     }
-                    if (has(pipeline_variant::q65535) && is_quantized<65535>(data))
+                    if (has(pipeline_variant::q65535) && compressor::template is_quantized<65535>(data))
                     {
                         return pipeline_variant::q65535;
                     }
@@ -357,7 +355,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 virtual ~compressor() = default;
 
-                /// \brief The chunk of an empty input: no blocks, nothing to run on the gpu.
+                /// \brief The chunk of an empty input, which has no blocks.
                 static compressed_chunk<T> empty_chunk(
                     const nvcomp_context& context,
                     const std::vector<gpu_filter>& filters)
@@ -372,10 +370,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         0);
                 }
 
-
-                /// \brief Compress one host buffer: a batch of one (see compress_batch), so the same chunk.
+                /// \brief Compress a single buffer.
                 ///
-                /// \param data     The input data buffer to compress (host memory).
+                /// \param data     The buffer to compress (host memory).
                 /// \param context  The compression context.
                 /// \param _filters The filters to apply, the per-type defaults if not given.
                 ///
@@ -394,23 +391,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                          .front());
                 }
 
-
-                /// \brief Compress several inputs (e.g. every channel of an image band) with batched nvcomp calls.
+                /// \brief Compress several buffers, e.g. every channel of an image.
                 ///
-                /// Produces exactly the chunks `compress` would produce for each input - nvcomp compresses every
-                /// block independently, so the bytes are identical - but launches one nvcomp call per sub-batch
-                /// over all of its blocks, with one scratch buffer and one synchronization, instead of one call,
-                /// one ~420 MB (zstd) scratch buffer and several synchronizations per input. A single input only
-                /// has a few dozen blocks, far too few to fill a GPU.
+                /// This gives the same chunks as compressing them one by one, but is a lot faster as a single buffer
+                /// has too few blocks to use the whole gpu.
                 ///
                 /// \param inputs          The buffers to compress (host memory).
                 /// \param context         The compression context, shared by all inputs.
-                /// \param max_batch_bytes Upper bound for the inputs combined into one nvcomp call, 0 for the
-                ///                        codec's own `batch_bytes(block_size)`. Bounds the device memory of a call
-                ///                        (about 2x this plus the worst-case output plus the codec scratch).
+                /// \param max_batch_bytes The bytes to compress at once, 0 for the default of the codec. This also
+                ///                        limits the device memory, which is about twice as large plus that of the
+                ///                        codec.
                 /// \param _filters        The filters to apply, the per-type defaults if not given.
-                /// \param groups          Colour groups among the inputs for cross-channel prediction (none: every
-                ///                        chunk is independent). Members of a group always share one nvcomp call.
+                /// \param groups          The inputs that may be predicted from each other.
+                /// \param tap             If set, a function to call with the uploaded chunks.
                 ///
                 /// \return One chunk per input, in input order.
                 std::vector<compressed_chunk<T>> compress_batch(
@@ -436,8 +429,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         tap);
                 }
 
-                /// \brief Compress host chunks that are rectangles of larger buffers (e.g. the tiles of a tiled
-                /// channel, cut from its scanlines in the upload copy), see the span overload and pitched_span.
+                /// \brief Compress rectangles of larger buffers, e.g. the tiles of a channel. See pitched_span.
                 std::vector<compressed_chunk<T>> compress_batch(
                     std::span<const pitched_span<const T>> inputs,
                     nvcomp_context context,
@@ -456,14 +448,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     std::vector<compressed_chunk<T>> out(inputs.size());
 
-                    // Empty inputs need no gpu work; constant ones are found inside the batches (see compress_group),
-                    // where the scan overlaps the other lane's gpu work.
                     std::vector<size_t> pending;
                     for (size_t i = 0; i < inputs.size(); ++i)
                     {
                         if (inputs[i].empty())
                         {
-                            out[i] = empty_chunk(context, filters);
+                            out[i] = compressor::empty_chunk(context, filters);
                             continue;
                         }
                         pending.push_back(i);
@@ -479,20 +469,24 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         cudaMemcpyHostToDevice,
                         groups,
                         tap);
-                    share_duplicates(out);
+                    compressor::share_duplicates(out);
                     return out;
                 }
 
-                /// \brief Compress inputs that already live in device memory (e.g. render output) in batched calls.
+                /// \brief Compress several buffers in device memory, e.g. the output of a renderer.
                 ///
-                /// Same chunks as the host overload, except that the constant-chunk shortcut is not taken (the data
-                /// is not host-readable); such chunks are compressed normally, stay tiny and decode identically.
+                /// This does not detect constant chunks as the overload for host memory does, so these are compressed
+                /// like any other.
                 ///
-                /// \param inputs  Device buffers to compress; they are only read.
-                /// \param context The compression context, shared by all inputs.
-                /// \param stream  If given, the inputs are read only after all work already enqueued on this stream
-                ///                (e.g. the kernel producing them). Compression still returns once done: laying out
-                ///                the output needs the compressed sizes on the host.
+                /// \param inputs          The buffers to compress (device memory).
+                /// \param context         The compression context, shared by all inputs.
+                /// \param stream          If given, the inputs are read after the work already enqueued on this stream.
+                ///                        The call still waits until the compression is done.
+                /// \param max_batch_bytes The bytes to compress at once, 0 for the default of the codec.
+                /// \param _filters        The filters to apply, the per-type defaults if not given.
+                /// \param groups          The inputs that may be predicted from each other.
+                ///
+                /// \return One chunk per input, in input order.
                 std::vector<compressed_chunk<T>> compress_batch(
                     std::span<const device_span<const T>> inputs,
                     nvcomp_context context,
@@ -516,8 +510,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         groups);
                 }
 
-                /// \brief Compress device chunks that are rectangles of larger device buffers, see the device_span
-                /// overload and pitched_span.
+                /// \brief Compress rectangles of larger buffers in device memory. See pitched_span.
                 std::vector<compressed_chunk<T>> compress_batch(
                     std::span<const device_pitched_span<const T>> inputs,
                     nvcomp_context context,
@@ -541,7 +534,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         cuda::stream_wait_stream(cudaStreamPerThread, *stream);
                     }
 
-                    // Views of device memory: only ever passed on as pointers, never dereferenced on the host.
+                    // These still point to device memory and must not be read on the host.
                     std::vector<pitched_span<const T>> views(inputs.begin(), inputs.end());
                     std::vector<compressed_chunk<T>> out(inputs.size());
                     std::vector<size_t> pending;
@@ -549,7 +542,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         if (inputs[i].empty())
                         {
-                            out[i] = empty_chunk(context, filters);
+                            out[i] = compressor::empty_chunk(context, filters);
                         }
                         else
                         {
@@ -566,16 +559,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         cudaMemcpyDeviceToDevice,
                         groups,
                         tap);
-                    share_duplicates(out);
+                    compressor::share_duplicates(out);
                     return out;
                 }
 
-                /// \brief Compress modified chunks back (channel iterator, `channel::set_chunk`) without losing the
-                /// cross-channel gain: input i is predicted from one of `candidates[i]` (the current, unpredicted
-                /// chunks of its colour group's other channels at the same index, may be null) where the construction's
-                /// estimate (same 1% margin) says it pays, else compressed exactly like the host `compress_batch`.
-                /// A predicted result's `parent` is the chosen candidate, so it stays decodable whatever later
-                /// happens to that candidate's channel.
+                /// \brief Compress modified chunks, each of which may be predicted from an existing chunk.
+                ///
+                /// A chunk is only predicted if that makes it smaller. It then keeps the other chunk alive, so it can
+                /// still be decompressed if that is replaced in its channel.
+                ///
+                /// \param inputs     The chunks to compress (host memory).
+                /// \param candidates The chunks each input may be predicted from, which can be null.
+                /// \param context    The compression context, shared by all inputs.
+                ///
+                /// \return One chunk per input, in input order.
                 std::vector<compressed_chunk<T>> compress_batch_against(
                     std::span<const std::span<const T>> inputs,
                     std::span<const std::array<std::shared_ptr<const compressed_chunk<T>>, 2>> candidates,
@@ -583,8 +580,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
                     auto& predictor = cross::instance();
-                    // The usable candidates of each input, a missing second one repeating the first (its estimate is
-                    // then never better); inputs without one are compressed as usual.
+                    // Find the inputs that have a candidate. If there is only one it is tried twice.
                     std::vector<size_t> tried;
                     std::vector<std::array<const compressed_chunk<T>*, 2>> use;
                     for (size_t i = 0; i < inputs.size() && predictor.available(); ++i)
@@ -597,8 +593,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 usable.push_back(c.get());
                             }
                         }
-                        // Constant inputs keep the constant shortcut of the host path.
-                        if (!usable.empty() && !is_constant(inputs[i]))
+                        if (!usable.empty() && !compressor::is_constant(inputs[i]))
                         {
                             tried.push_back(i);
                             use.push_back({usable.front(), usable.back()});
@@ -609,7 +604,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         return this->compress_batch(inputs, context);
                     }
 
-                    // One device buffer: the tried inputs, then each candidate decoded once.
+                    // Place the inputs and candidates into one buffer.
                     device_guard guard(context.gpu_device);
                     std::vector<size_t> offsets;
                     size_t total = 0;
@@ -638,10 +633,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
                     auto buffer = make_device_buffer_async<std::byte>(total);
-                    cuda_api::instance().stream_synchronize(
-                        cudaStreamPerThread); // allocated before another thread writes it
-                    // Candidates kept from an earlier decode or write-back (parent_cache) are copied; the others decode
-                    // on another thread (its own stream) while this one copies the inputs up, and are kept afterwards.
+                    // Another thread writes to the buffer, so wait until it is allocated.
+                    cuda_api::instance().stream_synchronize(cudaStreamPerThread);
+
+                    // Get the candidates from the cache and decompress the others on another thread during the upload.
                     auto& cache = parent_cache::instance();
                     const size_t batch = cache.begin_batch();
                     const size_t budget = get_gpu_settings().parent_cache_bytes;
@@ -685,8 +680,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     decoding.get();
 
-                    // Per input, like `select` for a group: the cheaper difference if it beats raw by 1%.
-                    const prediction_layout layout{context.row_stride, sizeof(T), domain_of(pipeline_variant::none)};
+                    // Predict the inputs for which the difference to a candidate is at least 1% smaller.
+                    const prediction_layout layout{
+                        context.row_stride,
+                        sizeof(T),
+                        compressor::domain_of(pipeline_variant::none)};
                     const auto costs = predictor.estimate(buffer.get(), trials, layout);
                     std::vector<int8_t> parents(tried.size() * 3, -1);
                     bool any = false;
@@ -707,7 +705,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         predictor.forward(buffer.get(), trials, device_parents.get(), layout);
                     }
 
-                    // Every tried input is on the device by now, predicted or not: one call compresses them all.
                     std::vector<compressed_chunk<T>> out(inputs.size());
                     std::vector<device_span<const T>> views;
                     for (size_t a = 0; a < tried.size(); ++a)
@@ -718,8 +715,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     auto chunks = this->compress_batch(std::span<const device_span<const T>>(views), context);
 
-                    // Keep what the next write-backs and reads of the group will want: the decoded candidates and the
-                    // unpredicted inputs (exactly their new chunks' values), published once the copies are done.
+                    // Keep the candidates and the inputs others may be predicted from for the next call.
                     std::vector<std::pair<parent_cache::key, parent_cache::buffer>> to_keep;
                     const auto keep =
                         [&](const parent_cache::key& compressed, const std::byte* data, const size_t bytes)
@@ -791,9 +787,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return out;
                 }
 
-
-                /// \brief Decompress one chunk into a host buffer of exactly its size: a batch of one (see
-                /// decompress_batch).
+                /// \brief Decompress a single chunk into host memory.
+                ///
+                /// \param chunk  The chunk to decompress.
+                /// \param output A buffer of the size of the chunk.
                 ///
                 /// \throws std::invalid_argument if `output` does not hold the chunk's size.
                 /// \throws std::runtime_error on CUDA or nvcomp failure.
@@ -805,17 +802,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         std::span<const std::span<T>>(&output, 1));
                 }
 
-                /// \brief Decompress several chunks (e.g. every chunk of every channel of an image) in batched calls.
+                /// \brief Decompress several chunks into host memory, e.g. all chunks of an image.
                 ///
-                /// Produces exactly what `decompress` would for each chunk, but runs one nvcomp call per sub-batch
-                /// over all of its blocks - reading the compressed blocks straight from each chunk's device buffer -
-                /// with one scratch buffer and one synchronization instead of one call and several syncs per chunk.
-                /// Every chunk must have been compressed with this compressor's codec.
+                /// This is a lot faster than decompressing them one by one.
                 ///
-                /// \param chunks  The chunks to decompress.
-                /// \param outputs One preallocated host span per chunk, each exactly the chunk's size.
-                /// \param outputs_zeroed Every output already holds zero bytes (a freshly value-initialized vector):
-                ///                       constant chunks whose value is all zero bits are then not written again.
+                /// \param chunks         The chunks to decompress, which must have the codec of this compressor.
+                /// \param outputs        A buffer of the size of the chunk for each chunk.
+                /// \param outputs_zeroed Whether the outputs are filled with zeros, in which case chunks of zeros are
+                ///                       skipped.
                 void decompress_batch(
                     std::span<const compressed_chunk<T>* const> chunks,
                     std::span<const std::span<T>> outputs,
@@ -830,22 +824,22 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     this->decompress_batch(chunks, std::span<const pitched_span<T>>(pitched), outputs_zeroed);
                 }
 
-                /// \brief Decompress chunks into rectangles of larger host buffers (e.g. the tiles of a tiled channel,
-                /// put back into its scanlines in the download copy), see the span overload and pitched_span.
+                /// \brief Decompress chunks into rectangles of larger buffers, e.g. the tiles of a channel. See
+                /// pitched_span.
                 void decompress_batch(
                     std::span<const compressed_chunk<T>* const> chunks,
                     std::span<const pitched_span<T>> outputs,
                     const bool outputs_zeroed = false) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    detail::validate_outputs(chunks, outputs);
+                    cuda::detail::validate_outputs(chunks, outputs);
                     std::vector<size_t> pending;
                     std::vector<size_t> constant;
                     for (size_t i = 0; i < chunks.size(); ++i)
                     {
                         if (chunks[i]->constant_value)
                         {
-                            if (!(outputs_zeroed && zero_bits(*chunks[i]->constant_value)))
+                            if (!(outputs_zeroed && compressor::zero_bits(*chunks[i]->constant_value)))
                             {
                                 constant.push_back(i);
                             }
@@ -856,7 +850,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
 
-                    // Constant chunks are filled on the host while the gpu decompresses the others.
+                    // Fill the constant chunks while the gpu decompresses the others.
                     auto fills = std::async(
                         std::launch::async,
                         [&]()
@@ -881,20 +875,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     catch (...)
                     {
-                        fills.wait(); // the fills reference `outputs`; never leave them running
+                        // The task writes to the outputs, so it has to be done before they go out of scope.
+                        fills.wait();
                         throw;
                     }
                     fills.get();
                 }
 
-                /// \brief Decompress chunks straight into device memory, with no round trip through the host.
+                /// \brief Decompress several chunks into device memory.
                 ///
-                /// \param chunks  The chunks to decompress, all compressed with this compressor's codec.
-                /// \param outputs One device buffer per chunk, each exactly the chunk's size.
-                /// \param stream  If given, the call is asynchronous: the work is ordered after everything already
-                ///                enqueued on `stream`, and anything enqueued on `stream` afterwards sees the
-                ///                finished outputs. Without it the call returns once the outputs are ready. Per-block
-                ///                nvcomp statuses are only validated in the synchronous form.
+                /// \param chunks  The chunks to decompress, which must have the codec of this compressor.
+                /// \param outputs A buffer of the size of the chunk for each chunk.
+                /// \param stream  If given, the work is enqueued on this stream and the call returns without waiting
+                ///                for it. Blocks that fail to decompress are only reported without a stream.
                 void decompress_batch(
                     std::span<const compressed_chunk<T>* const> chunks,
                     std::span<const device_span<T>> outputs,
@@ -909,15 +902,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     this->decompress_batch(chunks, std::span<const device_pitched_span<T>>(pitched), stream);
                 }
 
-                /// \brief Decompress chunks into rectangles of larger device buffers, see the device_span overload and
-                /// pitched_span.
+                /// \brief Decompress chunks into rectangles of larger buffers in device memory. See pitched_span.
                 void decompress_batch(
                     std::span<const compressed_chunk<T>* const> chunks,
                     std::span<const device_pitched_span<T>> outputs,
                     std::optional<cudaStream_t> stream = std::nullopt) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    detail::validate_outputs(chunks, outputs);
+                    cuda::detail::validate_outputs(chunks, outputs);
                     if (chunks.empty())
                     {
                         return;
@@ -928,24 +920,22 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         cuda::stream_wait_stream(cudaStreamPerThread, *stream);
                     }
 
-                    std::vector<pitched_span<T>> views(
-                        outputs.begin(),
-                        outputs.end()); // device memory, never dereferenced on the host
+                    // These still point to device memory and must not be accessed on the host.
+                    std::vector<pitched_span<T>> views(outputs.begin(), outputs.end());
                     std::vector<size_t> pending;
                     std::vector<abi::reduce_segment> fills;
                     for (size_t i = 0; i < chunks.size(); ++i)
                     {
                         if (chunks[i]->constant_value)
                         {
-                            fills.push_back(fill_segment(outputs[i], chunks[i]->constant_value.value()));
+                            fills.push_back(compressor::fill_segment(outputs[i], chunks[i]->constant_value.value()));
                         }
                         else if (!outputs[i].empty())
                         {
                             pending.push_back(i);
                         }
                     }
-                    // Constant chunks: one reduce launch fills every rectangle (its source-less segments); per chunk a
-                    // fill is up to ~20 copy calls (a tile's rows doubled), which made tiles twice as slow as bands.
+                    // The reduce plugin can fill all constant chunks at once.
                     if (reduce::instance().available())
                     {
                         reduce::instance().reduce4(fills, abi::reduce_kind::nearest, sizeof(T));
@@ -956,7 +946,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             if (chunks[i]->constant_value)
                             {
-                                fill_device(outputs[i], chunks[i]->constant_value.value());
+                                compressor::fill_device(outputs[i], chunks[i]->constant_value.value());
                             }
                         }
                     }
@@ -981,37 +971,31 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 /// \brief The max block size allowed for a given compressor. Implementation defined.
                 [[nodiscard]] virtual size_t max_block_size() const noexcept = 0;
 
-                /// \brief Input bytes per batched nvcomp call (see compress_batch).
+                /// \brief The bytes to compress at once for a given block size.
                 ///
-                /// Most codecs' scratch grows with the number of blocks in a call (deflate/gdeflate ~0.19 MB per
-                /// 32 KB block, lz4 32 KB per block), so batches are kept small; codecs with a large fixed scratch
-                /// (zstd) override this with a bigger batch. `block_size` is the call's (fitted) block size.
+                /// The device memory most codecs need grows with the number of blocks, so this is small by default.
                 [[nodiscard]] virtual size_t batch_bytes(size_t /*block_size*/) const noexcept
                 {
                     return size_t{16} << 20;
                 }
 
-                /// \brief Whether the lanes of a batched compress call take turns with one nvcomp scratch buffer
-                /// instead of holding one each (see shared_scratch).
+                /// \brief Whether all lanes share the temporary memory of the codec when compressing (see
+                /// shared_scratch).
                 ///
-                /// Pays where the codec's compression kernels fill the gpu on their own, so the lanes' kernels did
-                /// not overlap anyway: zstd (its ~420 MB scratch once instead of twice, same time). deflate's kernels
-                /// do overlap (sharing its scratch cost +4..15% time on full frames), and decompression kernels too.
+                /// Their calls to the codec cannot overlap then, so this is only useful if one of them already uses the
+                /// whole gpu.
                 [[nodiscard]] virtual bool shares_compression_scratch() const noexcept
                 {
                     return false;
                 }
 
-                /// \brief Fits the given `block_size` to be <= what the compressor allows.
-                ///
-                /// Additionally, ensures the block size aligns to T such that we can go back and forth from
-                /// std::byte <-> T cleanly.
+                /// \brief Limit `block_size` to what the codec allows and round it down to a multiple of the size of T.
                 [[nodiscard]] size_t fit_block_size(size_t block_size) const noexcept
                 {
                     auto fitted = std::min(block_size, this->max_block_size());
                     fitted -= fitted % sizeof(T);
                     return fitted;
-                };
+                }
 
             private:
                 // ##########################################################################
@@ -1063,7 +1047,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             messages += std::format(
                                 "\nblock {} failed with nvcomp status: '{}'",
                                 i,
-                                detail::to_string(statuses[i]));
+                                cuda::detail::to_string(statuses[i]));
                         }
                     }
 
@@ -1078,14 +1062,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Let chunks with identical compressed bytes share one device buffer.
+                /// \brief Let chunks with the same compressed data share one buffer, e.g. those of repeated layers.
                 ///
-                /// Compression is deterministic, so equal filters, block sizes and bytes mean equal data: repeated
-                /// layers (e.g. V-Ray's cryptomatte copies) cost their bytes once. Candidates must match every block
-                /// size, which almost nothing but a duplicate does; those are confirmed with a byte compare of host
-                /// copies. Each alias stays a full chunk, so decoding is unchanged. Chunks predicted from another one
-                /// and the chunks they are predicted from are left alone: cross-channel decode identifies a chunk by
-                /// its bytes. Count shared bytes once (image::compressed_bytes does).
+                /// The data is only downloaded and compared if all block sizes are the same. This skips chunks that are
+                /// predicted from others and the chunks they are predicted from, as these are identified by their
+                /// buffer when decompressing.
                 static void share_duplicates(std::vector<compressed_chunk<T>>& chunks)
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
@@ -1140,7 +1121,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Split `pending` into sub-batches of at most `max_batch_bytes` and compress each in one call.
+                /// \brief Compress the inputs `pending` in batches of at most `max_batch_bytes`.
                 void compress_groups(
                     std::span<const pitched_span<const T>> inputs,
                     const std::vector<size_t>& pending,
@@ -1152,9 +1133,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::span<const chunk_group> groups,
                     const batch_tap& tap) const
                 {
-                    // The members of a group go next to each other (at the first member's place) so that one batch
-                    // holds them all, and so do the groups of a family (a beauty group and the layer groups that
-                    // reference it); without the plugin there is nothing to group.
+                    // Chunks that are predicted from each other have to be in the same batch. Place them next to each
+                    // other and mark all but the last one so that they are not split.
                     constexpr size_t none = static_cast<size_t>(-1);
                     std::vector<size_t> group_of;
                     std::vector<size_t> order = pending;
@@ -1211,7 +1191,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     const auto batches =
                         split_batches(order, max_batch_bytes, [&](size_t i) { return inputs[i].size_bytes(); }, glue);
-                    // One per lane, or the first one for all lanes (see shares_compression_scratch).
+                    // Either one for each lane or only the first one for all of them.
                     std::array<shared_scratch, s_max_lanes> scratch;
                     const bool share = this->shares_compression_scratch();
                     run_lanes(
@@ -1235,12 +1215,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         });
                 }
 
-                /// \brief Split `pending` into 64 MB sub-batches and decompress each in one call.
+                /// \brief Decompress the chunks `pending` in batches of `gpu_settings::decompress_batch_bytes`.
                 ///
-                /// Decompression has no large fixed scratch (unlike zstd compression), so the batch bounds device
-                /// memory (about 2x the batch plus scratch per lane). 64 MB: zstd 3.3 -> 19.5 GB/s into device memory
-                /// with two lanes (16 MB left the gpu idle between calls; 256 MB no faster). The asynchronous form
-                /// (`validate` off, ordered on a user stream) stays on the calling thread's stream.
+                /// \param validate Whether to wait for the result and check it. If this is not set, all work is
+                ///                 enqueued on the stream of the calling thread.
                 void decompress_groups(
                     std::span<const compressed_chunk<T>* const> chunks,
                     std::span<const pitched_span<T>> outputs,
@@ -1279,10 +1257,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         return;
                     }
 
-                    // Cross-channel (`parent`) and cross-layer (`reference`) predicted chunks need their ancestors in
-                    // the same batch. Those that were not requested are decoded into scratch (never written out);
-                    // chunks are identified by their shared compressed bytes, so a requested chunk and a child's
-                    // snapshot of it are decoded once.
+                    // Chunks need those they are predicted from to be in the same batch, so add any that were not
+                    // requested. A chunk is identified by its compressed data, so none is decompressed twice.
                     std::vector<const compressed_chunk<T>*> all(chunks.begin(), chunks.end());
                     std::vector<pitched_span<T>> all_outputs(outputs.begin(), outputs.end());
                     std::vector<char> scratch(all.size(), 0);
@@ -1292,7 +1268,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         index_of.emplace(all[i]->compressed_data.get(), i);
                     }
-                    // Union-find over the links: a family (connected chunks) always shares one batch.
+                    // Find the chunks that are connected (a family) with a union-find.
                     std::unordered_map<size_t, size_t> link_of;
                     const auto root = [&](size_t i)
                     {
@@ -1314,7 +1290,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             if (inserted)
                             {
                                 all.push_back(link->get());
-                                // Scratch: sized like the chunk, never dereferenced on the host (see `scratch`).
+                                // This has no output, only its size is used.
                                 all_outputs.push_back(pitched_span<T>::contiguous(nullptr, (*link)->size()));
                                 scratch.push_back(1);
                                 entries.push_back(it->second);
@@ -1327,9 +1303,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     }
-                    // Order by family (the position of its first member) and glue families together so that a batch
-                    // never splits one; the order inside a batch does not matter (decompress_group undoes the
-                    // predictions only once every chunk of the batch is decoded).
+                    // Place the chunks of a family next to each other and mark all but the last one so that they are
+                    // not split.
                     std::unordered_map<size_t, size_t> family_rank;
                     for (const size_t e : entries)
                     {
@@ -1367,26 +1342,22 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         });
                 }
 
-                /// \brief Whether every element of `data` equals the first, bitwise (NaN payloads, +0.0 vs -0.0).
-                ///
-                /// All elements equal the first exactly when each equals its successor, so the buffer is compared
-                /// against itself shifted by one element: one vectorized memcmp (stopping at the first difference)
-                /// instead of one call per element, which ran at ~2.3 GB/s per core and was a third of the compress
-                /// cpu time on sparse frames.
+                /// \brief Whether all elements of `data` are the same bit by bit.
                 static bool is_constant(std::span<const T> data)
                 {
+                    // Compare every element with the next one, which is a single memcmp.
                     return data.size() < 2 ||
                            std::memcmp(data.data(), data.data() + 1, (data.size() - 1) * sizeof(T)) == 0;
                 }
 
-                /// \brief Whether every element of the rectangle equals the first, bitwise (its padding repeats it).
+                /// \brief Whether all elements of the rectangle are the same bit by bit.
                 static bool is_constant(const pitched_span<const T>& data)
                 {
                     for (size_t row = 0; row < data.rows; ++row)
                     {
                         const T* line = data.data + row * data.pitch;
                         if (std::memcmp(line, data.data, sizeof(T)) != 0 ||
-                            !is_constant(std::span<const T>(line, data.row_elems)))
+                            !compressor::is_constant(std::span<const T>(line, data.row_elems)))
                         {
                             return false;
                         }
@@ -1394,14 +1365,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return true;
                 }
 
-                /// \brief Whether every byte of `value` is zero (bitwise: -0.0 is not).
+                /// \brief Whether every byte of `value` is zero, which is not the case for -0.0.
                 static bool zero_bits(const T& value)
                 {
                     const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
                     return std::all_of(bytes, bytes + sizeof(T), [](const unsigned char b) { return b == 0; });
                 }
 
-                /// \brief The reduce segment that fills the rectangle `dst` with `value` (see reduce_segment::src).
+                /// \brief A segment for the reduce plugin that fills a rectangle with `value`, see
+                /// abi::reduce_segment::src.
                 static abi::reduce_segment fill_segment(const pitched_span<T>& dst, const T& value)
                 {
                     abi::reduce_segment segment;
@@ -1413,14 +1385,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return segment;
                 }
 
-                /// \brief Fill `count` device elements with `value`.
-                ///
-                /// A memset when every byte of the value is the same (e.g. zero), otherwise one upload followed by
-                /// doubling device-to-device copies (log2(count) calls, no kernel needed).
+                /// \brief Fill a rectangle in device memory with `value`.
                 static void fill_device(const pitched_span<T>& dst, const T& value)
                 {
-                    // The first row, then doubling copies of it (log2(rows) calls).
-                    fill_device(dst.data, dst.row_elems, value);
+                    // Fill the first row and double the rows with every copy.
+                    compressor::fill_device(dst.data, dst.row_elems, value);
                     for (size_t filled = 1; filled < dst.rows; filled *= 2)
                     {
                         cuda_api::instance().memcpy_2d_async(
@@ -1434,31 +1403,31 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Copy the device rectangle `in` into the chunk buffer `dst` (in.size() elements), filling the
-                /// padding like the host staging does: the last column, then the last row, in doubling copies.
+                /// \brief Copy a rectangle in device memory to a chunk and fill its padding by repeating the last
+                /// column and row.
                 static void copy_pitched_device(std::byte* dst, const pitched_span<const T>& in)
                 {
                     auto& api = cuda_api::instance();
-                    constexpr size_t e = sizeof(T);
-                    const size_t row_bytes = in.width * e;
+                    constexpr size_t elem_bytes = sizeof(T);
+                    const size_t row_bytes = in.width * elem_bytes;
                     api.memcpy_2d_async(
                         dst,
                         row_bytes,
                         in.data,
-                        in.pitch * e,
-                        in.row_elems * e,
+                        in.pitch * elem_bytes,
+                        in.row_elems * elem_bytes,
                         in.rows,
                         cudaMemcpyDeviceToDevice);
-                    // Columns [row_elems - 1, row_elems - 1 + filled) all hold the last column.
+                    // Double the padding with every copy.
                     for (size_t filled = 1; in.row_elems - 1 + filled < in.width; filled *= 2)
                     {
                         const size_t n = std::min(filled, in.width - (in.row_elems - 1 + filled));
                         api.memcpy_2d_async(
-                            dst + (in.row_elems - 1 + filled) * e,
+                            dst + (in.row_elems - 1 + filled) * elem_bytes,
                             row_bytes,
-                            dst + (in.row_elems - 1) * e,
+                            dst + (in.row_elems - 1) * elem_bytes,
                             row_bytes,
-                            n * e,
+                            n * elem_bytes,
                             in.rows,
                             cudaMemcpyDeviceToDevice);
                     }
@@ -1473,6 +1442,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
+                /// \brief Fill `count` elements in device memory with `value`.
                 static void fill_device(T* dst, const size_t count, const T& value)
                 {
                     if (count == 0)
@@ -1496,7 +1466,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-                /// \brief Compress `inputs[indices]` in one nvcomp call, writing the chunks to `out[indices]`.
+                /// \brief Compress the inputs `indices` at once and write the chunks to the same indices of `out`.
+                ///
+                /// The caller has to hold the mutex of the lane, see detail::run_lanes.
                 void compress_group(
                     std::span<const pitched_span<const T>> inputs,
                     std::span<const size_t> indices,
@@ -1511,15 +1483,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     const batch_tap& tap = {}) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    // The caller holds `lane`'s mutex (see detail::run_lanes), which bounds the batches in flight per
-                    // device.
                     device_guard guard(context.gpu_device);
 
-                    // Constant host inputs are stored as their value (the same short-cut as `compress`), checked here
-                    // in parallel rather than up front so the scan overlaps the other lane's kernels.
-                    // Float host chunks take a pipeline variant by sampling (`variants`, per live input: float32
-                    // holding half data f2h, integer images read as float q255 / q65535; decided per colour group
-                    // below). Device inputs are not sampled and keep the default pipeline.
+                    // Only store the value of constant inputs and choose the variant of all others. This is not
+                    // possible for inputs in device memory.
                     const auto pipelines = upload_kind == cudaMemcpyHostToDevice ? this->variant_filters(filters)
                                                                                  : variant_pipelines{filters};
                     const bool sample =
@@ -1538,10 +1505,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             order.end(),
                             [&](const size_t g)
                             {
-                                constant[g] = is_constant(inputs[indices[g]]);
+                                constant[g] = compressor::is_constant(inputs[indices[g]]);
                                 if (sample && !constant[g])
                                 {
-                                    sampled[g] = sample_variant(inputs[indices[g]], pipelines);
+                                    sampled[g] = compressor::sample_variant(inputs[indices[g]], pipelines);
                                 }
                             });
                         for (size_t g = 0; g < indices.size(); ++g)
@@ -1585,8 +1552,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     variants.resize(indices.size(), pipeline_variant::none);
                     cuda_api::instance().set_mem_pool_size(context.gpu_device);
 
-                    // Inputs sit back to back in one device buffer. 256-byte aligned offsets keep every block start
-                    // aligned for nvcomp whatever the input sizes.
+                    // Place all inputs into one buffer. The offsets are aligned as nvcomp needs that for its blocks.
                     constexpr size_t alignment = 256;
                     std::vector<size_t> offsets(indices.size());
                     size_t total_bytes = 0;
@@ -1602,9 +1568,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         device_filtered = make_device_buffer_async<std::byte>(total_bytes);
                     }
-                    // Pageable inputs go up through the pinned staging slots; inputs that are already page-locked are
-                    // copied by DMA straight from where they are.
-                    // Rectangles (tiles) always go through the staging: the cut happens in its copies.
+
+                    // Page-locked inputs can be uploaded directly. All others are copied to page-locked memory first,
+                    // which also cuts out the rectangles.
                     const bool staged = upload_kind == cudaMemcpyHostToDevice &&
                                         !std::all_of(
                                             indices.begin(),
@@ -1624,7 +1590,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 offsets[g],
                                 reinterpret_cast<const std::byte*>(data.data),
                                 data.size_bytes(),
-                                layout_of(data)};
+                                compressor::layout_of(data)};
                         }
                         pinned_staging::for_lane(context.gpu_device, lane)
                             .upload(device_uncompressed.get(), total_bytes, pieces, cudaStreamPerThread);
@@ -1636,8 +1602,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             const auto data = inputs[indices[g]];
                             if (!data.is_contiguous())
                             {
-                                // Device rectangles only: host ones are staged above.
-                                copy_pitched_device(device_uncompressed.get() + offsets[g], data);
+                                compressor::copy_pitched_device(device_uncompressed.get() + offsets[g], data);
                                 continue;
                             }
                             cuda_api::instance().memcpy_async(
@@ -1649,7 +1614,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     if (tap)
                     {
-                        // Before the filters, which overwrite the uploaded chunks (stream-ordered after this work).
+                        // The filters overwrite the uploaded chunks, so this has to come first.
                         std::vector<const std::byte*> uploaded(indices.size());
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -1657,22 +1622,23 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         }
                         tap(indices, uploaded);
                     }
-                    // Cross-channel prediction, in place on the raw batch before the per-chunk pipeline: for every
-                    // group whose three chunks are all in this batch (constant ones were taken out above), the device
-                    // picks the mode and rewrites the children. The chosen parents come back with the compressed sizes.
-                    // A group takes a variant only if all its members do, and then predicts in that variant's domain
-                    // (the key must match the pipeline: an fmap key would hand the f2h pipeline float differences).
-                    std::vector<size_t> cross_groups;            // indices into `groups`
-                    std::vector<abi::channel_group> cross_table; // the same groups for the plugin
-                    std::vector<int8_t> cross_parents;           // 3 per group
-                    std::vector<pipeline_variant> cross_variant; // per group: the domain it is predicted in
+
+                    // Predict the channels of a group from each other if none of its chunks is constant. The gpu
+                    // chooses which of them to predict. Their differences depend on the first filter, so all chunks of
+                    // a group need the same variant.
+                    //
+                    // The indices into `groups`, their description for the plugin, the parents of their three chunks
+                    // and their variant.
+                    std::vector<size_t> cross_groups;
+                    std::vector<abi::channel_group> cross_table;
+                    std::vector<int8_t> cross_parents;
+                    std::vector<pipeline_variant> cross_variant;
                     cuda_device_buffer_async<int8_t> device_parents;
-                    // Cross-layer prediction (opt-in, chunk_group::reference) runs first, on the raw values of both the
-                    // layer and the beauty; the colour stage then sees the differences (see
-                    // plugins/cross/layers_kernels.cu).
-                    std::vector<size_t> layer_groups;          // indices into `groups`
-                    std::vector<abi::layer_group> layer_table; // the same groups for the plugin
-                    std::vector<int8_t> layer_flags;           // 3 per group
+
+                    // The same for the prediction of a layer from the beauty, which is done before that.
+                    std::vector<size_t> layer_groups;
+                    std::vector<abi::layer_group> layer_table;
+                    std::vector<int8_t> layer_flags;
                     cuda_device_buffer_async<int8_t> device_layer_flags;
                     if (!group_of.empty())
                     {
@@ -1717,7 +1683,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             {
                                 cross_entry.channels[c] = offsets[where[members[c]]];
                             }
-                            // Star modes by default: decoding one channel then pulls in at most one other.
+                            // By default at most one other chunk is needed to decompress one.
                             const auto forced = groups[group].parents.value_or(
                                 std::array<int8_t, 3>{cross::s_auto_star, cross::s_auto_star, cross::s_auto_star});
                             cross_parents.insert(cross_parents.end(), forced.begin(), forced.end());
@@ -1749,11 +1715,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 device_uncompressed.get(),
                                 layer_table,
                                 device_layer_flags.get(),
-                                prediction_layout{context.row_stride, sizeof(T), domain_of(pipeline_variant::none)});
+                                prediction_layout{
+                                    context.row_stride,
+                                    sizeof(T),
+                                    compressor::domain_of(pipeline_variant::none)});
                         }
                         if (!cross_groups.empty())
                         {
-                            // Sorted by variant: one forward call per key.
+                            // Sort the groups by their variant as these are predicted together.
                             std::vector<size_t> by_key(cross_groups.size());
                             std::iota(by_key.begin(), by_key.end(), size_t{0});
                             std::ranges::stable_sort(by_key, {}, [&](const size_t a) { return cross_variant[a]; });
@@ -1783,14 +1752,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                     device_uncompressed.get(),
                                     table.subspan(start, end - start),
                                     device_parents.get() + start * 3,
-                                    prediction_layout{context.row_stride, sizeof(T), domain_of(variant)});
+                                    prediction_layout{context.row_stride, sizeof(T), compressor::domain_of(variant)});
                                 start = end;
                             }
                         }
                     }
 
-                    // Every input is a segment of the batch buffer: one launch per filter covers them all, and the
-                    // pipeline ping-pongs the whole batch, so every result lands in the same buffer.
+                    // Filter all inputs at once.
                     std::byte* source = device_uncompressed.get();
                     std::vector<size_t> lengths(indices.size());
                     for (size_t g = 0; g < indices.size(); ++g)
@@ -1800,8 +1768,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     const auto pipeline_of = [&](const size_t g) -> const std::vector<gpu_filter>&
                     { return *pipelines[static_cast<size_t>(variants[g])]; };
                     std::optional<segment_table> table;
-                    // The default pipeline chooses each chunk's predictor on the device; the modes come back with the
-                    // compressed sizes.
                     cuda_device_buffer_async<abi::predictor> device_modes;
                     std::vector<abi::predictor> modes(indices.size(), abi::predictor::med);
                     if (!filters.empty())
@@ -1811,9 +1777,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             device_modes = make_device_buffer_async<abi::predictor>(indices.size());
                         }
-                        // The variants differ from the default only in elementwise stages (head, fold): see
-                        // apply_forward_pipelines. One pipeline for the whole batch (the common case) is the fused
-                        // predictor-choice launch of the default pipeline.
                         std::vector<const std::vector<gpu_filter>*> per_input(indices.size());
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -1828,7 +1791,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             device_modes.get());
                     }
 
-                    // One block list over every input; blocks never straddle two inputs.
+                    // Split every input into blocks.
                     std::vector<std::vector<size_t>> block_sizes(indices.size());
                     std::vector<size_t> first_block(indices.size());
                     std::vector<void*> host_block_ptrs;
@@ -1858,9 +1821,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     auto device_block_ptrs = cuda_device_buffer_async<void*>::from_host(host_block_ptrs);
                     auto device_block_bytes = cuda_device_buffer_async<size_t>::from_host(host_block_bytes);
 
-                    // planepack shortens the data and lays the blocks out over the packed stream on the device
-                    // (stream-ordered after the uploads above): nothing waits for the packed lengths before the nvcomp
-                    // call, the block sizes come back with the compressed sizes.
+                    // planepack makes the data smaller, so it sets the pointers and sizes of the blocks on the device.
                     bool packed = false;
                     if (cuda::ends_in_planepack(filters))
                     {
@@ -1880,9 +1841,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
 
-                    // Release whichever buffer the filters (and planepack) did not end in before the nvcomp call;
-                    // stream-ordered, so this is safe with the filter kernels still in flight and frees a whole batch
-                    // of device memory.
+                    // Free the buffer that does not hold the result before allocating those for nvcomp. This happens in
+                    // the order of the stream, so after the filters are done.
                     if (!filters.empty())
                     {
                         if (source == device_uncompressed.get())
@@ -1917,8 +1877,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 },
                                 context.comp_options);
                         });
-                    // The input is no longer needed (stream-ordered after the kernels): its memory is free for the
-                    // fitted chunk buffers below rather than adding to the peak.
+                    // Free the input as well before allocating the compressed chunks.
                     device_uncompressed = {};
                     device_filtered = {};
 
@@ -1945,8 +1904,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     cuda_api::instance().stream_synchronize(cudaStreamPerThread);
                     compressor::validate_block_statuses(host_statuses);
 
-                    // Compact each input's blocks into its own tightly sized buffer, as `compress` does, with all the
-                    // block copies of the batch in one gather kernel (one call per block cost ~8 us of host time each).
+                    // Copy the blocks of each input to a buffer of the right size.
                     std::vector<std::byte*> copy_dsts;
                     std::vector<const std::byte*> copy_srcs;
                     std::vector<size_t> copy_sizes;
@@ -1991,8 +1949,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     gather::instance().copy(copy_dsts, copy_srcs, copy_sizes);
 
-                    // Link the children to snapshots of their parents, parents first so that a depth-2 child's parent
-                    // already carries its own.
+                    // Set the parents of the predicted chunks, beginning with those that others are predicted from.
                     for (int depth = 1; depth <= 2; ++depth)
                     {
                         for (size_t a = 0; a < cross_groups.size(); ++a)
@@ -2010,9 +1967,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     }
-                    // Then the layer members to snapshots of the beauty's (which carry their colour parents). Colour
-                    // snapshots taken above lack their chunk's reference on purpose: a colour child is rebuilt from its
-                    // parent's values before the layer stage is undone, so it never needs the parent's reference.
+                    // The references to the beauty are set last. A parent does not need one as the prediction between
+                    // the channels is reverted first.
                     for (size_t a = 0; a < layer_groups.size(); ++a)
                     {
                         const auto& group = groups[layer_groups[a]];
@@ -2027,8 +1983,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     cuda_api::instance().stream_synchronize(cudaStreamPerThread);
                 }
 
-
-                /// \brief Decompress `chunks[indices]` into `outputs[indices]` with one nvcomp call.
+                /// \brief Decompress the chunks `indices` at once and write them to the same indices of `outputs`.
+                ///
+                /// The caller has to hold the mutex of the lane, see detail::run_lanes.
+                ///
+                /// \param scratch_outputs Whether a chunk has no output and is only needed for others, may be empty.
                 void decompress_group(
                     std::span<const compressed_chunk<T>* const> chunks,
                     std::span<const pitched_span<T>> outputs,
@@ -2042,10 +2001,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     _COMPRESSED_PROFILE_FUNCTION();
                     const auto same_pipeline = [](const compressed_chunk<T>& a, const compressed_chunk<T>& b)
                     { return a.context.row_stride == b.context.row_stride && a.filters == b.filters; };
-                    // Chunks sharing a pipeline go next to each other: the backward filters launch once per run of
-                    // them (below), and nothing else depends on the order within a batch. Stable, so a batch of one
-                    // pipeline keeps its order. Scratch chunks (ancestors nobody asked for) go after every requested
-                    // one, so a host download stops before them: interleaved, they doubled the bytes sent down.
+                    // Sort the chunks by their pipeline, as those with the same one are filtered together. The ones
+                    // without an output are last so that they are not downloaded.
                     const auto is_scratch_index = [&](const size_t i)
                     { return !scratch_outputs.empty() && scratch_outputs[i] != 0; };
                     std::vector<size_t> pipeline_of(indices.size());
@@ -2061,8 +2018,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     }
-                    // Parents an earlier batch kept (parent_cache) are copied instead of decoded: they go after the
-                    // decoded chunks of their kind, outside the filter runs. Synchronous calls only (see the cache).
+                    // Chunks that are in the cache do not have to be decompressed and come after the others. The cache
+                    // cannot be used without waiting for the result.
                     auto& cache = parent_cache::instance();
                     const size_t batch = validate ? cache.begin_batch() : 0;
                     const auto keepable = [&](const compressed_chunk<T>& chunk)
@@ -2095,7 +2052,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     device_guard guard(context.gpu_device);
                     cuda_api::instance().set_mem_pool_size(context.gpu_device);
 
-                    // Outputs sit back to back in one device buffer at 256-byte aligned offsets.
+                    // Place all outputs into one buffer.
                     constexpr size_t alignment = 256;
                     std::vector<size_t> offsets(indices.size());
                     size_t total_bytes = 0;
@@ -2106,7 +2063,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     auto device_output = make_device_buffer_async<std::byte>(total_bytes);
 
-                    // One block list over every chunk; the compressed blocks are read in place from device memory.
+                    // Collect the blocks of all chunks.
                     std::vector<const void*> host_compressed_ptrs;
                     std::vector<size_t> host_compressed_bytes;
                     std::vector<void*> host_uncompressed_ptrs;
@@ -2137,7 +2094,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     const size_t total_blocks = host_compressed_ptrs.size();
 
                     cuda_device_buffer_async<nvcompStatus_t> device_statuses;
-                    if (total_blocks != 0) // else every chunk was kept
+                    if (total_blocks != 0)
                     {
                         auto device_compressed_ptrs =
                             cuda_device_buffer_async<const void*>::from_host(host_compressed_ptrs);
@@ -2169,10 +2126,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             });
                     }
 
-                    // Every chunk records its own filters. A run of consecutive chunks sharing a pipeline and scanline
-                    // width (normally the whole batch) is the segments of one backward pipeline call, i.e. one launch
-                    // per filter. Runs, not groups: a segmented scan covers everything between its first and last
-                    // segment. Each run's result lands in either buffer (ping-pong).
+                    // Revert the filters for each run of chunks with the same pipeline. The result can be in either
+                    // buffer.
                     cuda_device_buffer_async<std::byte> device_unfiltered;
                     if (any_filters)
                     {
@@ -2208,7 +2163,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             std::byte* target = device_unfiltered.get();
                             if (cuda::ends_in_planepack(chunk.filters))
                             {
-                                // Chunks stored unpacked restore their own length and are copied through.
                                 std::vector<size_t> packed_lengths;
                                 for (size_t h = g; h < end; ++h)
                                 {
@@ -2233,8 +2187,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         last_base = base;
                         g = end;
                     }
-                    // Kept parents land in the buffer the decoded chunks ended in (one download window); decoded
-                    // scratch parents are kept for the next batches, published once this one has synchronized.
+                    // Copy the chunks from the cache and add those that were decompressed for others to it.
                     std::vector<std::pair<size_t, parent_cache::buffer>> to_keep;
                     const size_t budget = get_gpu_settings().parent_cache_bytes;
                     for (size_t g = 0; g < indices.size(); ++g)
@@ -2258,9 +2211,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
 
-                    // Cross-channel predicted chunks: rebuilt from their parents (in this batch, see
-                    // decompress_groups) once every pipeline is undone, one launch per depth, parents first; then
-                    // cross-layer predicted ones from their references.
+                    // Revert the prediction between the channels, beginning with the chunks that others are predicted
+                    // from.
                     if (!scratch_outputs.empty())
                     {
                         std::unordered_map<const void*, size_t> position;
@@ -2268,7 +2220,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             position.emplace(chunks[indices[g]]->compressed_data.get(), g);
                         }
-                        // Per depth and variant: children of f2h / q chunks were predicted in that variant's domain.
+                        // The predicted chunks for each depth and variant.
                         std::array<std::vector<abi::chunk_link>, 2 * s_variant_count> links;
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -2282,21 +2234,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             if (grandparent && grandparent->parent)
                             {
                                 throw std::runtime_error(
-                                    "compressed: cross-channel chains deeper than 2 are not supported");
+                                    "A chunk can depend on at most two others to be decompressed.");
                             }
                             const size_t p = position.at(chunk->parent->compressed_data.get());
-                            links[depth * s_variant_count + static_cast<size_t>(variant_of(chunk->filters))].push_back(
-                                {results[g], results[p], outputs[indices[g]].size_bytes()});
+                            links[depth * s_variant_count + static_cast<size_t>(compressor::variant_of(chunk->filters))]
+                                .push_back({results[g], results[p], outputs[indices[g]].size_bytes()});
                         }
                         for (size_t level = 0; level < links.size(); ++level)
                         {
                             cross::instance().backward(
                                 links[level],
                                 sizeof(T),
-                                domain_of(static_cast<pipeline_variant>(level % s_variant_count)));
+                                compressor::domain_of(static_cast<pipeline_variant>(level % s_variant_count)));
                         }
-                        // Then cross-layer prediction: a reference is a beauty chunk, never predicted from a layer, and
-                        // complete now; the cross plugin's backward is the same addition.
+
+                        // Then revert the prediction from the beauty, which is the same operation.
                         std::vector<abi::chunk_link> layer_links;
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -2309,12 +2261,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                      outputs[indices[g]].size_bytes()});
                             }
                         }
-                        cross::instance().backward(layer_links, sizeof(T), domain_of(pipeline_variant::none));
+                        cross::instance().backward(
+                            layer_links,
+                            sizeof(T),
+                            compressor::domain_of(pipeline_variant::none));
                     }
 
-                    // Pageable host outputs go down through the pinned staging slots, one DMA per window when every
-                    // result landed in the same buffer (the ping-pong ends in the same one for equal filter counts).
-                    // Outputs that are already page-locked are written by DMA directly.
+                    // Page-locked outputs can be written directly. All others are downloaded to page-locked memory
+                    // first, which needs all results to be in the same buffer.
                     const std::byte* result_base = results.front() - offsets.front();
                     bool one_buffer = true;
                     for (size_t g = 0; g < indices.size(); ++g)
@@ -2336,7 +2290,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     if (download_kind == cudaMemcpyDeviceToHost && one_buffer && !pinned_outputs)
                     {
                         std::vector<pinned_staging::out_piece> pieces;
-                        size_t download_bytes = 0; // the scratch chunks sit after this (see the sort above)
+                        size_t download_bytes = 0;
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
                             const auto output = outputs[indices[g]];
@@ -2346,7 +2300,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                     {offsets[g],
                                      reinterpret_cast<std::byte*>(output.data),
                                      output.size_bytes(),
-                                     layout_of(output)});
+                                     compressor::layout_of(output)});
                                 download_bytes = offsets[g] + output.size_bytes();
                             }
                         }
@@ -2355,8 +2309,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     else
                     {
-                        // Device rectangles (tiles) go out as one gather_2d launch instead of a cudaMemcpy2DAsync
-                        // per tile (lz4 / snappy decode into device memory ~10% faster) or a batched memcpy per row.
+                        // Rectangles in device memory are all copied at once.
                         std::vector<abi::copy_rectangle> rects;
                         for (size_t g = 0; g < indices.size(); ++g)
                         {
@@ -2399,8 +2352,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         gather::instance().copy_2d(rects);
                     }
 
-                    // The asynchronous (user stream) form cannot wait for the statuses; the temporaries are freed
-                    // stream-ordered, so returning early is safe.
+                    // It is safe to return without waiting as the buffers are freed in the order of the stream.
                     if (validate)
                     {
                         std::vector<nvcompStatus_t> host_statuses(total_blocks);
@@ -2423,8 +2375,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
 
-
-                /// \brief The staging layout of a chunk: none (0) when it is contiguous.
+                /// \brief The rows of a chunk for copying it, empty if it is contiguous.
                 template<typename U>
                 static pinned_staging::pitch2d layout_of(const pitched_span<U>& chunk)
                 {
@@ -2440,13 +2391,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         sizeof(T)};
                 }
 
-                /// \brief Compute a vector of all the block sizes of the uncompressed data.
+                /// \brief The size of each block when splitting `num_bytes` into blocks of `block_size` bytes.
                 ///
-                /// All elements will be == to `block_size` except the last element which will be the mod.
-                ///
-                /// \param num_bytes The total uncompressed bytes
-                /// \param block_size The block size, already fitted to fit within
-                /// \param num_blocks The number of blocks to generate.
+                /// All of them are the same except for the last one, which holds the rest.
                 std::vector<size_t> generate_block_sizes(
                     const size_t num_bytes,
                     const size_t block_size,

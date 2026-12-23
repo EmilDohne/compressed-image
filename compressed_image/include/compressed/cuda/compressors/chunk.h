@@ -1,6 +1,19 @@
 /*
-The stored form of gpu chunks: nvcomp options and context, compressed_chunk, chunk_group. Light enough for code that
-only holds chunks (schunk_mixin.h, context.h); the compressors are in base.h.
+The chunks compressed by the gpu codecs. The compressors themselves are in base.h.
+
+This header file includes the following:
+
+compression_options, decompression_options
+    The options of all nvcomp codecs.
+
+nvcomp_context
+    How a chunk is compressed and decompressed.
+
+compressed_chunk
+    A single compressed chunk.
+
+chunk_group
+    The chunks of a colour group, for predicting them from each other.
 */
 
 #pragma once
@@ -75,26 +88,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// The GPU device to use for compression/decompression.
             int gpu_device = 0;
 
-            /// The scanline width (row stride) of the data in elements. Forwarded to 2D-aware
-            /// filters (e.g. delta / bytedelta row reset) so they can restart prediction at row
-            /// boundaries. A value of 0 disables row-aware behaviour (filters treat the whole
-            /// chunk as a single 1D stream, matching the legacy behaviour). Stored alongside the
-            /// chunk so the backward pipeline reconstructs with the exact same segmentation.
+            /// The number of elements in a row of the image, which is used by the filters for 2D prediction. These are
+            /// skipped if this is 0.
             size_t row_stride = 0;
         };
 
 
-        /// A single compressed chunk holding a collection of blocks inside it. Similar to a blosc2 chunk but instead
-        /// of being stored as a single chunk
+        /// \brief A single compressed chunk holding a collection of blocks inside it.
         ///
-        /// .. note::
-        ///		The block sizes of the chunk will always be equal to `max_block_size` except for the last block which
-        ///		may be smaller.
+        /// \note The block sizes of the chunk will always be equal to `max_block_size` except for the last block which
+        ///       may be smaller.
         template<typename T>
         struct compressed_chunk
         {
-            /// \brief The compressed data, on the device. Shared (never modified once compressed) so that the chunks
-            /// predicted from this one can keep it alive, see `parent`.
+            /// \brief The compressed data in device memory. This is never modified and shared with the chunks that are
+            /// predicted from this one.
             std::shared_ptr<const cuda_device_buffer_async<std::byte>> compressed_data =
                 std::make_shared<const cuda_device_buffer_async<std::byte>>();
 
@@ -107,28 +115,28 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// \brief The compression context used for compression/decompression. Once set this may not be modified.
             nvcomp_context context{};
 
+            /// \brief The filters the chunk was compressed with, in the order they were applied.
             std::vector<gpu_filter> filters{};
 
-            /// \brief Flag indicating if the entire chunk was filled with constant values
+            /// \brief The value of all elements if they are the same, in which case there is no compressed data.
             std::optional<T> constant_value = std::nullopt;
 
-            /// \brief Cross-channel prediction: if set, this chunk stores its values as the wrap-around difference to
-            /// the parent's (in the fmap domain for floats, see plugins/cross), and decoding it decodes the parent too.
-            /// The parent is a snapshot sharing the reference chunk's compressed bytes, so replacing the reference
-            /// chunk in its channel later leaves this one decodable.
+            /// \brief The chunk of another channel this one is predicted from, see `params::cross_channel`. This chunk
+            /// then stores the difference to it, so decompressing it decompresses the parent as well.
+            ///
+            /// This shares the compressed data of the other chunk, which can still be replaced in its channel.
             std::shared_ptr<const compressed_chunk> parent{};
-            /// \brief Cross-layer prediction (`params::predict_layers`): if set, this chunk's values, once its own
-            /// cross-channel prediction is undone, are the wrap-around difference to the reference's (a beauty chunk,
-            /// never predicted from a layer itself; fmap domain for floats, see plugins/cross/layers_kernels.cu).
-            /// A snapshot like `parent`.
+
+            /// \brief The chunk of the beauty this one is predicted from, see `params::predict_layers`. If there is a
+            /// parent as well, its values have to be added first.
             std::shared_ptr<const compressed_chunk> reference{};
-            /// \brief The chunk's bytes when its blocks hold a shorter planepack stream, 0 when the blocks hold the
-            /// (filtered) chunk at its own length (no planepack, or a chunk planepack stored unpacked). A packed chunk
-            /// keeps its block count; its blocks are the packed stream cut into equal parts, back to back.
+
+            /// \brief The size of the chunk in bytes if the filter `planepack` made it shorter, otherwise 0. The blocks
+            /// then hold the shorter data.
             size_t unpacked_bytes = 0;
 
-            /// \brief Its colour group used cross-channel prediction at this chunk index when compressed (kept when the
-            /// chunk is compressed back): only such chunks are re-predicted then, see `compress_batch_against`.
+            /// \brief Whether any chunk of the colour group was predicted from another one. Only these are predicted
+            /// again when they are modified, see `compress_batch_against`.
             bool cross_group = false;
 
             compressed_chunk() = default;
@@ -159,9 +167,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Create an independent copy of this chunk.
             ///
-            /// Copy construction is deleted because the chunk owns a device allocation; this named
-            /// method makes the cost explicit. The compressed bytes are duplicated with a
-            /// device-to-device memcpy, everything else is plain host data.
+            /// There is no copy constructor as this allocates device memory for the compressed data.
             [[nodiscard]] compressed_chunk clone() const
             {
                 compressed_chunk out(
@@ -178,7 +184,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return out;
             }
 
-            /// \brief A snapshot of this chunk sharing its compressed bytes (no device copy), e.g. to be a `parent`.
+            /// \brief Create a chunk that shares the compressed data with this one.
             [[nodiscard]] std::shared_ptr<const compressed_chunk> share() const
             {
                 auto out = std::make_shared<compressed_chunk>();
@@ -195,17 +201,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return out;
             }
 
-            /// \brief The compressed bytes this chunk holds itself (a parent's are counted by the parent).
+            /// \brief The compressed size in bytes, without that of the parent or reference.
             [[nodiscard]] size_t csize() const
             {
                 return this->compressed_data->bytes();
             }
 
+            /// \brief The number of elements.
             [[nodiscard]] size_t size() const
             {
                 return this->byte_size() / sizeof(T);
             }
 
+            /// \brief The uncompressed size in bytes.
             [[nodiscard]] size_t byte_size() const
             {
                 if (unpacked_bytes != 0)
@@ -215,35 +223,38 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return this->block_bytes();
             }
 
-            /// \brief The bytes the codec blocks hold (the planepack stream of a packed chunk).
+            /// \brief The size of all blocks in bytes, which is less than `byte_size` if `planepack` made the chunk
+            /// shorter.
             [[nodiscard]] size_t block_bytes() const
             {
                 return std::accumulate(uncompressed_block_sizes.begin(), uncompressed_block_sizes.end(), size_t{0});
             }
 
-            [[nodiscard]] inline size_t max_block_size() const
+            /// \brief The size of all blocks but the last one in bytes.
+            [[nodiscard]] size_t max_block_size() const
             {
                 if (uncompressed_block_sizes.empty())
+                {
                     return 0;
-
+                }
                 return uncompressed_block_sizes.at(0);
             }
         };
 
 
-        /// \brief The chunks of one colour group in a `compress_batch` call: chunk k of e.g. the R, G and B channels of
-        /// a layer (indices into the inputs). Each member is then stored raw or predicted from a sibling (see
-        /// `compressed_chunk::parent`), chosen per group on the device.
+        /// \brief The chunks of a colour group in a call to `compress_batch`, e.g. those of the channels R, G and B.
+        /// These may then be predicted from each other.
         struct chunk_group
         {
+            /// The indices of the chunks.
             std::array<size_t, 3> chunks{};
-            /// Forces the parents (-1 raw, else the member 0..2 predicted from; must be acyclic), e.g. for tests, or
-            /// `cross::s_auto` x3 to let the device choose among all 16 modes. Unset: the star modes
-            /// (`cross::s_auto_star`).
+            /// Which of the three chunks each one is predicted from or -1 for none. This must not contain cycles.
+            ///
+            /// If this is not set or `cross::s_auto_star`, the chunks are only predicted from one that is not predicted
+            /// itself. With `cross::s_auto` all combinations are considered.
             std::optional<std::array<int8_t, 3>> parents{};
-            /// Cross-layer prediction (`params::predict_layers`): the index, in the same span, of the beauty's group at
-            /// this chunk index, which each member may then be predicted from (see `compressed_chunk::reference`).
-            /// The referenced group must not have a reference itself.
+            /// The index of the group of the beauty these chunks may be predicted from. That group must not have a
+            /// reference itself.
             std::optional<size_t> reference{};
         };
     } // namespace cuda

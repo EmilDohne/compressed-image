@@ -299,15 +299,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             const std::vector<gpu_filter>& filters,
             const size_t row_stride)
         {
-            if (row_stride == 0 || !filter::med_select::instance().available())
+            if (row_stride == 0 || !cuda::filter::med_select::instance().available())
             {
                 return std::nullopt;
             }
 
             const auto is_choice = [](const gpu_filter& filter, const gpu_filter& next)
             {
-                return filter.type == enums::filter::med &&
-                       (next.type == enums::filter::zigzag || next.type == enums::filter::signmag);
+                return filter.type == cuda::enums::filter::med &&
+                       (next.type == cuda::enums::filter::zigzag || next.type == cuda::enums::filter::signmag);
             };
             const auto it = std::ranges::adjacent_find(filters, is_choice);
             if (it == filters.end())
@@ -337,7 +337,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
             else
             {
-                med->type = enums::filter::med2;
+                med->type = cuda::enums::filter::med2;
             }
             return filters;
         }
@@ -393,15 +393,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     stream);
             }
 
-            const detail::pipeline_context context{segments, sizeof(T), row_stride, stream};
-            detail::buffer_pair buffers{input, output};
+            const cuda::detail::pipeline_context context{segments, sizeof(T), row_stride, stream};
+            cuda::detail::buffer_pair buffers{input, output};
             for (size_t stage = 0; stage < front.size(); ++stage)
             {
                 if (stage == choice_at)
                 {
                     auto sums = make_device_buffer_async<unsigned long long>(segments.size() * 3, stream);
                     auto fold_lengths = make_device_buffer_async<size_t>(segments.size(), stream);
-                    filter::med_select::instance().forward(
+                    cuda::filter::med_select::instance().forward(
                         context.batch(buffers.current, buffers.other),
                         abi::predictor_choice{
                             .sums = sums.get(),
@@ -411,12 +411,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                     // The sign folds move the predicted segments back, the others never left the buffer.
                     ++stage;
-                    detail::for_each_run(
+                    cuda::detail::for_each_run(
                         pipelines,
                         stage,
                         [&](const gpu_filter& fold, const size_t first, const size_t last)
                         {
-                            detail::apply_filter_to_slice(
+                            cuda::detail::apply_filter_to_slice(
                                 fold,
                                 buffers.other,
                                 buffers.current,
@@ -433,12 +433,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::ranges::all_of(pipelines, [&](const auto* pipeline) { return (*pipeline)[stage] == filter; });
                 if (!shared)
                 {
-                    detail::for_each_run(
+                    cuda::detail::for_each_run(
                         pipelines,
                         stage,
                         [&](const gpu_filter& run_filter, const size_t first, const size_t last)
                         {
-                            detail::apply_filter_to_slice(
+                            cuda::detail::apply_filter_to_slice(
                                 run_filter,
                                 buffers.current,
                                 buffers.other,
@@ -449,8 +449,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     buffers.swap();
                 }
                 else if (
-                    detail::is_stage(filter, context) &&
-                    detail::apply_filter(filter, detail::direction::forward, buffers.current, buffers.other, context))
+                    cuda::detail::is_stage(filter, context) && cuda::detail::apply_filter(
+                                                                   filter,
+                                                                   cuda::detail::direction::forward,
+                                                                   buffers.current,
+                                                                   buffers.other,
+                                                                   context))
                 {
                     buffers.swap();
                 }
@@ -481,12 +485,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             const cudaStream_t stream = cudaStreamPerThread)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            const detail::pipeline_context context{segments, sizeof(T), row_stride, stream};
-            detail::buffer_pair buffers{input, output};
+            const cuda::detail::pipeline_context context{segments, sizeof(T), row_stride, stream};
+            cuda::detail::buffer_pair buffers{input, output};
             for (auto it = filters.rbegin(); it != filters.rend(); ++it)
             {
-                if (detail::is_stage(*it, context) &&
-                    detail::apply_filter(*it, detail::direction::backward, buffers.current, buffers.other, context))
+                if (cuda::detail::is_stage(*it, context) && cuda::detail::apply_filter(
+                                                                *it,
+                                                                cuda::detail::direction::backward,
+                                                                buffers.current,
+                                                                buffers.other,
+                                                                context))
                 {
                     buffers.swap();
                 }
@@ -504,7 +512,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \throws std::invalid_argument if planepack is any other filter.
         [[nodiscard]] inline bool ends_in_planepack(const std::vector<gpu_filter>& filters)
         {
-            const auto it = std::ranges::find(filters, enums::filter::planepack, &gpu_filter::type);
+            const auto it = std::ranges::find(filters, cuda::enums::filter::planepack, &gpu_filter::type);
             if (it == filters.end())
             {
                 return false;
@@ -544,7 +552,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             size_t* block_bytes)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            const auto& plugin = filter::planepack::instance();
+            const auto& plugin = cuda::filter::planepack::instance();
             if (!plugin.available())
             {
                 NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
@@ -555,7 +563,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             const auto device_first_block = cuda_device_buffer_async<size_t>::from_host(first_block);
             auto packed_lengths = make_device_buffer_async<size_t>(segments.size());
-            const detail::pipeline_context context{segments, sizeof(T), 0, cudaStreamPerThread};
+            const cuda::detail::pipeline_context context{segments, sizeof(T), 0, cudaStreamPerThread};
             plugin.pack(
                 context.batch(input, output),
                 abi::packed_blocks{
@@ -593,7 +601,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return input;
             }
 
-            const auto& plugin = filter::planepack::instance();
+            const auto& plugin = cuda::filter::planepack::instance();
             if (!plugin.available())
             {
                 throw std::runtime_error(
@@ -601,7 +609,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
             const auto device_packed_lengths = cuda_device_buffer_async<size_t>::from_host(packed_lengths);
-            const detail::pipeline_context context{segments, sizeof(T), 0, cudaStreamPerThread};
+            const cuda::detail::pipeline_context context{segments, sizeof(T), 0, cudaStreamPerThread};
             plugin.unpack(context.batch(input, output), device_packed_lengths.get());
             return output;
         }

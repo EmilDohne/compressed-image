@@ -140,21 +140,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
         private:
-            std::unique_ptr<void, detail::host_unregister> m_registered;
+            std::unique_ptr<void, cuda::detail::host_unregister> m_registered;
         };
 
         // ##########################################################################
         // Smart pointer aliases (void*, untyped)
         // ##########################################################################
-        using cuda_device_mem = std::unique_ptr<void, detail::device_deleter>;
-        using cuda_device_mem_async = std::unique_ptr<void, detail::device_deleter_async>;
-        using cuda_host_mem = std::unique_ptr<void, detail::host_deleter>;
+        using cuda_device_mem = std::unique_ptr<void, cuda::detail::device_deleter>;
+        using cuda_device_mem_async = std::unique_ptr<void, cuda::detail::device_deleter_async>;
+        using cuda_host_mem = std::unique_ptr<void, cuda::detail::host_deleter>;
 
         // ##########################################################################
         // Allocation helpers (typed)
         // ##########################################################################
         template<typename T>
-        using cuda_device_ptr = std::unique_ptr<T, detail::device_deleter>;
+        using cuda_device_ptr = std::unique_ptr<T, cuda::detail::device_deleter>;
 
         /// \brief RAII wrapper around a gpu memory buffer allocated using synchronous APIs.
         template<typename T>
@@ -189,7 +189,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         };
 
         template<typename T>
-        using cuda_device_ptr_async = std::unique_ptr<T, detail::device_deleter_async>;
+        using cuda_device_ptr_async = std::unique_ptr<T, cuda::detail::device_deleter_async>;
 
         /// \brief RAII wrapper around a gpu memory buffer allocated using asynchronous APIs.
         template<typename T>
@@ -290,12 +290,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             static cuda_device_buffer_async allocate(const size_t count, const cudaStream_t stream)
             {
                 void* raw = cuda_api::instance().malloc_async(count * sizeof(T), stream);
-                return {cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{stream}), count};
+                return {
+                    cuda_device_ptr_async<T>(static_cast<T*>(raw), cuda::detail::device_deleter_async{stream}),
+                    count};
             }
         };
 
         template<typename T>
-        using cuda_host_ptr = std::unique_ptr<T, detail::host_deleter>;
+        using cuda_host_ptr = std::unique_ptr<T, cuda::detail::host_deleter>;
 
         /// \brief A non-owning view of `size()` elements of T in device (gpu) memory.
         ///
@@ -437,7 +439,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         {
             return cuda_device_ptr_async<T>(
                 static_cast<T*>(cuda_api::instance().malloc_async(count * sizeof(T), stream)),
-                detail::device_deleter_async{stream});
+                cuda::detail::device_deleter_async{stream});
         }
 
         template<typename T = void>
@@ -555,7 +557,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \brief The current gpu settings. Each batched call reads them once when it starts.
         inline gpu_settings get_gpu_settings()
         {
-            auto& state = detail::gpu_settings_storage();
+            auto& state = cuda::detail::gpu_settings_storage();
             std::scoped_lock lock(state.mutex);
             return state.settings;
         }
@@ -576,7 +578,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument("gpu_settings: the batch and staging sizes must be greater than zero.");
             }
-            auto& state = detail::gpu_settings_storage();
+            auto& state = cuda::detail::gpu_settings_storage();
             std::scoped_lock lock(state.mutex);
             if (state.staging_allocated && settings.staging_bytes != state.settings.staging_bytes)
             {
@@ -588,10 +590,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Two persistent pinned slots per device for pipelined copies between pageable host memory and the gpu.
         ///
-        /// A pageable cudaMemcpyAsync makes the calling thread stage every byte through a driver buffer (~8 GB/s
-        /// measured) while holding the stream. Here host threads copy one slot in parallel while the DMA engine drains
-        /// (or fills) the other, so both run at full speed and overlap. The slots are allocated once per device and
-        /// intentionally never freed (process lifetime, like the blosc2 pool): pinning per call costs 50-130 ms.
+        /// Host threads copy one slot in parallel while the other one is transferred, which is faster than letting the
+        /// driver copy from pageable memory. The slots are allocated once per device and never freed, as pinning memory
+        /// for each call is slow.
         ///
         /// Not thread-safe: callers hold the lane's mutex (see detail::run_lanes).
         class pinned_staging
@@ -602,7 +603,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// Callers hold that lane's mutex, so creation and use never race for the same instance.
             static pinned_staging& for_lane(const int device, const size_t lane)
             {
-                static detail::per_lane<pinned_staging*> instances;
+                static cuda::detail::per_lane<pinned_staging*> instances;
                 auto& instance = instances.at(device, lane);
                 if (!instance)
                 {
@@ -794,7 +795,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             };
 
             pinned_staging()
-                : m_slot_bytes(detail::fix_staging_bytes())
+                : m_slot_bytes(cuda::detail::fix_staging_bytes())
             {
                 for (auto& slot : m_slots)
                 {
@@ -898,13 +899,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// Write once into every page of the host pieces, in parallel, so fresh (never touched) outputs take their
-            /// first-touch page faults here - overlapped with the gpu work still in flight - instead of inside the
-            /// window copies. Each write stays inside its own piece: chunk edges are not page aligned, and the rest of
-            /// a shared page may belong to a piece another lane is copying out right now. The bytes written are
-            /// overwritten by the copies that follow.
+            /// first-touch page faults while the gpu is still working instead of inside the window copies. Each write
+            /// stays inside its own piece: chunk edges are not page aligned, and the rest of a shared page may belong
+            /// to a piece another lane is copying out right now. The bytes written are overwritten by the copies that
+            /// follow.
             static void prefault(std::span<const out_piece> pieces)
             {
-                const size_t page = detail::host_page_bytes();
+                const size_t page = cuda::detail::host_page_bytes();
                 std::vector<copy_task> tasks;
                 for (const auto& piece : pieces)
                 {

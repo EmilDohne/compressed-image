@@ -73,7 +73,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \brief The hook of the `cross` plugin.
         ///
         /// Without the plugin no groups are formed and chunks that were predicted cannot be decoded.
-        class cross final : public detail::plugin_library
+        class cross final : public cuda::detail::plugin_library
         {
         public:
             /// Entries of the parents of a group that let the device choose the prediction (see abi::s_auto).
@@ -109,8 +109,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 const auto device_groups = cuda_device_buffer_async<abi::channel_group>::from_host(groups, stream);
-                const auto batch = detail::make_group_batch(base, groups, device_groups, layout, stream);
-                auto costs = detail::make_costs<abi::channel_costs>(groups.size(), stream);
+                const auto batch = cuda::detail::make_group_batch(base, groups, device_groups, layout, stream);
+                auto costs = cuda::detail::make_costs<abi::channel_costs>(groups.size(), stream);
 
                 plugin_library::call(m_estimate, batch, costs.get());
                 plugin_library::call(m_select, costs.get(), parents, groups.size(), stream);
@@ -140,10 +140,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 const auto device_groups = cuda_device_buffer_async<abi::channel_group>::from_host(groups, stream);
-                auto device_costs = detail::make_costs<abi::channel_costs>(groups.size(), stream);
+                auto device_costs = cuda::detail::make_costs<abi::channel_costs>(groups.size(), stream);
                 plugin_library::call(
                     m_estimate,
-                    detail::make_group_batch(base, groups, device_groups, layout, stream),
+                    cuda::detail::make_group_batch(base, groups, device_groups, layout, stream),
                     device_costs.get());
 
                 device_costs.to_host(costs, stream);

@@ -1,6 +1,7 @@
 /*
-The OpenImageIO side of compressed::image: reading (banded, compressed while it reads), metadata and writing.
-Declared and documented in image.h, which includes this file at its end in OIIO builds; do not include it directly.
+The functions of compressed::image that use OpenImageIO, which are reading and writing images and their metadata.
+
+These are declared in image.h, which includes this file if OpenImageIO is available. It must not be included directly.
 */
 
 #pragma once
@@ -13,8 +14,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         const read_options& options,
         const params& compression)
     {
-        // One input per reader thread: an ImageInput decodes one call at a time, and the line blocks of one call
-        // leave OpenEXR's pool idle at its tail (Monza zips half: one input 950-1030 ms, two 860-880).
+        // An image input only handles one call at a time, so open one for each thread that reads.
         std::vector<std::unique_ptr<OIIO::ImageInput>> inputs;
         for (size_t idx = 0; idx < s_readers; ++idx)
         {
@@ -31,7 +31,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         if (!input_ptr)
         {
-            throw std::invalid_argument("compressed::image::read: the image input is null.");
+            throw std::invalid_argument("Unable to read an image from an image input that is a nullptr.");
         }
         std::vector<std::unique_ptr<OIIO::ImageInput>> inputs;
         inputs.push_back(std::move(input_ptr));
@@ -47,10 +47,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         _COMPRESSED_PROFILE_FUNCTION();
 
-        // The IOMemReader must outlive every use of the ImageInput, so it lives in this scope and
-        // the delegated read() (which consumes the input fully) completes before we return.
-        // IOMemReader only reads from the buffer; the const_cast keeps this compatible with
-        // OpenImageIO versions whose constructor takes a non-const void*.
+        // This has to outlive the image input. It only reads from the buffer but some versions of OpenImageIO take a
+        // non-const pointer.
         OIIO::Filesystem::IOMemReader memreader(
             const_cast<void*>(static_cast<const void*>(buffer.data())),
             buffer.size());
@@ -89,7 +87,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         if (m_channels.empty())
         {
             throw std::runtime_error(
-                std::format("Unable to write image to '{}': the image has no channels.", detail::utf8_path(filepath)));
+                std::format("Unable to write image to '{}' as it has no channels.", detail::utf8_path(filepath)));
         }
 
         constexpr OIIO::TypeDesc type = enums::get_type_desc<T>();
@@ -122,8 +120,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 std::format("Unable to open '{}' for writing: {}", detail::utf8_path(filepath), out->geterror()));
         }
 
-        // Stream band by band: each band of whole rows is region-read from every channel, interleaved and written.
-        // Bands of whole chunk (or tile) rows keep the region reads on their direct path for scanline chunks.
+        // Write the image in bands of whole chunks or tiles, as decompressing parts of these is slower.
         const size_t row_elems = static_cast<size_t>(width) * static_cast<size_t>(nchannels);
         const size_t unit_rows = m_channels.front().band_unit_rows();
         const size_t band_rows =
@@ -176,8 +173,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             pixel_bytes += format.size();
         }
         const size_t pixels = native.size() / pixel_bytes;
-        // Pixel blocks small enough to stay in L2 while every channel gathers from them: one task per channel
-        // would stream the whole sub-band from memory once per channel (Monza, 32 channels: slower than OIIO).
+
+        // Convert all channels of a few pixels at once, so these stay in the cache.
         constexpr size_t block = 4096;
         const auto tasks = std::views::iota(size_t{0}, (pixels + block - 1) / block);
         std::for_each(
@@ -195,7 +192,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     const size_t elem = formats[channel].size();
                     const std::byte* src = native.data() + first * pixel_bytes + offsets[channel];
 
-                    // Gather the channel's values (fixed-size copies, so they compile to plain loads and stores).
+                    // Collect the values of the channel. Passing the size as a constant is a lot faster.
                     auto gather = [&]<size_t N>()
                     {
                         for (size_t idx = 0; idx < count; ++idx)
@@ -260,8 +257,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         if (!options.channel_names.empty() && !options.channel_indices.empty())
         {
             throw std::invalid_argument(
-                "compressed::image::read: pass either channel_names or channel_indices, not both.");
+                "Unable to read an image with both channel_names and channel_indices set, please only pass one of "
+                "them.");
         }
+
         // Seek to the right subimage before getting the spec.
         for (const auto& input : inputs)
         {
@@ -282,7 +281,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         {
             channel_names = spec.channelnames;
         }
-        // Resolved once up front: every band below is compressed with the codec (and tiles) that actually run.
+
         const auto resolved = detail::resolve_params(
             compression,
             enums::codec::lz4,
@@ -294,8 +293,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         // Align the chunk size to the scanlines and tiles (if applicable), this makes our life considerably
         // easier and allows us to not deal with partial scanlines.
-        // With tiled storage chunk_size_aligned is not a chunk but the unit a band is made of: whole rows of our
-        // tiles (and of the file's tiles, which read_tiles needs), cut into tiles when the band is compressed.
+        // If the image is stored as tiles this is the size of a whole row of them, which also has to be a multiple of
+        // the tiles in the file.
         const bool tiled = resolved.tile_width != 0;
         size_t chunk_size_aligned = 0;
         if (tiled)
@@ -313,8 +312,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         {
             chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(spec.width, resolved.chunk_bytes);
         }
-        // A chunk never needs to be larger than the (tile-row padded) image itself; without this clamp small images
-        // still allocate (and on gpu, pin) full-size ring buffers for every channel and slot.
+
+        // A chunk does not need to be larger than the image, which is padded to whole tiles.
         const size_t image_rows = spec.tile_height != 0 ? (static_cast<size_t>(spec.height) + spec.tile_height - 1) /
                                                               spec.tile_height * spec.tile_height
                                                         : static_cast<size_t>(spec.height);
@@ -337,32 +336,31 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        // One band buffer per reader thread (never more than there are bands).
+        // One buffer per thread that reads, but not more than there are bands.
         const size_t max_chunk_size = chunk_size_aligned * max_num_channels;
         const size_t total_chunk_rows =
             (image_rows * spec.width * sizeof(T) + chunk_size_aligned - 1) / chunk_size_aligned;
-        const size_t chunks_per_band = band_chunk_rows(resolved.codec, max_chunk_size, total_chunk_rows);
+        const size_t chunks_per_band = image<T>::band_chunk_rows(resolved.codec, max_chunk_size, total_chunk_rows);
         const size_t band_size_aligned = chunk_size_aligned * chunks_per_band;
         ring_buffer_t ring_buffer(std::min(s_readers, (total_chunk_rows + chunks_per_band - 1) / chunks_per_band));
         ring_buffer_slot::resize(
             ring_buffer,
             max_num_channels,
             max_chunk_size,
-            slot_bytes(band_size_aligned, static_cast<size_t>(spec.width), resolved));
+            image<T>::slot_bytes(band_size_aligned, static_cast<size_t>(spec.width), resolved));
 
+        // ##########################################################################
         // Read and compress the channel pairs in chunks
-        // -----------------------------------------------------------------------------------
-        // -----------------------------------------------------------------------------------
+        // ##########################################################################
 
-        // The channel names the image is constructed with, in the file's order: the user may pass them in any
-        // order, such as 'A', 'G', 'R'.
+        // The channel names in the order of the file, as the user may pass them in any order such as 'A', 'G', 'R'.
         std::vector<std::string> new_channelnames{};
 
-        // Keeps the process-wide scratch pool alive for the whole read, so the bands reuse its buffers.
+        // Keep the pool alive during the whole read, so its buffers are reused between the bands.
         [[maybe_unused]] const auto scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
 
-        // Gpu levels are reduced inside the bands' compression, so their reductions are needed up front: the
-        // channels in the order the image stores them, and the metadata (cryptomatte names).
+        // The levels of the gpu codecs are created while compressing the image. How a channel is reduced depends on its
+        // name and the metadata.
         const json_ordered metadata = NAMESPACE_COMPRESSED_IMAGE::image<T>::read_oiio_metadata(spec);
         std::vector<std::string> stored_names;
         for (const auto& [chbegin, chend] : channel_ranges_contiguous)
@@ -372,7 +370,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 stored_names.push_back(spec.channelnames.at(channel_idx));
             }
         }
-        auto levels = make_gpu_levels(
+        auto levels = image<T>::make_gpu_levels(
             resolved,
             static_cast<size_t>(spec.width),
             static_cast<size_t>(spec.height),
@@ -498,9 +496,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     nchannels));
         }
 
-        // Each band is read in sub-bands of s_sub_band_bytes that are deinterleaved straight into the slot's planar
-        // channel buffers, so the only interleaved copy is this small buffer instead of a band-sized one per ring
-        // slot. All channels are still read in one call, so compressed files are decoded once.
+        // Read each band in parts of s_sub_band_bytes and deinterleave these into the buffers of the channels. This
+        // needs less memory than reading a whole band at once.
         const size_t row_elems = static_cast<size_t>(spec.width) * static_cast<size_t>(nchannels);
         const size_t row_step = read_tiles ? static_cast<size_t>(std::max(1, spec.tile_height)) : size_t{1};
         size_t rows_per_read = std::max<size_t>(1, s_sub_band_bytes / (row_elems * sizeof(T)));
@@ -508,7 +505,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         const size_t scanlines_per_band = scanlines_per_chunk * chunks_per_band;
         rows_per_read = std::min(rows_per_read, std::max(row_step, scanlines_per_band));
 
-        // Colour groups among the channels read together (cross-channel prediction).
+        // The channels that may be predicted from each other.
         std::vector<std::array<size_t, 3>> colour_groups;
         std::vector<size_t> layer_references;
         if (resolved.cross_channel)
@@ -527,7 +524,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         const size_t image_rows = static_cast<size_t>(spec.height);
         const size_t band_count = (image_rows + scanlines_per_band - 1) / scanlines_per_band;
         const bool tiled = resolved.tile_width != 0;
-        // Only the last band can have fewer chunks, so band b starts at chunk b * full_band_chunks.
+
+        // The number of chunks in all bands but the last one, which may have fewer.
         const size_t full_band_chunks = tiled
                                             ? detail::tile_grid{
                                                   .width = channel_width,
@@ -538,11 +536,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                             : chunks_per_band;
         const size_t row_width = tiled ? resolved.tile_width : channel_width;
 
-        // Where a channel is stored in another format than T the bands are read as stored and converted by
-        // convert_native, not by OIIO. Only for compressed files: there the conversion overlaps decoding (full
-        // frames -25..-45%); on uncompressed mosaics (1024, mixed half/float) it was +25..+70% slower than OIIO.
-        // ponytail: the uncompressed loss is a per-read overhead not understood yet (freeing the 44 MB native buffer
-        // alone took 11 ms); small compressed files are unmeasured and may see it too.
+        // Convert channels of another type than T ourselves if the file is compressed, as this can be done while the
+        // other threads read. For uncompressed files it is faster to let OpenImageIO do this.
         std::vector<OIIO::TypeDesc> native_formats;
         size_t native_pixel_bytes = 0;
         for (int channel_idx = chbegin; channel_idx < chend; ++channel_idx)
@@ -555,11 +550,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             std::ranges::any_of(native_formats, [&](const OIIO::TypeDesc& format) { return format != typedesc; });
         const OIIO::TypeDesc read_format = convert ? OIIO::TypeDesc(OIIO::TypeDesc::UNKNOWN) : typedesc;
 
-        // Compress the band in `slot` (`band_rows` rows) into the chunks from `first_chunk` on.
+        // Compress a band of the image into the chunks from `first_chunk` on.
         auto compress_band = [&](ring_buffer_slot& slot, const size_t band_rows, const size_t first_chunk)
         {
             _COMPRESSED_PROFILE_SCOPE("compress band");
-            // With tiles the band's rows are cut into tiles (chunk order) before they are compressed.
             const detail::tile_grid band_tiles{
                 .width = channel_width,
                 .height = band_rows,
@@ -569,8 +563,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             const size_t read_elements = tiled ? band_tiles.count() * chunk_elements : band_rows * channel_width;
             const size_t band_chunks = (read_elements + chunk_elements - 1) / chunk_elements;
 
-            // ponytail: with tiles the postprocess sees the band tile-major (fine for per-pixel conversions, which
-            // is what it is for); call it per sub-band before the scatter if a caller ever needs scanline order.
+            // The postprocess is meant for converting single pixels, so for tiles it gets them one tile after the
+            // other.
             std::vector<std::span<T>> channel_spans;
             channel_spans.reserve(nchannels);
             for (auto channel_idx : std::views::iota(0, nchannels))
@@ -594,15 +588,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             if (enums::is_gpu_codec(resolved.codec))
             {
-                // All channels of the band in batched nvcomp calls: one scratch buffer and one sync per call
-                // instead of per channel, and enough blocks to actually fill the gpu.
-                // Reader threads start on device 0, so the device is the resolved one, not the current.
+                // Compress all channels together, which is a lot faster for the gpu codecs. The current device of this
+                // thread is always the first one, so pass the one to use.
                 const auto context = cuda::make_compression_context<T>(
                     resolved.codec,
                     resolved.gpu_device,
                     resolved.block_bytes,
                     row_width);
-                // Every chunk of every channel in the band, channel-major.
+                // All chunks of the band, one channel after the other.
                 std::vector<std::span<const T>> inputs_spans;
                 inputs_spans.reserve(channel_spans.size() * band_chunks);
                 for (const auto& channel_span : channel_spans)
@@ -664,10 +657,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return;
             }
 
-            // One context per band, reused for every channel: a blosc2 context with nthreads > 1 starts (and on
-            // free joins) its own thread pool, so one context per channel per chunk paid that every time. The
-            // threads are split across the readers that compress concurrently instead of each claiming the
-            // whole machine.
+            // The threads are split between the readers, as these compress at the same time.
             auto context = detail::create_compression_context<T>(
                 resolved.codec,
                 std::max<size_t>(1, std::thread::hardware_concurrency() / ring_buffer.size()),
@@ -676,7 +666,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 0,
                 row_width);
             auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
-            // Colour groups: members 0 and 2 (R, B / X, Z) may store their difference to member 1, compressed first.
+
+            // The first and last channel of a colour group may be predicted from the second one, which is compressed
+            // first.
             std::vector<int> parent_of(static_cast<size_t>(nchannels), -1);
             for (const auto& members : colour_groups)
             {
@@ -707,8 +699,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 first_chunk + band_chunk);
                             continue;
                         }
-                        schunks[channel_idx]
-                            .set_chunk(cpu_context, values, first_chunk + band_chunk, false /* validate_chunk_sizes */);
+                        // The chunk sizes are validated once all threads are done.
+                        schunks[channel_idx].set_chunk(cpu_context, values, first_chunk + band_chunk, false);
                     }
                 }
             }
@@ -716,7 +708,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         std::atomic<size_t> next_band{0};
         std::atomic<bool> failed{false};
-        // An ImageInput decodes one call at a time; readers sharing an input take turns.
+        // An image input only handles one call at a time, so threads that share one have to wait for each other.
         std::vector<std::mutex> input_mutexes(inputs.size());
 
         auto reader = [&](const size_t reader_idx)
@@ -792,8 +784,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         _COMPRESSED_PROFILE_SCOPE("deinterleave");
                         if (convert)
                         {
-                            // Scanlines convert straight into the planes; tiles into the interleaved sub-band,
-                            // which deinterleave_tiles then scatters.
+                            // Convert scanlines directly into the buffers of the channels. Tiles still have to be
+                            // deinterleaved.
                             std::vector<T*> outputs;
                             for (int idx = 0; idx < nchannels; ++idx)
                             {
@@ -801,7 +793,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                     tiled ? sub.data() + idx
                                           : slot.deinterleaved_buffer[idx].data() + row * channel_width);
                             }
-                            convert_native(
+                            image<T>::convert_native(
                                 std::span<const std::byte>(
                                     native_band.data(),
                                     rows * channel_width * native_pixel_bytes),
@@ -851,7 +843,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         };
 
-        // The compression runs on these threads too, on cudaStreamPerThread: one stable stream per reader.
         BS::thread_pool thread_pool(ring_buffer.size());
         std::vector<std::future<void>> futures;
         for (size_t reader_idx = 0; reader_idx < ring_buffer.size(); ++reader_idx)

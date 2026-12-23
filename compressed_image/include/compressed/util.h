@@ -1,7 +1,14 @@
+/*
+Helpers for vectors without initialization and for aligning the size of the chunks to that of the image.
+*/
+
 #pragma once
 
 #include <format>
+#include <memory>
 #include <span>
+#include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "macros.h"
@@ -21,7 +28,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             template<typename T, typename A = std::allocator<T>>
             class default_init_allocator : public A
             {
-                typedef std::allocator_traits<A> a_t;
+                using a_t = std::allocator_traits<A>;
 
             public:
                 template<typename U>
@@ -48,7 +55,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// std::vector that bypasses explicitly setting T to 0 on vector.resize().
         /// should be used when we know we will explicitly fill the memory after.
         /// This is significantly faster than a regular std::vector scaling with size
-        /// i.e.for 4kb this would be about 2x as fast, while for even just 65kb it's
+        /// i.e. for 4kb this would be about 2x as fast, while for even just 65kb it's
         /// 45x faster. It however cannot be used interchangeably with vector as it is a
         /// different allocator than regular std::allocator and should primarily be used
         /// for e.g. swap buffers or buffers where you then get a span from.
@@ -63,7 +70,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return chunk_size % sizeof(T) == 0;
         }
 
-        /// Valiate that the passed chunk size is cleanly divisible by T.
+        /// Validate that the passed chunk size is cleanly divisible by T.
         /// Throws a std::invalid_argument if this is not the case.
         ///
         /// \param chunk_size The chunk size to check against.

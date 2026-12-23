@@ -1,3 +1,21 @@
+/*
+Temporary buffers that are reused between compressions.
+
+This header file includes the following:
+
+scratch_buffer_pool
+    Holds on to the buffers that are not in use.
+
+scratch_buffer_lease
+    A buffer from the pool, which is returned once this is destroyed.
+
+scratch_pool_registry
+    Access to the pool shared by all channels.
+
+clear_scratch_pool, scratch_pool_cached_bytes, scratch_pool_cached_buffers
+    The public functions for the shared pool.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -5,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include "compressed/macros.h"
@@ -55,7 +74,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 if (this != &other)
                 {
-                    release();
+                    this->release();
 
                     m_pool = std::move(other.m_pool);
                     m_buffer = std::move(other.m_buffer);
@@ -72,7 +91,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             ~scratch_buffer_lease()
             {
-                release();
+                this->release();
             }
 
             /// Retrieve a mutable span over the leased scratch memory.
@@ -134,13 +153,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Thread-safe pool for temporary compression scratch buffers.
         ///
-        /// The pool is used by low-level CPU compression paths to avoid repeatedly allocating temporary output
-        /// buffers for Blosc2 compression. Buffers are handed out as move-only scratch_buffer_lease objects and are
-        /// automatically returned to the pool when the lease goes out of scope.
+        /// This is used by the cpu codecs to avoid allocating a new output buffer for each chunk. Buffers are handed
+        /// out as scratch_buffer_lease and returned to the pool when the lease goes out of scope.
         ///
-        /// The pool itself does not have global ownership. Channels keep a shared reference to the active pool,
-        /// while the global registry only stores a weak reference. This allows the pool to be globally discoverable
-        /// while still being destroyed when the last channel / iterator reference disappears.
+        /// The channels and their iterators hold a shared reference to the pool, which is destroyed with the last of
+        /// them.
         class scratch_buffer_pool : public std::enable_shared_from_this<scratch_buffer_pool>
         {
         public:
@@ -155,9 +172,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// Acquire a scratch buffer of at least \p size bytes.
             ///
-            /// This function first attempts to reuse the smallest cached buffer that is large enough. If none is
-            /// available, a new buffer is allocated. The returned lease keeps the pool alive for the duration of the
-            /// lease.
+            /// This returns the smallest cached buffer that is large enough. If there is none, a new buffer is
+            /// allocated.
             ///
             /// \param size The minimum scratch buffer size in bytes.
             /// \return A move-only lease containing a scratch buffer with logical size \p size.
@@ -191,7 +207,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     buffer.resize(size);
                 }
 
-                return scratch_buffer_lease(shared_from_this(), std::move(buffer), size);
+                return scratch_buffer_lease(this->shared_from_this(), std::move(buffer), size);
             }
 
             /// Clear all currently cached scratch buffers.
@@ -278,42 +294,37 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Weak global registry for the currently active scratch buffer pool.
         ///
-        /// The registry allows low-level compression code to discover the active scratch pool without threading pool
-        /// references through every compression API. It intentionally stores only a weak reference so that the pool is
-        /// destroyed once all owning channel / iterator references are gone.
+        /// This gives the compression functions access to the pool of the channels. It only stores a weak reference, so
+        /// the pool is destroyed once there are no channels left.
         class scratch_pool_registry
         {
         public:
             /// Retrieve the current pool or create a new one for channel-owned use.
             ///
-            /// Channels call this to obtain a shared reference to the globally discoverable pool. The registry keeps
-            /// only a weak reference; the returned shared pointer is what keeps the pool alive.
+            /// The pool stays alive for as long as any of the pointers returned by this.
             ///
             /// \return A shared pointer to the active scratch buffer pool.
             static std::shared_ptr<scratch_buffer_pool> get_or_create_for_channel()
             {
-                std::scoped_lock lock(mutex());
+                std::scoped_lock lock(scratch_pool_registry::mutex());
 
-                if (auto pool = pool_ref().lock())
+                if (auto pool = scratch_pool_registry::pool_ref().lock())
                 {
                     return pool;
                 }
 
                 auto pool = std::make_shared<scratch_buffer_pool>();
-                pool_ref() = pool;
+                scratch_pool_registry::pool_ref() = pool;
                 return pool;
             }
 
             /// Retrieve the currently active scratch pool, if one is still alive.
             ///
-            /// Low-level compression wrappers use this to acquire pooled scratch buffers when a channel-owned pool
-            /// exists. If no pool is alive, callers should fall back to local temporary allocation.
-            ///
-            /// \return The active pool, or nullptr if no channel-owned pool exists.
+            /// \return The active pool, or nullptr if there are no channels.
             static std::shared_ptr<scratch_buffer_pool> current()
             {
-                std::scoped_lock lock(mutex());
-                return pool_ref().lock();
+                std::scoped_lock lock(scratch_pool_registry::mutex());
+                return scratch_pool_registry::pool_ref().lock();
             }
 
             /// Clear cached buffers from the active pool, if one exists.
@@ -321,7 +332,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// This does not destroy the pool while channels still hold shared references to it.
             static void clear()
             {
-                if (auto pool = current())
+                if (auto pool = scratch_pool_registry::current())
                 {
                     pool->clear();
                 }
@@ -329,10 +340,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// Retrieve the number of bytes cached in the active pool.
             ///
-            /// \return The active pool's cached byte count, or 0 if no pool exists.
+            /// \return The number of cached bytes, or 0 if no pool exists.
             static size_t cached_bytes()
             {
-                if (auto pool = current())
+                if (auto pool = scratch_pool_registry::current())
                 {
                     return pool->cached_bytes();
                 }
@@ -342,10 +353,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// Retrieve the number of buffers cached in the active pool.
             ///
-            /// \return The active pool's cached buffer count, or 0 if no pool exists.
+            /// \return The number of cached buffers, or 0 if no pool exists.
             static size_t cached_buffers()
             {
-                if (auto pool = current())
+                if (auto pool = scratch_pool_registry::current())
                 {
                     return pool->cached_buffers();
                 }

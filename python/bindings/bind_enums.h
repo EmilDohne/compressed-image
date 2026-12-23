@@ -11,7 +11,8 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    void bind_enums(py::module_& m)
+    /// \brief Bind the `Codec` and `Levels` enums and the default settings of the codecs.
+    inline void bind_enums(py::module_& m)
     {
         py::enum_<compressed::enums::codec>(m, "Codec", py::arithmetic(), R"pbdoc(
 		Enum representing available compression codecs.
@@ -59,7 +60,7 @@ namespace compressed_py
             .value(
                 "cascaded_gpu",
                 compressed::enums::codec::cascaded_gpu,
-                "(CUDA) RLE + bitpacking + delta scheme; strong on piecewise-constant data (IDs/masks). Falls back to "
+                "(CUDA) RLE + bitpacking + delta scheme, strong on piecewise-constant data (IDs/masks). Falls back to "
                 "lz4.");
 
         py::enum_<compressed::enums::levels>(m, "Levels", R"pbdoc(
@@ -68,12 +69,12 @@ namespace compressed_py
             .value(
                 "none",
                 compressed::enums::levels::none,
-                "No levels: reads at a scale reduce on the fly from full resolution.")
+                "No levels, reads at a scale are downsampled from full resolution.")
             .value(
                 "sparse",
                 compressed::enums::levels::sparse,
-                "Every second power of two (4x, 16x, 64x ...): about 6.7% more pixels.")
-            .value("full", compressed::enums::levels::full, "Every power of two: about 33% more pixels.");
+                "Every second power of two (4x, 16x, 64x ...), about 6.7% more pixels.")
+            .value("full", compressed::enums::levels::full, "Every power of two, about 33% more pixels.");
 
         m.def(
             "get_codec_defaults",

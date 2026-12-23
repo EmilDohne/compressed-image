@@ -16,13 +16,15 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    /// \brief Dispatch a function by dtype allowing you to capture a c++ type from it.
+    /// \brief Call `f` with a value of the C++ type of `dtype`.
     ///
     /// Usage:
     /// dispatch_by_dtype(dtype, [&](auto tag) -> dynamic_channel
     /// {
-    ///		using T = decltype(tag);
-    /// }
+    ///     using T = decltype(tag);
+    /// });
+    ///
+    /// \throws std::invalid_argument if the dtype is not supported.
     template<typename Func>
     auto dispatch_by_dtype(const py::dtype& dtype, Func&& f)
     {
@@ -75,12 +77,13 @@ namespace compressed_py
     }
 
 
+    /// \brief The types that `dispatch_by_dtype` supports.
     template<typename T>
     concept np_bitdepth = std::is_same_v<T, Imath::half> || std::is_same_v<T, float> || std::is_same_v<T, double> ||
                           std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t> || std::is_same_v<T, uint16_t> ||
                           std::is_same_v<T, int16_t> || std::is_same_v<T, uint32_t> || std::is_same_v<T, int32_t>;
 
-    // variants for our type-erased(ish) classes we expose on the python side.
+    /// \brief One of the classes instantiated for every type that python can use.
     template<template<typename> class Class>
     using variant_t = std::variant<
         std::shared_ptr<Class<Imath::half>>, // python equivalent: np.float16
@@ -95,28 +98,28 @@ namespace compressed_py
         >;
 
 
-    /// \brief std::variant based type-erasure base-class to bind templated classes into python
+    /// \brief The base class for binding a templated class to a single python type.
     ///
-    /// Allows us to have type-erasure on the python side (accessing the type through the `dtype` property)
-    /// while not having to use `void*` for the underlying data giving us strong typing on the cpp side.
+    /// The type of the elements is available through the `dtype` property.
     template<template<typename> class Class>
     class base_variant_class
     {
     protected:
-        variant_t<Class> m_ClassVariant;
+        variant_t<Class> m_class_variant;
 
     public:
-        /// \brief Default-initialize a uint8_t `Class` ensuring we always have a valid ptr
+        /// \brief Hold an empty `Class<uint8_t>`, so the pointer is always valid.
         base_variant_class()
         {
-            m_ClassVariant = std::make_shared<Class<uint8_t>>();
+            this->m_class_variant = std::make_shared<Class<uint8_t>>();
         }
 
         explicit base_variant_class(variant_t<Class> variant)
-            : m_ClassVariant(std::move(variant))
+            : m_class_variant(std::move(variant))
         {
         }
 
+        /// \brief The numpy dtype of the elements.
         py::dtype dtype() const
         {
             return std::visit(
@@ -125,13 +128,13 @@ namespace compressed_py
                     using T = typename std::decay_t<decltype(*ptr)>::value_type;
                     return py::dtype::of<T>();
                 },
-                m_ClassVariant);
+                this->m_class_variant);
         }
 
-        /// \brief Access the underlying typed variant (e.g. to interoperate between wrapped instances).
+        /// \brief The typed instance.
         const variant_t<Class>& variant() const noexcept
         {
-            return m_ClassVariant;
+            return this->m_class_variant;
         }
     };
 

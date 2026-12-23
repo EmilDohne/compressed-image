@@ -1,5 +1,11 @@
+/*
+A view of a decompressed chunk that knows where in the image it is.
+*/
+
 #pragma once
 
+#include <cstddef>
+#include <ranges>
 #include <span>
 
 #include "compressed/macros.h"
@@ -37,7 +43,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// \param chunk_index The index of this chunk in the overall compressed image sequence.
             /// \param chunk_size The size of a full chunk (in elements), used to map local indices back to image
             /// coordinates.
-            /// \param tile_width The tile width if the chunk is a tile, 0 for a run of scanlines.
+            /// \param tile_width The tile width if the chunk is a tile, 0 if it consists of whole scanlines.
             /// \param tile_height The tile height if the chunk is a tile.
             chunk_span(
                 std::span<T> data,
@@ -53,12 +59,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 , m_height(height)
                 , m_chunk_index(chunk_index)
                 , m_tile_width(tile_width)
-                , m_tile_height(tile_height) {};
+                , m_tile_height(tile_height)
+            {
+            }
 
             /// Computes the X coordinate of a given index within this chunk, relative to the full image.
             ///
-            /// For a tile at the right or bottom edge, the indices of its padding map to an X at or past the image
-            /// width (or a Y at or past its height); what is written there is never read back.
+            /// A tile at the right or bottom edge may be larger than what is left of the image. The coordinates of
+            /// these elements are then outside of the image and their values are not used.
             ///
             /// \param _index The local index within this `chunk_span`.
             /// \returns The X coordinate in the full image.
@@ -69,7 +77,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     const size_t tiles_x = (m_width + m_tile_width - 1) / m_tile_width;
                     return m_chunk_index % tiles_x * m_tile_width + _index % m_tile_width;
                 }
-                const auto global_index = get_global_index(_index);
+                const auto global_index = this->get_global_index(_index);
                 return global_index % m_width;
             }
 
@@ -84,7 +92,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     const size_t tiles_x = (m_width + m_tile_width - 1) / m_tile_width;
                     return m_chunk_index / tiles_x * m_tile_height + _index / m_tile_width;
                 }
-                const auto global_index = get_global_index(_index);
+                const auto global_index = this->get_global_index(_index);
                 return global_index / m_width;
             }
 
@@ -124,7 +132,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             size_t m_width = 1;       ///< The full image width.
             size_t m_height = 1;      ///< The full image height.
             size_t m_chunk_index = 0; ///< The index of this chunk in the image sequence.
-            size_t m_tile_width = 0;  ///< The tile width if the chunk is a tile, else 0.
+            size_t m_tile_width = 0;  ///< The tile width if the chunk is a tile, otherwise 0.
             size_t m_tile_height = 0; ///< The tile height if the chunk is a tile.
 
             /// Computes the global index of a given local index within the full image.

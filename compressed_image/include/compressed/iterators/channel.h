@@ -1,3 +1,15 @@
+/*
+An iterator over the chunks of a channel, which decompresses them and compresses the modified ones again.
+
+This header file includes the following:
+
+channel_iterator
+    The iterator.
+
+detail::store_gpu_chunks
+    Compresses the modified chunks of a gpu codec.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -31,10 +43,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
-        /// Bytes of consecutive gpu chunks the channel iterator decompresses, and compresses back, per call.
-        /// Unlike cpu-compressors, gpu-compressors can process many more batches in one go and are most of the time
-        /// bound by the number of calls we make. We therefore look-ahead for those operations and decompress
-        /// (potentially) multiple chunks at a time.
+        /// How many bytes of a channel the iterator decompresses and compresses per call if it uses a gpu codec.
+        ///
+        /// These codecs are faster for several chunks at once than for one after the other.
         inline constexpr size_t s_iterator_window_bytes = size_t{32} << 20;
 
         /// The compressed gpu chunk at `index`, nullptr for cpu chunks.
@@ -44,7 +55,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return _schunk.gpu_chunk_at(index);
         }
 
-        /// The compressed gpu chunk at `index`, nullptr for cpu chunks and lazy (single value) ones.
+        /// The compressed gpu chunk at `index`, nullptr for cpu chunks and those that only hold a single value.
         template<typename T>
         const cuda::compressed_chunk<T>* compressed_gpu_chunk(const lazy_schunk<T>& _schunk, const size_t index)
         {
@@ -52,21 +63,25 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return chunk ? std::get_if<gpu_chunk<T>>(&chunk->value) : nullptr;
         }
 
-        /// Serializes reading a sibling channel's chunks with replacing chunks: iterating a colour group's channels
-        /// together (zip) writes them back concurrently.
-        /// \note This is a global lock rather than a per-group lock for simplicity. If it ever turns out that
-        /// compressing multiple groups in parallel is a common access pattern this may need revisiting.
+        /// Guards the chunks of all channels while they are replaced or read to predict another channel from them. The
+        /// channels of a colour group may be modified at the same time by iterating over them together.
         inline std::mutex& sibling_chunks_mutex()
         {
             static std::mutex mutex;
             return mutex;
         }
 
-        /// Compress modified gpu chunks back into `schunk` at `indices`, each predicted from the current chunk of a
-        /// colour-group sibling where that pays (`compress_batch_against`), so editing keeps the cross-channel gain.
-        /// Only chunks whose group was predicted at that index (`compressed_chunk::cross_group`) are tried: the others
-        /// did not pay at construction, and trying costs a decode of the siblings' chunks.
-        /// ponytail: misses an edit that makes an unpredicted group correlate; try every chunk if that ever matters.
+        /// Compress modified chunks with a gpu codec and store them in a channel.
+        ///
+        /// If the chunks of the colour group were predicted from each other before (see
+        /// `compressed_chunk::cross_group`), this tries to predict the new ones from the other channels as well.
+        ///
+        /// \param schunk   The channel to store the chunks in.
+        /// \param siblings The other channels of the colour group, only the first two are used.
+        /// \param indices  The indices of the chunks.
+        /// \param inputs   The uncompressed data of each chunk.
+        /// \param context  The compression context.
+        /// \param codec    The gpu codec to use.
         template<typename T>
         void store_gpu_chunks(
             schunk_var<T>& schunk,
@@ -146,14 +161,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
     } // namespace detail
 
-    /// Single-pass (input) iterator over the decompressed chunks of a channel. Copies share one decompression state,
-    /// so advancing any copy advances all of them.
+    /// An iterator over the decompressed chunks of a channel, which can only go over them once. All copies of an
+    /// iterator share their state, so advancing one advances all of them.
     ///
-    /// Chunks are decompressed a window at a time: `detail::s_iterator_window_bytes` of gpu chunks in one batched
-    /// call, or one cpu chunk. While the caller works on one window the next one is already decompressed in the
-    /// background, and the modified chunks of the previous one are compressed back in the background: up to three
-    /// windows are held at once. The mutable iterator stores its modifications once the iteration moves past the last
-    /// chunk or the iterator (with all its copies) is destroyed, earlier ones may still be in flight until then.
+    /// The next chunks are decompressed in the background and the modified ones are compressed in the background as
+    /// well. All of them are stored once the iterator reaches the end or is destroyed together with its copies.
     template<typename T>
     struct channel_iterator
     {
@@ -203,21 +215,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         value_type operator*() const
         {
-            ensure_dereferenceable();
+            this->ensure_dereferenceable();
             return m_state->load(m_state->chunk_index);
         }
 
         channel_iterator& operator++()
         {
-            ensure_state();
+            this->ensure_state();
 
             if (m_state->chunk_index < m_state->num_chunks)
             {
                 ++m_state->chunk_index;
             }
 
-            // Past the last chunk: store everything now, so the channel holds the result as soon as the loop ends
-            // rather than when the iterator is destroyed.
+            // Store all modified chunks at the end of the loop, as the iterator may be destroyed a lot later.
             if (m_state->chunk_index == m_state->num_chunks)
             {
                 m_state->finish();
@@ -225,7 +236,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return *this;
         }
 
-        /// Returns nothing: a copy would share the advanced state, so it could not refer to the previous chunk.
+        /// This returns nothing as a copy of the iterator advances as well.
         void operator++(int)
         {
             ++(*this);
@@ -249,52 +260,51 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     private:
         using buffer_type = util::default_init_vector<storage_type>;
 
-        /// Decompressed chunks [begin, end) of the channel.
+        /// Several consecutive decompressed chunks of the channel.
         struct window
         {
+            /// The index of the first chunk.
             size_t begin = 0;
+            /// The index after the last chunk.
             size_t end = 0;
             std::vector<buffer_type> buffers;
+            /// Whether each of the chunks may have been modified.
             std::vector<uint8_t> dirty;
         };
 
+        /// The state shared by all copies of an iterator.
         struct state
         {
             state(
-                schunk_pointer schunk_,
-                std::shared_ptr<detail::scratch_buffer_pool> scratch_pool_,
-                size_t chunk_index_,
-                size_t num_chunks_,
-                size_t width_,
-                size_t height_,
-                enums::codec codec_,
-                uint8_t compression_level_,
-                size_t num_threads_,
-                size_t block_size_,
-                size_t chunk_size_,
-                size_t tile_width_,
-                size_t tile_height_,
-                std::vector<std::weak_ptr<schunk_var<storage_type>>> siblings_)
-                : schunk(std::move(schunk_))
-                , siblings(std::move(siblings_))
-                , scratch_pool(std::move(scratch_pool_))
-                , chunk_index(chunk_index_)
-                , num_chunks(num_chunks_)
-                , width(width_)
-                , height(height_)
-                , codec(codec_)
-                , compression_level(compression_level_)
-                , num_threads(num_threads_)
-                , block_size(block_size_)
-                , chunk_size(chunk_size_)
-                , tile_width(tile_width_)
-                , tile_height(tile_height_)
-                ,
-                // Cpu chunks are one blosc2 call on all threads each: a window of several only costs memory.
-                window_chunks(
-                    enums::is_gpu_codec(codec_)
-                        ? std::max<size_t>(1, detail::s_iterator_window_bytes / std::max<size_t>(1, chunk_size_))
-                        : 1)
+                schunk_pointer _schunk,
+                std::shared_ptr<detail::scratch_buffer_pool> _scratch_pool,
+                size_t _chunk_index,
+                size_t _num_chunks,
+                size_t _width,
+                size_t _height,
+                enums::codec _codec,
+                uint8_t _compression_level,
+                size_t _num_threads,
+                size_t _block_size,
+                size_t _chunk_size,
+                size_t _tile_width,
+                size_t _tile_height,
+                std::vector<std::weak_ptr<schunk_var<storage_type>>> _siblings)
+                : schunk(std::move(_schunk))
+                , siblings(std::move(_siblings))
+                , scratch_pool(std::move(_scratch_pool))
+                , chunk_index(_chunk_index)
+                , num_chunks(_num_chunks)
+                , width(_width)
+                , height(_height)
+                , codec(_codec)
+                , compression_level(_compression_level)
+                , num_threads(_num_threads)
+                , block_size(_block_size)
+                , chunk_size(_chunk_size)
+                , tile_width(_tile_width)
+                , tile_height(_tile_height)
+                , window_chunks(state::chunks_per_window(_codec, _chunk_size))
             {
             }
 
@@ -303,26 +313,26 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             ~state()
             {
-                // Iterators must not throw from destructors, but losing the modified chunks must not go unnoticed.
+                // The destructor must not throw, so log if the modified chunks are lost.
                 try
                 {
-                    finish();
+                    this->finish();
                 }
                 catch (const std::exception& e)
                 {
                     NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(
-                        "compressed::channel_iterator: storing the modified chunks failed: {}",
+                        "Unable to store the modified chunks of a channel iterator: {}",
                         e.what());
                 }
                 catch (...)
                 {
                     NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(
-                        "compressed::channel_iterator: storing the modified chunks failed.");
+                        "Unable to store the modified chunks of a channel iterator");
                 }
             }
 
             schunk_pointer schunk = nullptr;
-            /// The colour-group siblings' storage, see `detail::store_gpu_chunks`.
+            /// The chunks of the other channels of the colour group, see `detail::store_gpu_chunks`.
             std::vector<std::weak_ptr<schunk_var<storage_type>>> siblings{};
             std::shared_ptr<detail::scratch_buffer_pool> scratch_pool = nullptr;
             size_t chunk_index = 0;
@@ -341,16 +351,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             std::optional<compression_context_var> context{};
 
             window current{};
-            window spare{};                  ///< Buffers of a finished window, reused by the next read.
-            std::future<window> prefetch{};  ///< The window after `current`, being decompressed.
-            std::future<window> writeback{}; ///< The window before `current`, being compressed back.
+            /// A window that is no longer needed, whose buffers are reused for the next one.
+            window spare{};
+            /// The window after `current`, which is being decompressed.
+            std::future<window> prefetch{};
+            /// The window before `current`, which is being compressed.
+            std::future<window> writeback{};
 
-            /// The chunk at `index`, decompressed; the mutable iterator marks it modified.
+            /// Get the decompressed chunk at `index`. If the iterator is mutable the chunk is marked as modified.
             value_type load(const size_t index)
             {
                 if (index < current.begin || index >= current.end)
                 {
-                    advance(index);
+                    this->advance(index);
                 }
 
                 const size_t slot = index - current.begin;
@@ -369,7 +382,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     tile_height);
             }
 
-            /// Wait for the background work, then store the modified chunks of the current window.
+            /// Wait for the background work and store the modified chunks of the current window.
             void finish()
             {
                 if (prefetch.valid())
@@ -380,31 +393,40 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     writeback.get();
                 }
-                current = store(std::move(current));
+                current = this->store(std::move(current));
             }
 
         private:
-            /// Make the window holding `index` current: the previous one goes to the background writeback, the
-            /// prefetched one (or a synchronous read if the caller skipped past it) becomes current, and the read of
-            /// the window after it starts.
+            /// The number of chunks in a window. The cpu codecs use one as they already compress it with all threads.
+            static size_t chunks_per_window(const enums::codec _codec, const size_t _chunk_size)
+            {
+                if (!enums::is_gpu_codec(_codec))
+                {
+                    return 1;
+                }
+                return std::max<size_t>(1, detail::s_iterator_window_bytes / std::max<size_t>(1, _chunk_size));
+            }
+
+            /// Move on to the window with the chunk at `index`. This starts to compress the previous one and to
+            /// decompress the one after it.
             void advance(const size_t index)
             {
-                ensure_context();
+                this->ensure_context();
 
-                // At most one writeback in flight: bounds the iterator to three windows.
+                // Wait for the previous writeback so there are never more than three windows.
                 if (writeback.valid())
                 {
-                    recycle(writeback.get());
+                    this->recycle(writeback.get());
                 }
                 if (std::ranges::find(current.dirty, uint8_t{1}) != current.dirty.end())
                 {
                     writeback = std::async(
                         std::launch::async,
-                        [this, w = std::move(current)]() mutable { return store(std::move(w)); });
+                        [this, w = std::move(current)]() mutable { return this->store(std::move(w)); });
                 }
                 else
                 {
-                    recycle(std::move(current));
+                    this->recycle(std::move(current));
                 }
                 current = {};
 
@@ -417,12 +439,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     else
                     {
-                        recycle(std::move(next));
+                        this->recycle(std::move(next));
                     }
                 }
                 if (current.buffers.empty())
                 {
-                    current = read(index, std::exchange(spare.buffers, {}));
+                    current = this->read(index, std::exchange(spare.buffers, {}));
                 }
 
                 if (current.end < num_chunks)
@@ -430,11 +452,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     prefetch = std::async(
                         std::launch::async,
                         [this, begin = current.end, buffers = std::exchange(spare.buffers, {})]() mutable
-                        { return read(begin, std::move(buffers)); });
+                        { return this->read(begin, std::move(buffers)); });
                 }
             }
 
-            /// Keep the buffers of a window no longer in use for the next read.
+            /// Keep the buffers of a window that is no longer needed for the next one.
             void recycle(window w)
             {
                 if (spare.buffers.empty())
@@ -443,8 +465,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// Decompress the window starting at chunk `begin` into `buffers` (reused where large enough), every gpu
-            /// chunk of it in one batched call.
+            /// Decompress the window starting at the chunk `begin`.
+            ///
+            /// \param begin   The index of the first chunk.
+            /// \param buffers The buffers of another window to reuse, may be empty.
             window read(const size_t begin, std::vector<buffer_type> buffers) const
             {
                 _COMPRESSED_PROFILE_FUNCTION();
@@ -470,14 +494,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                             else if (_schunk.is_gpu_chunk(idx))
                             {
-                                // A lazy (single value) gpu chunk: filled on the host.
+                                // This chunk only holds a single value.
                                 _schunk.chunk(std::span<storage_type>(buffer), idx);
                             }
                             else
                             {
-                                // Cpu codecs; the lazy chunks of a gpu channel are cpu chunks too and never touch the
-                                // (then missing) blosc2 context.
-                                _schunk.chunk(decompression_context(), std::span<storage_type>(buffer), idx);
+                                // This includes the chunks of a gpu codec that only hold a single value, for which the
+                                // context is a nullptr but not used.
+                                _schunk.chunk(this->decompression_context(), std::span<storage_type>(buffer), idx);
                             }
                         }
                     },
@@ -500,8 +524,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return w;
             }
 
-            /// Compress the modified chunks of `w` back into the schunk, gpu chunks in one batched call. Returns `w`
-            /// (now clean) so its buffers can be reused.
+            /// Compress and store the modified chunks of a window.
+            ///
+            /// \return The window, whose chunks are no longer marked as modified.
             window store(window w)
             {
                 _COMPRESSED_PROFILE_FUNCTION();
@@ -550,14 +575,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return w;
             }
 
-            /// The blosc2 decompression context, nullptr with a gpu codec.
+            /// The decompression context for the cpu codecs, nullptr for the gpu codecs.
             blosc2::context_raw_ptr decompression_context() const
             {
                 const auto* cpu = std::get_if<cpu_compression_context>(&*context);
                 return cpu ? cpu->decompression_ctx.get() : nullptr;
             }
 
-            /// Create the (de)compression context on the iterating thread, before any background work uses it.
+            /// Create the context if there is none yet. This has to be called before starting any background work.
             void ensure_context()
             {
                 if (context.has_value())
@@ -600,7 +625,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         void ensure_dereferenceable() const
         {
-            ensure_state();
+            this->ensure_state();
 
             if (m_state->chunk_index >= m_state->num_chunks)
             {

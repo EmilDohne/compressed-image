@@ -108,9 +108,9 @@ def build_variant() -> str:
     """
     Which gpu variant of compressed-image this is: ``'cpu'``, ``'cu12'`` or ``'cu13'``.
 
-    The ``compressed-image`` package is the cpu-only build and never uses the gpu; the
-    ``compressed-image-cu12`` / ``compressed-image-cu13`` packages ship the CUDA runtime, nvcomp and
-    the filter kernels and need nothing but an nvidia driver new enough for that CUDA version.
+    The ``compressed-image`` package is the cpu-only build and never uses the gpu. The
+    ``compressed-image-cu12`` and ``compressed-image-cu13`` packages include the CUDA runtime, nvcomp and
+    the filter kernels, and only need an nvidia driver that supports this CUDA version.
     """
     ...
 
@@ -204,32 +204,32 @@ def report() -> str:
 
 
 class GpuSettings:
-    """Tuning of the gpu path, see get_gpu_settings / set_gpu_settings."""
+    """Tuning of the gpu path, see get_gpu_settings and set_gpu_settings."""
 
     lanes: int
-    """Batches in flight per device, 1-4."""
+    """The number of batches in flight per device, between 1 and 4."""
     compress_batch_bytes: int | None
-    """Input bytes per batched compress call; None: per codec (16-128 MB)."""
+    """Input bytes per batched compress call. None uses the default of the codec (16-128 MB)."""
     decompress_batch_bytes: int
     """Output bytes per batched decompress call."""
     staging_bytes: int
-    """Bytes of each of the two pinned host staging slots per device and lane; fixed once they exist."""
+    """Bytes of each of the two pinned host staging slots per device and lane. This cannot be changed once they exist."""
     f2h: bool
-    """float32 chunks holding half data take the f2h filter instead of fmap, per colour group (default on)."""
+    """Whether to use the f2h filter instead of fmap for float32 chunks that only hold half values. Enabled by default."""
     quant: bool
-    """float / half chunks holding an integer image read as float (levels k / 255 or k / 65535) take the q255 / q65535 filter instead of fmap, per colour group (default on)."""
+    """Whether to use the q255 or q65535 filter instead of fmap for float and half chunks of integer images. Enabled by default."""
     parent_cache_bytes: int
-    """Device bytes of decoded cross-channel parents kept for the next calls that need them; 0 = off (default 256 MB)."""
+    """Device bytes for keeping decompressed channels that others are predicted from. 0 disables the cache. The default is 256 MB."""
 
     def __init__(self) -> None:
         ...
 
 
 def get_gpu_settings() -> GpuSettings:
-    """The current gpu settings (a copy); each batched call reads them once when it starts."""
+    """A copy of the current gpu settings."""
     ...
 
 
 def set_gpu_settings(settings: GpuSettings) -> None:
-    """Change the gpu settings for the calls that start afterwards; raises ValueError for invalid values."""
+    """Change the gpu settings for the calls that start afterwards. Raises a ValueError for invalid values."""
     ...

@@ -18,10 +18,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     namespace cuda
     {
         template<typename T>
-        struct zstd_compressor final : public detail::nvcomp_compressor<T, nvcomp_zstd>
+        struct zstd_compressor final : public cuda::detail::nvcomp_compressor<T, nvcomp_zstd>
         {
             zstd_compressor()
-                : detail::nvcomp_compressor<T, nvcomp_zstd>(nvcomp_api::instance().zstd())
+                : cuda::detail::nvcomp_compressor<T, nvcomp_zstd>(nvcomp_api::instance().zstd())
             {
             }
 

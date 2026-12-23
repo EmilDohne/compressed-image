@@ -1,3 +1,18 @@
+/*
+Storing a chunk as the difference to the same chunk of another channel, its parent (see `cpu_chunk::parent`).
+
+This header file includes the following:
+
+chunk_colour, chunk_skips_filters
+    Read from the header of a chunk whether it stores a difference and whether it can.
+
+colour_forward, colour_backward
+    Compute the difference and add the parent again.
+
+colour_pays
+    Whether storing the difference is estimated to be smaller.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -18,13 +33,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            // ##########################################################################
-            // Colour prediction: a chunk stored as the difference to the same chunk of its colour group's parent
-            // channel (see `cpu_chunk::parent`); ints wrap, floats subtract in the fmap domain and store fmap^-1 of
-            // the difference, so the per-chunk pipeline's own fmap sees it. Decoding adds the decoded parent back.
-            // ##########################################################################
-
-            /// Whether a chunk's header carries `s_colour_filter_id`.
+            /// Whether the header of a chunk contains `s_colour_filter_id`.
             inline bool chunk_colour(const std::span<const std::byte> chunk)
             {
                 constexpr uint8_t extended = BLOSC_DOSHUFFLE | BLOSC_DOBITSHUFFLE;
@@ -33,8 +42,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                        std::to_integer<uint8_t>(chunk[BLOSC2_CHUNK_FILTER_CODES + s_colour_slot]) == s_colour_filter_id;
             }
 
-            /// Whether blosc2 would decode the chunk without running its filters (memcpyed or a special value chunk):
-            /// a colour chunk must not be one, an older build would return its differences without an error.
+            /// Whether blosc2 stored the chunk without running its filters, which it does if the data does not compress
+            /// or only holds a single value. Such a chunk must not store a difference.
             inline bool chunk_skips_filters(const std::span<const std::byte> chunk)
             {
                 const auto flags = std::to_integer<uint8_t>(chunk[BLOSC2_CHUNK_FLAGS]);
@@ -43,13 +52,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return (flags & BLOSC_MEMCPYED) != 0 || special != 0;
             }
 
+            /// The unsigned integer of the size of T.
             template<typename T>
             using colour_bits = std::conditional_t<
                 sizeof(T) == 1,
                 uint8_t,
                 std::conditional_t<sizeof(T) == 2, uint16_t, std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>>;
 
-            /// out = child - parent (see above), `n` elements.
+            /// Compute the difference of `n` elements of `child` to `parent`.
+            ///
+            /// Integers may wrap around. Floating point values are mapped to integers of the same order for the
+            /// subtraction (see `map_value`) and back afterwards, as the filters of the chunk map them again.
             template<typename T>
             void colour_forward(const T* child, const T* parent, T* out, const size_t n)
             {
@@ -65,7 +78,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// data = data + parent in place, the inverse of `colour_forward`.
+            /// Add `n` elements of `parent` to the differences in `data`, the inverse of `colour_forward`.
             template<typename T>
             void colour_backward(T* data, const T* parent, const size_t n)
             {
@@ -80,16 +93,18 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// How much cheaper (estimated) the differences must be than the channel itself to be stored: they cost an
-            /// extra pass on encode and on decode. 46 mosaics (Dec 2026), bytes vs no colour: 1.05 photo_srgb +3.2%
-            /// (for +37% decode time), 1.15 photo_srgb 0 with photo_jpg +106%, CG +7..17% kept; 1.25 halves the CG
-            /// gain.
+            /// How many times smaller the differences have to be to store them, as decompressing them takes longer.
             constexpr double s_colour_margin = 1.15;
 
-            /// Whether `n` elements of `child` (rows of `width`, 0 unknown) compress better as differences to `parent`,
-            /// from 8 samples of 1 KB: the left-delta and (with a width) MED residuals of both, each side scored by its
-            /// cheaper predictor like `choose_filter` (plane entropy for zstd, non-zero plane bytes for the lz codecs,
-            /// MED needing `s_predict_margin`).
+            /// Whether a chunk is estimated to be smaller if it is stored as the difference to `parent`.
+            ///
+            /// This compares the best predictor for both on 8 samples of 1 KB, see `choose_filter`.
+            ///
+            /// \param child    The chunk.
+            /// \param parent   The same chunk of the other channel.
+            /// \param n        The number of elements.
+            /// \param width    The number of elements in a row, 0 if it is not known.
+            /// \param compcode The blosc2 codec.
             template<typename T>
             bool colour_pays(const T* child, const T* parent, const size_t n, const size_t width, const int compcode)
             {
@@ -110,8 +125,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 plane_stats<U> diff;
                 plane_stats<U> own_med;
                 plane_stats<U> diff_med;
-                // Mapped values of a sample and the element before it (index 0 = element `at - 1`), and of the same
-                // span one row up: every element is mapped once per side instead of once per use (left, w, n, nw).
+                // The mapped values of a sample and the element before it, and the same for the row above.
                 std::array<U, length + 1> own_row{};
                 std::array<U, length + 1> diff_row{};
                 std::array<U, length + 1> own_up{};
@@ -145,8 +159,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         continue;
                     }
-                    // MED as `predict_at<U, 1>`: the first row of a strip predicts from the left (0 in column 0),
-                    // column 0 from the north, everything else from w, n and nw.
+                    // This has to match predict_at<U, 1>.
                     map_span(at - width - 1, own_up, diff_up);
                     const auto med = [](const std::array<U, length + 1>& row,
                                         const std::array<U, length + 1>& up,

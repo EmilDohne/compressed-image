@@ -1,3 +1,7 @@
+/*
+The filters we register with blosc2. Their kernels are in kernels/residual.h and kernels/residual_avx2.h.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -22,6 +26,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
+            /// Store `length` bytes as bit planes with the fastest kernel the cpu supports.
+            ///
+            /// \tparam U       The unsigned integer of the size of an element.
+            /// \tparam Fmap    Whether to map floating point values to integers of the same order first.
+            /// \tparam Signmag Whether to store the sign of the residuals in the lowest bit instead of as zigzag.
+            /// \tparam Delta   Whether to store the residuals instead of the values.
             template<typename U, bool Fmap, bool Signmag, bool Delta = true>
             void planes_forward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -38,6 +48,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 planes_forward_scalar<U, Fmap, Signmag, Delta>(src, dest, length);
             }
 
+            /// The inverse of `planes_forward`.
             template<typename U, bool Fmap, bool Signmag, bool Delta = true>
             void planes_backward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -54,6 +65,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 planes_backward_scalar<U, Fmap, Signmag, Delta>(src, dest, length);
             }
 
+            /// Run the residual filter for the flags in the meta byte.
             template<bool Forward, typename U>
             int residual_dispatch_flags(const uint8_t* src, uint8_t* dest, const size_t length, const uint8_t meta)
             {
@@ -116,8 +128,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return BLOSC2_ERROR_SUCCESS;
             }
 
-            /// Run `residual` over one buffer; the meta byte carries the typesize, since blosc2 hands the backward
-            /// callback no typesize.
+            /// Run the residual filter over a buffer. The meta byte holds the size of an element as blosc2 does not
+            /// pass it when decompressing.
+            ///
+            /// \return A blosc2 error code.
             template<bool Forward>
             int residual_run(const uint8_t* src, uint8_t* dest, const int32_t length, const uint8_t meta)
             {
@@ -127,7 +141,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 if (length == 0)
                 {
-                    // Nothing to filter, and empty buffers may be null: memcpy(nullptr, nullptr, 0) is undefined.
+                    // Empty buffers may be a nullptr, which must not be passed to memcpy.
                     return BLOSC2_ERROR_SUCCESS;
                 }
                 const auto bytes = static_cast<size_t>(length);
@@ -168,7 +182,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return residual_run<false>(src, dest, length, meta);
             }
 
-            /// `s_colour_filter_id`: a copy, the marker only makes older builds refuse the chunk.
+            /// The filter for `s_colour_filter_id`, which only copies the data.
             inline int colour_marker_cb(
                 const uint8_t* src,
                 uint8_t* dest,
@@ -193,8 +207,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return 0;
             }
 
-            /// Register our user filters with blosc2 (idempotent); must run before anything is compressed or
-            /// decompressed with them.
+            /// Register our filters with blosc2. This has to be called before they are used and may be called
+            /// repeatedly.
             inline void register_user_filters()
             {
                 static char name[] = "compressed_residual";
@@ -205,10 +219,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 filter.forward = &residual_forward_cb;
                 filter.backward = &residual_backward_cb;
                 blosc2_register_filter(&filter);
+
                 static char planes_name[] = "compressed_planes";
                 filter.id = s_planes_filter_id;
                 filter.name = planes_name;
                 blosc2_register_filter(&filter);
+
                 static char colour_name[] = "compressed_colour";
                 filter.id = s_colour_filter_id;
                 filter.name = colour_name;
@@ -218,8 +234,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         } // namespace detail
 
-        /// The `residual` meta byte for elements of type T: bit planes; fmap for floats; signmag except for 8-bit data
-        /// and native half, where zigzag measured equal or better (finding #11).
+        /// The meta byte of the residual filter for elements of type T.
+        ///
+        /// The residuals are stored as signmag, as this keeps their trailing zero bits. 8-bit integers and half use
+        /// zigzag as they usually have none.
         template<typename T>
         constexpr uint8_t residual_meta()
         {

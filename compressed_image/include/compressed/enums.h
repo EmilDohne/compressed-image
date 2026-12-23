@@ -1,6 +1,22 @@
+/*
+The enums of the library.
+
+This header file includes the following:
+
+codec
+    The available compression codecs.
+
+reduction, levels
+    How to downsample an image and which levels to store.
+
+get_type_desc
+    Maps a type to its OpenImageIO equivalent.
+*/
+
 #pragma once
 
 #include <map>
+#include <string_view>
 
 #include "macros.h"
 
@@ -28,33 +44,34 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             lz4_gpu,      ///< (cuda) gpu variant of lz4 compression, faster throughput compared to regular lz4
             snappy_gpu,   ///< (cuda) gpu variant of snappy, a fast compression codec with moderate throughput
             zstd_gpu,     ///< (cuda) gpu variant of zstd, faster throughput compared to regular zstd
-            deflate_gpu,  ///< (cuda) gpu variant of deflate, faster througput compared to regular deflate
+            deflate_gpu,  ///< (cuda) gpu variant of deflate, faster throughput compared to regular deflate
             gdeflate_gpu, ///< (cuda) a bit-swizzled variant of deflate, optimized for gpu performance.
             cascaded_gpu
             ///< (cuda) proprietary compression scheme built up by several simple compression schemes like rle,
             ///< bitpacking and delta
         };
 
-        /// How a 2x2 block of pixels becomes one pixel of the next coarser level.
+        /// How the pixels of an image are combined when downsampling it.
         enum class reduction
         {
-            /// The mean (beauty, AOVs, alpha, normals, position).
+            /// The mean, for most channels.
             box,
-            /// The top-left pixel (IDs, cryptomatte ranks, depth): always a real sample, never a blend.
+            /// The top left pixel, for channels that cannot be averaged such as IDs, cryptomattes and depth.
             nearest,
         };
 
-        /// Which downsampled levels an image stores.
+        /// The downsampled levels an image stores.
         enum class levels
         {
-            /// None: reads at a scale reduce on the fly from full resolution.
+            /// No levels. Reading at a scale downsamples the full resolution.
             none,
-            /// Every second power of two (4x, 16x, 64x ...): about 6.7% more pixels.
+            /// Every second power of two (4x, 16x, 64x etc.), which are about 7% more pixels.
             sparse,
-            /// Every power of two: about 33% more pixels.
+            /// Every power of two, which are about 33% more pixels.
             full,
         };
 
+        /// The name of a codec, which is the same as that of the enum value.
         [[nodiscard]] constexpr std::string_view to_string(const codec value)
         {
             switch (value)
@@ -84,6 +101,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return "unknown";
         }
 
+        /// Whether a codec compresses on the gpu.
         [[nodiscard]] inline bool is_gpu_codec(const codec codec)
         {
             if (codec == codec::blosclz || codec == codec::lz4 || codec == codec::lz4hc || codec == codec::zstd)

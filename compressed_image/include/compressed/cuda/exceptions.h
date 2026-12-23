@@ -1,6 +1,11 @@
+/*
+The exceptions thrown when loading the cuda libraries.
+*/
+
 #pragma once
 
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 #include "compressed/macros.h"

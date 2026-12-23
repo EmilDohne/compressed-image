@@ -2,7 +2,9 @@
 
 #include <Imath/half.h>
 #include <OpenImageIO/imageio.h>
+#include <format>
 #include <pybind11/numpy.h>
+#include <stdexcept>
 
 
 namespace py = pybind11;
@@ -10,7 +12,10 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    py::dtype from_type_desc(OIIO::TypeDesc desc)
+    /// \brief The numpy dtype of an OpenImageIO type.
+    ///
+    /// \throws std::runtime_error if the type is not supported.
+    inline py::dtype from_type_desc(OIIO::TypeDesc desc)
     {
         if (desc.basetype == OIIO::TypeDesc::UINT8)
         {

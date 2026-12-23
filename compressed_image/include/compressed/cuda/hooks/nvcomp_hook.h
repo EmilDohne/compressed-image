@@ -275,7 +275,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 if (const nvcompStatus_t status = function(std::forward<Args>(args)...);
                     status != nvcompStatus_t::nvcompSuccess)
                 {
-                    throw std::runtime_error(std::format("{} failed: {}", function.name(), detail::to_string(status)));
+                    throw std::runtime_error(
+                        std::format("{} failed: {}", function.name(), cuda::detail::to_string(status)));
                 }
             }
 

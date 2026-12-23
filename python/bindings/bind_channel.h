@@ -11,7 +11,8 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    void bind_compressed_channel(py::module_& m)
+    /// \brief Bind the `Channel` class.
+    inline void bind_compressed_channel(py::module_& m)
     {
         py::class_<compressed_py::dynamic_channel, std::shared_ptr<compressed_py::dynamic_channel>>(
             m,
@@ -55,7 +56,7 @@ operations.
                 py::arg("chunk_bytes") = py::none(),
                 R"doc(
 Initialize a compressed channel from a numpy array with the given compression settings. This numpy array
-should be 1/2-dimensional with it's overall size matching width * height. 
+should be 1/2-dimensional with its overall size matching width * height. 
 
 Typically you do not need to modify any of the defaults for `codec`, `level`, `block_bytes` and `chunk_bytes`
 
@@ -89,9 +90,9 @@ done so via `set_chunk`
 :param height: Image height.
 :param fill_value: The fill value for the data, may be a float or an integer
 :param codec: Compression codec.
-:param level: Compression level (None: the codec's tuned default).
-:param block_bytes: Block size for compression (None: the codec's tuned default).
-:param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
+:param level: Compression level (the codec's tuned default if None).
+:param block_bytes: Block size for compression (the codec's tuned default if None).
+:param chunk_bytes: Chunk size for compression (the codec's tuned default if None).
 :return: A new compressed_image.Channel.
             )doc")
             .def_static(
@@ -114,9 +115,9 @@ done so via `set_chunk`
 :param width: Image width.
 :param height: Image height.
 :param codec: Compression codec.
-:param level: Compression level (None: the codec's tuned default).
-:param block_bytes: Block size for compression (None: the codec's tuned default).
-:param chunk_bytes: Chunk size for compression (None: the codec's tuned default).
+:param level: Compression level (the codec's tuned default if None).
+:param block_bytes: Block size for compression (the codec's tuned default if None).
+:param chunk_bytes: Chunk size for compression (the codec's tuned default if None).
 :return: A new `compressed_image.Channel`.
             )doc")
             .def_static(
@@ -147,9 +148,8 @@ Create a new channel with the same shape and dtype as another, filled with zeros
                 R"doc(
 Return an independent, cheap deep copy of this channel.
 
-Only the already-compressed bytes are copied (no decompression/recompression), so this is about as
-cheap as copying the compressed data. The returned channel shares no state with this one, which makes
-it the primitive for duplicating a channel or adding it to another image via `Image.add_channel`.
+This only copies the compressed bytes. Use it to duplicate a channel or to add it to another image with
+`Image.add_channel`.
 
 :return: A new, independent `compressed_image.Channel`.
             )doc")
@@ -186,10 +186,10 @@ it the primitive for duplicating a channel or adding it to another image via `Im
                 "tile",
                 &compressed_py::dynamic_channel::tile,
                 R"doc(
-:return: ``(tile_width, tile_height)`` if the chunks are tiles, else None (runs of whole scanlines). The gpu codecs
-    store wide images (whose 1 MB chunks would hold fewer than 64 scanlines) as tiles. Chunk ``i`` is then the tile in
-    column ``i % ceil(width / tile_width)`` and row ``i // ceil(width / tile_width)``, row by row; tiles at the right
-    and bottom edges are padded past the image (the padding is never returned by the other reads).
+:return: ``(tile_width, tile_height)`` if the chunks are tiles, or None if they are consecutive scanlines. The gpu codecs
+    use tiles for wide images, where a chunk would hold fewer than 64 scanlines. Chunk ``i`` is the tile in column
+    ``i % ceil(width / tile_width)`` and row ``i // ceil(width / tile_width)``. Tiles at the right and bottom edges
+    are padded, which only `get_chunk` returns.
             )doc")
             .def(
                 "block_bytes",
@@ -256,7 +256,7 @@ start_y = chunk_index * channel.chunk_elems() // channel.width()
 
 from there you can compute the full extents of the chunk.
 
-This overload allows you to reuse a buffer rather than having to keep setting up a new one, to use it you should so 
+This overload allows you to reuse a buffer rather than having to keep setting up a new one, to use it you should do 
 something along the lines of the below code example. A channels chunks are guaranteed to be the same size for all chunks
 except the last one, so we can reuse the same buffer again.
 
@@ -317,8 +317,8 @@ Only the chunks a region overlaps are decompressed, so reading a small part of a
 Compress a channel straight from GPU memory, e.g. a CuPy array or a PyTorch cuda tensor (any object implementing
 ``__cuda_array_interface__``). With a gpu codec the data never leaves the device.
 
-The array must be C-contiguous: 2D ``(height, width)``, or 1D together with ``width`` and ``height``. If the array
-names a stream (as PyTorch and CuPy do), it is read only after the work already enqueued on that stream.
+The array must be C-contiguous and either 2D ``(height, width)``, or 1D together with ``width`` and ``height``. If the
+array has a stream (as with PyTorch and CuPy), it is read after the work that is already enqueued on that stream.
 
 :param array: The CUDA array to compress. Its dtype becomes the channel's dtype.
 :param width: Width in pixels, only needed for 1D arrays.
@@ -333,17 +333,17 @@ names a stream (as PyTorch and CuPy do), it is read only after the work already 
                 py::kw_only(),
                 py::arg("region") = py::none(),
                 R"doc(
-Decompress the channel into a preallocated array with the channel's dtype and ``width * height`` elements (or
-``region``'s ``width * height``): a numpy array (C-contiguous, writeable) or a CUDA array (CuPy, PyTorch cuda tensor
-or any ``__cuda_array_interface__`` object). Into a CUDA array, gpu-compressed data never touches the host.
+Decompress the channel, or a region of it, into a preallocated array with the channel's dtype and
+``width * height`` elements. This is either a C-contiguous and writeable numpy array or a CUDA array, such as a CuPy
+array, a PyTorch cuda tensor or any ``__cuda_array_interface__`` object. Data that is compressed with a gpu codec is
+not copied to the host for CUDA arrays.
 
 Reusing the same numpy array across calls is the fastest way to decompress to host memory. The GIL is released
-while decompressing. If a CUDA ``out`` names a stream (as PyTorch and CuPy do) the call is asynchronous on that
-stream: later work on it sees the result. Otherwise the call returns once ``out`` is ready.
+while decompressing. If a CUDA array has a stream (as with PyTorch and CuPy) the call is asynchronous on that stream,
+and later work on it sees the result. Otherwise the call returns once ``out`` is ready.
 
 :param out: The numpy or CUDA array to write into.
-:param region: ``(x, y, width, height)``: only decompress this region, written row by row. None (default): the whole
-    channel.
+:param region: The region ``(x, y, width, height)`` to decompress. None (default) decompresses the whole channel.
 :raises IndexError: if the region exceeds the channel.
             )doc")
             .def(

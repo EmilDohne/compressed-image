@@ -1,3 +1,24 @@
+/*
+A C++ interface for the parts of blosc2 we use.
+
+This header file includes the following:
+
+context_ptr, schunk_ptr
+    Smart pointers for the types of blosc2.
+
+compress, compress_to_chunk, decompress
+    Compress and decompress a single chunk.
+
+create_compression_context, create_decompression_context
+    Create the contexts for the functions above.
+
+detail::thread_pool
+    The threads used by blosc2 and by our own work on the cpu.
+
+detail::compress_bytes
+    Compresses a chunk with the filters that suit it best.
+*/
+
 #pragma once
 
 #include <BS_thread_pool.hpp>
@@ -37,19 +58,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            /// The single process-wide pool that runs blosc2's parallel jobs (`parallel_jobs`) and our own cpu work.
+            /// The thread pool of the process, which runs the jobs of blosc2 as well as our own work on the cpu.
             ///
-            /// Without it every blosc2 context with nthreads > 1 starts its own threads and joins them when freed:
-            /// creating contexts per call is then expensive, and a context destroyed during process exit (e.g. a
-            /// thread_local one) hangs, because the OS has already terminated its threads. The pool is intentionally
-            /// never destroyed, so nothing is ever joined at exit.
+            /// \note This is never destroyed. Joining threads while the process exits may hang, as the OS might have
+            ///       terminated them already.
             inline BS::thread_pool<>& thread_pool()
             {
                 static auto* pool = new BS::thread_pool<>(std::max(1u, std::thread::hardware_concurrency()));
                 return *pool;
             }
 
-            /// Runs blosc2's parallel jobs (one per context thread) on the shared `thread_pool`.
+            /// Runs the jobs of blosc2 on the `thread_pool`. The signature is given by `blosc2_set_threads_callback`.
             inline void parallel_jobs(
                 void* /* callback_data */,
                 void (*dojob)(void*),
@@ -66,10 +85,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     .wait();
             }
 
-            /// Initialize c-blosc2 exactly once: register its filters and route its threading through
-            /// `parallel_jobs`. Since we don't have an explicit entry point this is called from every compress /
-            /// decompress / context creation; the function-local static makes it thread-safe and free after the first
-            /// call, and it runs before any context could start threads of its own.
+            /// Initialize blosc2, register our filters and let it use our thread pool.
+            ///
+            /// This is called by every function that uses blosc2 and only does this on the first call.
             inline void init_filters()
             {
                 static const bool registered =
@@ -82,7 +100,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         } // namespace detail
 
-        // Custom deleter for blosc2 structs for use in a smart pointer
+        /// Custom deleter for blosc2 structs for use in a smart pointer
         template<typename T>
         struct deleter
         {
@@ -106,33 +124,33 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         };
 
-        /// Typedef the blosc2 primitives into both smart pointers and as raw ptrs
-        typedef std::unique_ptr<blosc2_schunk, deleter<blosc2_schunk>> schunk_ptr;
-        typedef blosc2_schunk* schunk_raw_ptr;
-        typedef void* chunk_raw_ptr;
-        typedef std::unique_ptr<blosc2_context, deleter<blosc2_context>> context_ptr;
-        typedef blosc2_context* context_raw_ptr;
+        // The blosc2 primitives as both smart and raw pointers
+        using schunk_ptr = std::unique_ptr<blosc2_schunk, deleter<blosc2_schunk>>;
+        using schunk_raw_ptr = blosc2_schunk*;
+        using chunk_raw_ptr = void*;
+        using context_ptr = std::unique_ptr<blosc2_context, deleter<blosc2_context>>;
+        using context_raw_ptr = blosc2_context*;
 
         /// Maps a codec enum into its blosc2 representation.
         ///
         /// \param compcode the compression codec to get
         ///
         /// \returns The mapped enum as uint8_t since blosc expects it that way
-        inline uint8_t codec_to_blosc2(enums::codec compcode)
+        inline uint8_t codec_to_blosc2(NAMESPACE_COMPRESSED_IMAGE::enums::codec compcode)
         {
-            if (compcode == enums::codec::blosclz)
+            if (compcode == NAMESPACE_COMPRESSED_IMAGE::enums::codec::blosclz)
             {
                 return static_cast<uint8_t>(BLOSC_BLOSCLZ);
             }
-            else if (compcode == enums::codec::lz4)
+            else if (compcode == NAMESPACE_COMPRESSED_IMAGE::enums::codec::lz4)
             {
                 return static_cast<uint8_t>(BLOSC_LZ4);
             }
-            else if (compcode == enums::codec::lz4hc)
+            else if (compcode == NAMESPACE_COMPRESSED_IMAGE::enums::codec::lz4hc)
             {
                 return static_cast<uint8_t>(BLOSC_LZ4HC);
             }
-            else if (compcode == enums::codec::zstd)
+            else if (compcode == NAMESPACE_COMPRESSED_IMAGE::enums::codec::zstd)
             {
                 return static_cast<uint8_t>(BLOSC_ZSTD);
             }
@@ -144,25 +162,25 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \param compcode the compression codec to get
         ///
         /// \returns The mapped enum
-        inline enums::codec blosc2_to_codec(uint8_t compcode)
+        inline NAMESPACE_COMPRESSED_IMAGE::enums::codec blosc2_to_codec(uint8_t compcode)
         {
             if (compcode == BLOSC_BLOSCLZ)
             {
-                return enums::codec::blosclz;
+                return NAMESPACE_COMPRESSED_IMAGE::enums::codec::blosclz;
             }
             else if (compcode == BLOSC_LZ4)
             {
-                return enums::codec::lz4;
+                return NAMESPACE_COMPRESSED_IMAGE::enums::codec::lz4;
             }
             else if (compcode == BLOSC_LZ4HC)
             {
-                return enums::codec::lz4hc;
+                return NAMESPACE_COMPRESSED_IMAGE::enums::codec::lz4hc;
             }
             else if (compcode == BLOSC_ZSTD)
             {
-                return enums::codec::zstd;
+                return NAMESPACE_COMPRESSED_IMAGE::enums::codec::zstd;
             }
-            return enums::codec::blosclz;
+            return NAMESPACE_COMPRESSED_IMAGE::enums::codec::blosclz;
         }
 
 
@@ -195,7 +213,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
-            /// Our default pipeline (see `set_filters`): such chunks choose per chunk between it and `shuffle_filters`.
+            /// Whether the parameters use our default filters (see `set_filters`), in which case the filters are chosen
+            /// for each chunk.
             inline bool is_adaptive(const blosc2_cparams& cparams)
             {
                 constexpr int last = BLOSC2_MAX_FILTERS - 1;
@@ -203,8 +222,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                        (cparams.filters_meta[last] & s_residual_planes) != 0;
             }
 
-            /// The byte-shuffle alternative to an adaptive `cparams`: shuffle, for floats with zstd / lz4hc followed by
-            /// a per-lane byte delta (the pipelines before the residual filter).
+            /// Replace the filters by a byte shuffle. For floating point values with zstd or lz4hc this is followed by
+            /// storing the difference to the byte before.
             inline blosc2_cparams shuffle_filters(blosc2_cparams cparams)
             {
                 const bool is_float = (cparams.filters_meta[BLOSC2_MAX_FILTERS - 1] & s_residual_fmap) != 0;
@@ -223,8 +242,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return cparams;
             }
 
-            /// A full-width context for `cparams`, one per parameter set and calling thread (blosc2 contexts are not
-            /// thread-safe). Freeing one at thread exit is safe: with our threads callback no context owns threads.
+            /// Get a context with these parameters, which is created once per calling thread as they are not
+            /// thread-safe.
             inline context_raw_ptr cached_context(const blosc2_cparams& cparams)
             {
                 std::string key;
@@ -248,14 +267,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return ctx.get();
             }
 
-            /// The row width an adaptive context was created with (`set_filters`), 0 if none.
+            /// The width of a row passed to `set_filters`, 0 if there is none.
             inline size_t context_width(const blosc2_cparams& cparams)
             {
                 return size_t{cparams.filters_meta[0]} | (size_t{cparams.filters_meta[1]} << 8) |
                        (size_t{cparams.filters_meta[2]} << 16);
             }
 
-            /// Runs `job(i)` for i in [0, count), on the shared pool when `nthreads` > 1.
+            /// Call `job` with each index below `count`, using the `thread_pool` if there is more than one thread.
             template<typename Job>
             void parallel_for(const size_t count, const int nthreads, Job&& job)
             {
@@ -270,7 +289,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// 2D residuals of the `n` elements at `src` into `dest` for `predictor`, strips in parallel.
+            /// Store the difference of each element to its 2D prediction.
+            ///
+            /// \param src       The elements.
+            /// \param dest      The differences, of the same size as `src`.
+            /// \param n         The number of elements.
+            /// \param width     The number of elements in a row.
+            /// \param meta      The meta byte of the residual filter.
+            /// \param predictor The predictor, `s_predict_med` or `s_predict_bayer`.
+            /// \param nthreads  The number of threads.
             inline void predict_chunk(
                 const std::byte* src,
                 std::byte* dest,
@@ -303,15 +330,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     });
             }
 
-            /// The 2D predictor recorded in a chunk's header (`s_predict_meta`), with its row width and `residual`
-            /// meta.
+            /// The 2D predictor stored in the header of a chunk.
             struct chunk_prediction
             {
                 uint8_t predictor = s_predict_none;
+                /// The number of elements in a row.
                 size_t width = 0;
+                /// The meta byte of the residual filter.
                 uint8_t meta = 0;
             };
 
+            /// Read the 2D predictor from the header of a chunk.
             inline chunk_prediction chunk_predictor(const std::span<const std::byte> chunk)
             {
                 if (chunk.size() < BLOSC_EXTENDED_HEADER_LENGTH)
@@ -338,7 +367,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     byte(metas + last)};
             }
 
-            /// Undo a chunk's 2D prediction (if any) in the decompressed `data` of `nbytes`, strips in parallel.
+            /// Add the 2D predictions to the decompressed `data` of a chunk, if it was stored with a predictor.
+            ///
+            /// \throws std::runtime_error if the predictor is not known.
             inline void unpredict_chunk(
                 const std::span<const std::byte> chunk,
                 std::byte* data,
@@ -379,11 +410,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// Decompress a 2D chunk into `out` strip by strip, each strip's blocks decoded (`blosc2_getitem_ctx`) and
-            /// inverted by one pool task: one dispatch instead of blosc2's threaded pass and then the inverse's, with
-            /// the strip still in cache. Returns the decompressed size, or 0 if the chunk is not 2D (or would not
-            /// split) and takes the plain path. A 1.44 MB CFA chunk at 32 threads: blosc2 ~75 + inverse ~75 us as two
-            /// passes.
+            /// Decompress a chunk with a 2D predictor and add the predictions, both in the same task for each strip of
+            /// rows.
+            ///
+            /// \return The decompressed size, or 0 if this does not support the chunk. It then has to be decompressed
+            /// as usual.
+            ///
+            /// \throws std::runtime_error if blosc2 fails or if the predictor is not known.
             inline size_t decompress_strips(
                 const std::span<const std::byte> chunk,
                 const std::span<std::byte> out,
@@ -419,8 +452,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             nthreads,
                             [&](const size_t s)
                             {
-                                // ponytail: one serial context per pool thread, leaked with the pool (no threads of its
-                                // own).
+                                // One context per thread, which is never freed like the pool itself.
                                 thread_local blosc2_context* const serial = []
                                 {
                                     blosc2_dparams params = BLOSC2_DPARAMS_DEFAULTS;
@@ -465,9 +497,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return static_cast<size_t>(nbytes);
             }
 
-            /// A buffer for the residuals of a 2D chunk, from and back to a few kept for the process: a fresh one costs
-            /// page faults (~140 us per MB, as much as compressing a small chunk) on every image.
-            // ponytail: at most 4 buffers of at most one default chunk kept; per-size pools if bigger chunks need it.
+            /// A temporary buffer of the size of a chunk. Up to 4 of them are kept to be reused, as allocating new ones
+            /// takes about as long as compressing a small chunk.
             class residual_buffer
             {
             public:
@@ -501,7 +532,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     if (this != &other)
                     {
-                        give_back();
+                        this->give_back();
                         data = std::move(other.data);
                     }
                     return *this;
@@ -512,12 +543,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 ~residual_buffer()
                 {
-                    give_back();
+                    this->give_back();
                 }
 
                 util::default_init_vector<std::byte> data;
 
             private:
+                /// Keep the buffer for the next one unless there are enough already or it is too large.
                 void give_back()
                 {
                     if (data.empty() || data.size() > s_default_chunk_bytes)
@@ -545,11 +577,18 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            /// Compress `nbytes` at `src` with `context` into `chunk`. An adaptive context (`is_adaptive`) picks the
-            /// pipeline per chunk (`choose_filter`); the chunk header records the filters and the 2D predictor that
-            /// ran, so decoding needs no choice.
-            /// `colour`: `src` holds differences to a parent channel's chunk; the header then gets
-            /// `s_colour_filter_id`.
+            /// Compress a chunk. If the context uses our default filters, the ones to use are chosen by `choose_filter`
+            /// and stored in the header of the chunk.
+            ///
+            /// \param context The compression context.
+            /// \param src     The data to compress.
+            /// \param nbytes  The size of the data.
+            /// \param chunk   The compressed data, of at least `min_compressed_size(nbytes)`.
+            /// \param colour  Whether the data is the difference to another channel, which is stored in the header.
+            ///
+            /// \return The compressed size.
+            ///
+            /// \throws std::runtime_error if blosc2 fails.
             inline size_t compress_bytes(
                 context_raw_ptr context,
                 const std::byte* src,
@@ -565,10 +604,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 residual_buffer buffer;
                 std::byte* residuals = nullptr;
                 const size_t width = is_adaptive(cparams) ? context_width(cparams) : 0;
-                // Only 2D chunks keep the row width in their header: the others are written exactly as before it.
+
+                // Only chunks with a 2D predictor store the width in their header.
                 blosc2_cparams plain = cparams;
                 std::fill_n(plain.filters_meta, s_predict_meta, uint8_t{0});
-                // The parameters of `context` as it ends up, for the colour marker.
+
+                // The parameters of the context that is used in the end.
                 blosc2_cparams chosen = cparams;
                 if (width != 0)
                 {
@@ -597,15 +638,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         chosen = shuffle_filters(cparams);
                         if (estimated && cparams.compcode == BLOSC_ZSTD)
                         {
-                            // Noisy float chunks (`choose_filter`'s lane estimate): their byte lanes shrink by entropy
-                            // alone, so the lowest level gives the same bytes (-0.1% on F91) for -27% compress time.
+                            // Higher levels are slower but not smaller for the noisy values this is chosen for.
                             chosen.clevel = 1;
                         }
                         context = cached_context(chosen);
                     }
                     else if (choice != chunk_filter::residual)
                     {
-                        // A filter id older builds do not know, so they refuse these chunks instead of misreading them.
                         blosc2_cparams raw = choice == chunk_filter::raw ? plain : cparams;
                         raw.filters[BLOSC2_MAX_FILTERS - 1] = s_planes_filter_id;
                         raw.filters_meta[BLOSC2_MAX_FILTERS - 1] = static_cast<uint8_t>(meta | s_residual_raw);
@@ -648,14 +687,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// Compress the `data` into `chunk` using the provided `context`.
         ///
-        /// Applies Blosc2 compression to `data` and stores the result in `chunk`; a context with our default
-        /// `residual` pipeline picks that or byte shuffle per chunk (`detail::compress_bytes`).
+        /// Applies Blosc2 compression to `data` and stores the result in `chunk`. If the context uses our default
+        /// filters, the ones to use are chosen for each chunk.
         ///
         /// \tparam T The data type of the input buffer.
         /// \param context A raw pointer to the Blosc2 compression context.
         /// \param data The input data to be compressed.
         /// \param chunk The output chunk where compressed data will be stored.
-        /// \param colour Whether `data` holds colour-predicted differences (marks the chunk with the colour filter).
+        /// \param colour Whether `data` is the difference to another channel, see `detail::colour_forward`.
         /// \returns The compressed byte size of the chunk, including blosc2's header.
         /// \throws std::runtime_error if compression fails, with the Blosc2 error code.
         template<typename T>
@@ -666,7 +705,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             const bool colour = false)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            return detail::compress_bytes(
+            return blosc2::detail::compress_bytes(
                 context,
                 reinterpret_cast<const std::byte*>(data.data()),
                 data.size_bytes(),
@@ -674,8 +713,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 colour);
         }
 
-        /// Compress a mutable span: forwards `data` as `std::span<const T>` to the overload above.
-        /// (Not a copydoc: doxygen resolves the const-span signature back to this overload and reports a recursion.)
+        /// Compress the `data` into `chunk` using the provided `context`, see the overload above.
         template<typename T>
         size_t compress(
             context_raw_ptr context,
@@ -724,9 +762,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return compress(context.get(), data, chunk);
         }
 
-        /// The compressed bytes of a chunk as a vector of exactly their size. Large chunks are copied in 1 MB slices on
-        /// the shared pool: the copy writes fresh pages, and their page faults on one thread made the copy-out cost
-        /// more than the compression itself.
+        /// Copy the compressed bytes of a chunk into a vector, in parallel if the chunk is large.
         inline util::default_init_vector<std::byte> copy_chunk(std::span<const std::byte> bytes)
         {
             constexpr size_t slice = size_t{1} << 20;
@@ -736,7 +772,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 std::copy(bytes.begin(), bytes.end(), out.begin());
                 return out;
             }
-            detail::thread_pool()
+            blosc2::detail::thread_pool()
                 .submit_loop(
                     size_t{0},
                     (bytes.size() + slice - 1) / slice,
@@ -749,6 +785,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return out;
         }
 
+        /// Compress the `data` into a vector of its compressed size.
+        ///
+        /// \throws std::runtime_error if compression fails, with the Blosc2 error code.
         template<typename T>
         util::default_init_vector<std::byte> compress_to_chunk(context_raw_ptr context, std::span<T> data)
         {
@@ -769,7 +808,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return copy_chunk(std::span<const std::byte>(scratch.data(), csize));
         }
 
-        /// `colour`: `data` holds differences to a parent channel's chunk (see `detail::colour_forward`).
+        /// Compress the `data` into a vector of its compressed size.
+        ///
+        /// \param context The Blosc2 compression context.
+        /// \param data The input data to be compressed.
+        /// \param colour Whether `data` is the difference to another channel, see `detail::colour_forward`.
+        ///
+        /// \throws std::runtime_error if compression fails, with the Blosc2 error code.
         template<typename T>
         util::default_init_vector<std::byte> compress_to_chunk(
             context_raw_ptr context,
@@ -793,12 +838,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return copy_chunk(std::span<const std::byte>(scratch.data(), csize));
         }
 
+        /// Compress the `data` into a vector of its compressed size, see the overloads above.
         template<typename T>
         util::default_init_vector<std::byte> compress_to_chunk(context_ptr& context, std::span<T> data)
         {
             return compress_to_chunk(context.get(), data);
         }
 
+        /// Compress the `data` into a vector of its compressed size, see the overloads above.
         template<typename T>
         util::default_init_vector<std::byte> compress_to_chunk(context_ptr& context, std::span<const T> data)
         {
@@ -820,7 +867,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         size_t decompress(context_raw_ptr context, std::span<T> buffer, std::span<const std::byte> chunk)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            detail::init_filters();
+            blosc2::detail::init_filters();
             if (buffer.size() * sizeof(T) > std::numeric_limits<int32_t>::max())
             {
                 throw std::out_of_range(
@@ -832,7 +879,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             blosc2_dparams dparams;
             blosc2_ctx_get_dparams(context, &dparams);
             if (const size_t strips =
-                    detail::decompress_strips(chunk, std::as_writable_bytes(buffer), dparams.nthreads))
+                    blosc2::detail::decompress_strips(chunk, std::as_writable_bytes(buffer), dparams.nthreads))
             {
                 return strips;
             }
@@ -848,7 +895,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 throw std::runtime_error(
                     std::format("Error code {} while decompressing blosc2 chunk", decompressed_size));
             }
-            detail::unpredict_chunk(
+            blosc2::detail::unpredict_chunk(
                 chunk,
                 reinterpret_cast<std::byte*>(buffer.data()),
                 static_cast<size_t>(decompressed_size),
@@ -874,12 +921,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return decompress(context.get(), buffer, chunk);
         }
 
-        /// Set the filter pipeline of `cparams` for elements of type T: our `residual` filter (fmap for floats, left
-        /// delta, sign fold, bit planes) for every codec; `detail::compress_bytes` swaps in byte shuffle for chunks
-        /// where that compresses better.
+        /// Set our default filters for elements of type T.
         ///
-        /// `row_width` (pixels per row of the chunks, 0 unknown) enables the 2D predictors; it goes into the meta bytes
-        /// of the unused filter slots (`s_predict_meta`), so widths from 2^24 on disable them.
+        /// \param cparams   The parameters to modify.
+        /// \param row_width The number of elements in a row of the chunks. The 2D predictors are not used if this is 0
+        ///                  or does not fit into 24 bits.
         template<typename T>
         void set_filters(blosc2_cparams& cparams, const size_t row_width = 0)
         {
@@ -900,7 +946,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         blosc2_cparams create_blosc2_cparams(
             schunk_ptr& schunk,
             size_t nthreads,
-            enums::codec codec,
+            NAMESPACE_COMPRESSED_IMAGE::enums::codec codec,
             uint8_t compression_level,
             size_t block_size)
         {
@@ -916,10 +962,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             assert(std::numeric_limits<int32_t>::max() > block_size);
 
-            detail::init_filters();
+            blosc2::detail::init_filters();
             blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
             cparams.blocksize = static_cast<int32_t>(block_size);
-            ;
             cparams.typesize = sizeof(T);
             cparams.splitmode = BLOSC_AUTO_SPLIT;
             cparams.clevel = compression_level;
@@ -935,7 +980,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         template<typename T>
         blosc2_cparams create_blosc2_cparams(
             size_t nthreads,
-            enums::codec codec,
+            NAMESPACE_COMPRESSED_IMAGE::enums::codec codec,
             uint8_t compression_level,
             size_t block_size,
             size_t row_width = 0)
@@ -952,7 +997,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             assert(std::numeric_limits<int32_t>::max() > block_size);
 
-            detail::init_filters();
+            blosc2::detail::init_filters();
             blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
             cparams.blocksize = static_cast<int32_t>(block_size);
             cparams.typesize = sizeof(T);
@@ -970,26 +1015,33 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         blosc2::context_ptr create_compression_context(
             schunk_ptr& schunk,
             size_t nthreads,
-            enums::codec codec,
+            NAMESPACE_COMPRESSED_IMAGE::enums::codec codec,
             uint8_t compression_level,
             size_t block_size)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            detail::init_filters();
+            blosc2::detail::init_filters();
             auto cparams = create_blosc2_cparams<T>(schunk, nthreads, codec, compression_level, block_size);
             return blosc2::context_ptr(blosc2_create_cctx(cparams));
         }
 
+        /// Create a blosc2 compression context with the given number of threads.
+        ///
+        /// \param nthreads          The number of threads.
+        /// \param codec             The codec to compress with.
+        /// \param compression_level The compression level between 0 and 9.
+        /// \param block_size        The size of a block in bytes.
+        /// \param row_width         The number of elements in a row of the chunks, see `set_filters`.
         template<typename T>
         blosc2::context_ptr create_compression_context(
             size_t nthreads,
-            enums::codec codec,
+            NAMESPACE_COMPRESSED_IMAGE::enums::codec codec,
             uint8_t compression_level,
             size_t block_size,
             size_t row_width = 0)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            detail::init_filters();
+            blosc2::detail::init_filters();
             auto cparams = create_blosc2_cparams<T>(nthreads, codec, compression_level, block_size, row_width);
             return blosc2::context_ptr(blosc2_create_cctx(cparams));
         }
@@ -1008,7 +1060,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
             nthreads = std::max(nthreads, static_cast<size_t>(1));
 
-            detail::init_filters();
+            blosc2::detail::init_filters();
             auto dparams = BLOSC2_DPARAMS_DEFAULTS;
             dparams.schunk = schunk.get();
             dparams.nthreads = static_cast<int16_t>(nthreads);
@@ -1030,7 +1082,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
             nthreads = std::max(nthreads, static_cast<size_t>(1));
 
-            detail::init_filters();
+            blosc2::detail::init_filters();
             auto dparams = BLOSC2_DPARAMS_DEFAULTS;
             dparams.nthreads = static_cast<int16_t>(nthreads);
 

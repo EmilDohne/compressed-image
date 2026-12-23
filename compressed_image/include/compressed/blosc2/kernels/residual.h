@@ -1,3 +1,31 @@
+/*
+The kernels of our blosc2 filter that stores the difference of each element to the one before it, the residual.
+
+The first element of a block is stored as the difference to 0, so each block can be decompressed on its own. Floating
+point values are first mapped to integers of the same order. The sign of a residual is folded into its lowest bit so
+that small residuals have no high bits set. The residuals can then be stored as bit planes, where all lowest bits come
+first and all highest bits last. The higher planes of small residuals only hold zeros.
+
+This is lossless for all values, including NaN, infinities and -0.0. The bytes past the last whole element are copied.
+
+This header file includes the following:
+
+map_value, unmap_value
+    The mapping of floating point values to integers of the same order and its inverse.
+
+fold, unfold
+    Fold the sign of a residual into its lowest bit and its inverse.
+
+residual_forward, residual_backward
+    Compute the residuals of a block and its inverse.
+
+planes_forward_scalar, planes_backward_scalar
+    The same with the residuals stored as bit planes. The version for AVX2 is in residual_avx2.h.
+
+meta_dispatch
+    Calls a function template with the arguments stored in the meta byte of the filter.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -14,9 +42,8 @@
 #define COMPRESSED_RESIDUAL_SSE2 1
 #endif
 
-// x86-64 always compiles the AVX2 bit-plane kernels and picks them at runtime (`has_avx2`), so builds without
-// /arch:AVX2 or -mavx2 (the wheels) get them too. gcc / clang need the target attribute on every function that uses
-// AVX2 intrinsics; MSVC allows them anywhere.
+// The AVX2 kernels are always compiled on x86-64 and used if `has_avx2` returns true, independent of the compiler
+// flags. gcc and clang need the target attribute on every function that uses AVX2 intrinsics.
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #define COMPRESSED_RESIDUAL_AVX2 1
@@ -37,27 +64,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
-        // ##########################################################################
-        // residual: a blosc2 user filter (runs per block on blosc2's thread pool)
-        //
-        // The cpu counterpart of the gpu 1D pipeline head `[fmap] + delta + signmag|zigzag` (CLAUDE.md finding #11),
-        // fused into one pass. Each element becomes the sign-folded difference to its left neighbour inside the
-        // block (the first one is taken against 0, so every block decodes on its own), with floats first mapped to
-        // the monotonic integer order (fmap). With the `planes` flag the residuals are then stored as bit planes, so
-        // small residuals leave the high planes all zero (the gpu pipelines' bitshuffle tail, done here because
-        // blosc2's BITSHUFFLE doubled decode times).
-        //
-        // Bijective over all bit patterns (NaN payloads, +-Inf, -0.0, denormals, INT_MIN residuals); bytes past the
-        // last whole element are copied. The filter id and the meta layout are part of the stored format: never
-        // change their meaning, add a new id or meta bit instead.
-        // ##########################################################################
-
         namespace detail
         {
+            /// The highest bit of an unsigned integer.
             template<typename U>
             constexpr U sign_bit = static_cast<U>(static_cast<U>(1) << (sizeof(U) * 8 - 1));
 
-            /// IEEE-754 order map: negative -> flip all bits, positive -> set the sign bit.
+            /// Map the bits of a floating point value to an integer so that both have the same order. This sets the
+            /// sign bit of positive values and flips all bits of negative ones.
             template<typename U>
             inline U fmap_forward(const U x)
             {
@@ -65,6 +79,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return static_cast<U>(x ^ static_cast<U>(negative | sign_bit<U>));
             }
 
+            /// The inverse of `fmap_forward`.
             template<typename U>
             inline U fmap_backward(const U m)
             {
@@ -72,6 +87,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return static_cast<U>(m ^ static_cast<U>(positive | sign_bit<U>));
             }
 
+            /// `fmap_forward` if `Fmap` is set, otherwise the value itself.
             template<typename U, bool Fmap>
             inline U map_value(const U x)
             {
@@ -85,6 +101,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// The inverse of `map_value`.
             template<typename U, bool Fmap>
             inline U unmap_value(const U m)
             {
@@ -98,7 +115,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// Whether this cpu and OS run AVX2 code (checked once).
+            /// Whether the cpu and OS support AVX2.
             inline bool has_avx2()
             {
 #if defined(COMPRESSED_RESIDUAL_AVX2)
@@ -114,7 +131,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     __cpuid(r.data(), 1);
                     constexpr int osxsave = 1 << 27;
                     constexpr int avx = 1 << 28;
-                    // The OS must save the ymm registers (XCR0 bits 1 and 2).
+                    // The OS has to save the ymm registers (XCR0 bits 1 and 2).
                     if ((r[2] & osxsave) == 0 || (r[2] & avx) == 0 || (_xgetbv(0) & 6) != 6)
                     {
                         return false;
@@ -122,7 +139,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     __cpuidex(r.data(), 7, 0);
                     return (r[1] & (1 << 5)) != 0;
 #else
-                    // libgcc / compiler-rt also check that the OS saves the ymm registers.
+                    // This also checks that the OS saves the ymm registers.
                     __builtin_cpu_init();
                     return __builtin_cpu_supports("avx2") != 0;
 #endif
@@ -133,6 +150,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 #endif
             }
 
+            /// Move the sign of a residual to its lowest bit.
+            ///
+            /// \tparam Signmag Whether to store (|r| << 1) | sign. Otherwise this is zigzag, which stores 2r for
+            ///                 positive and -2r - 1 for negative residuals.
             template<typename U, bool Signmag>
             inline U fold(const U r)
             {
@@ -148,6 +169,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// The inverse of `fold`.
             template<typename U, bool Signmag>
             inline U unfold(const U u)
             {
@@ -155,7 +177,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 const U magnitude = static_cast<U>(u >> 1);
                 if constexpr (Signmag)
                 {
-                    // -magnitude for odd codes; code 1 (no negative zero) is INT_MIN.
+                    // There is no negative zero, so 1 stands for the lowest integer whose magnitude does not fit.
                     const U r = static_cast<U>(static_cast<U>(magnitude ^ negative) - negative);
                     return static_cast<U>(r | (u == 1 ? sign_bit<U> : static_cast<U>(0)));
                 }
@@ -166,7 +188,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
 #if defined(COMPRESSED_RESIDUAL_SSE2)
-            /// SSE2 lane ops for 16- and 32-bit elements (8 / 4 per vector).
+            /// The SSE2 operations for elements of 16 and 32 bits.
             template<typename U>
             struct sse2_lanes;
 
@@ -201,14 +223,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     return _mm_set1_epi16(static_cast<short>(v));
                 }
-                /// Inclusive prefix sum inside the vector.
+                /// The sum of each element and all before it in the vector.
                 static __m128i scan(__m128i r)
                 {
                     r = _mm_add_epi16(r, _mm_slli_si128(r, 2));
                     r = _mm_add_epi16(r, _mm_slli_si128(r, 4));
                     return _mm_add_epi16(r, _mm_slli_si128(r, 8));
                 }
-                /// The last lane in every lane.
+                /// The last element of the vector as all of its elements.
                 static __m128i broadcast_last(__m128i r)
                 {
                     const __m128i high = _mm_shufflehi_epi16(r, 0xFF);
@@ -258,7 +280,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            /// The vector versions of fmap / fold / unfold above, bit for bit.
+            /// The functions above for a vector of elements.
             template<typename U, bool Fmap, bool Signmag>
             struct sse2_residual
             {
@@ -322,6 +344,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             };
 #endif
 
+            /// Compute the residuals of a block of `length` bytes. `src` and `dest` must not overlap.
             template<typename U, bool Fmap, bool Signmag>
             void residual_forward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -364,6 +387,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 std::memcpy(dest + n * sizeof(U), src + n * sizeof(U), length - n * sizeof(U));
             }
 
+            /// The inverse of `residual_forward`. `src` and `dest` may be the same.
             template<typename U, bool Fmap, bool Signmag>
             void residual_backward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -375,7 +399,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 #if defined(COMPRESSED_RESIDUAL_SSE2)
                 if constexpr (sizeof(U) == 2 || sizeof(U) == 4)
                 {
-                    // Prefix sum per vector plus the running total of the previous ones.
+                    // The sum within each vector plus the total of the previous ones.
                     using V = sse2_residual<U, Fmap, Signmag>;
                     constexpr size_t lanes = 16 / sizeof(U);
                     __m128i carry = _mm_setzero_si128();
@@ -409,14 +433,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
 
             // ##########################################################################
-            // Bit planes: the residuals of every whole group of 32 elements become sizeof(U) * 8 rows (one per bit,
-            // least significant first) of n_main / 8 bytes; in a row, bit e % 8 of byte e / 8 is that bit of element e.
-            // The elements past the last whole group follow as they are. Done here rather than with BLOSC_BITSHUFFLE:
-            // blosc2's bit transpose mallocs per block and takes two passes, which doubled lz4 decode times.
+            // Bit planes. The elements of all whole groups of 32 are stored as one row per bit starting with the lowest
+            // one. The bit e % 8 of the byte e / 8 of a row belongs to the element e. The remaining elements follow
+            // unchanged.
             // ##########################################################################
 
             constexpr size_t s_plane_group = 32;
 
+            /// Store the elements from `first` on as bit planes.
+            ///
+            /// \param r      The elements of the block.
+            /// \param dest   The bit planes of the block.
+            /// \param first  The first element to store, a multiple of `s_plane_group`.
+            /// \param n_main The number of elements of the block in whole groups.
             template<typename U>
             void to_planes_scalar(const U* r, uint8_t* dest, const size_t first, const size_t n_main)
             {
@@ -425,16 +454,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     for (size_t b = 0; b < sizeof(U) * 8; ++b)
                     {
-                        uint32_t word = 0;
+                        uint32_t plane = 0;
                         for (size_t e = 0; e < s_plane_group; ++e)
                         {
-                            word |= static_cast<uint32_t>((r[g + e] >> b) & 1u) << e;
+                            plane |= static_cast<uint32_t>((r[g + e] >> b) & 1u) << e;
                         }
-                        std::memcpy(dest + b * row + g / 8, &word, sizeof(word));
+                        std::memcpy(dest + b * row + g / 8, &plane, sizeof(plane));
                     }
                 }
             }
 
+            /// The inverse of `to_planes_scalar`.
             template<typename U>
             void from_planes_scalar(const uint8_t* src, U* r, const size_t first, const size_t n_main)
             {
@@ -447,17 +477,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                     for (size_t b = 0; b < sizeof(U) * 8; ++b)
                     {
-                        uint32_t word = 0;
-                        std::memcpy(&word, src + b * row + g / 8, sizeof(word));
+                        uint32_t plane = 0;
+                        std::memcpy(&plane, src + b * row + g / 8, sizeof(plane));
                         for (size_t e = 0; e < s_plane_group; ++e)
                         {
-                            r[g + e] = static_cast<U>(r[g + e] | static_cast<U>(static_cast<U>((word >> e) & 1u) << b));
+                            r[g + e] =
+                                static_cast<U>(r[g + e] | static_cast<U>(static_cast<U>((plane >> e) & 1u) << b));
                         }
                     }
                 }
             }
 
-            /// The scalar bit-plane pipeline (any cpu, any typesize): residuals into a scratch block, then planes.
+            /// Store a block of `length` bytes as bit planes, on any cpu.
+            ///
+            /// \tparam Delta Whether to store the residuals instead of the elements.
             template<typename U, bool Fmap, bool Signmag, bool Delta>
             void planes_forward_scalar(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -469,7 +502,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 else
                 {
-                    // ponytail: one scratch block per thread (blosc2's pool threads live for the process).
                     thread_local std::vector<uint8_t> scratch;
                     if (scratch.size() < length)
                     {
@@ -484,6 +516,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
+            /// The inverse of `planes_forward_scalar`.
             template<typename U, bool Fmap, bool Signmag, bool Delta>
             void planes_backward_scalar(const uint8_t* src, uint8_t* dest, const size_t length)
             {
@@ -496,8 +529,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// Runs `run.template operator()<U, Fmap, Signmag>()` for the `residual` meta bytes `residual_meta` writes
-            /// (typesize 1, 2 or 4; fmap with 2 and 4); false for any other.
+            /// Call `run.template operator()<U, Fmap, Signmag>()` with the arguments stored in the meta byte of the
+            /// filter.
+            ///
+            /// \return false without calling it if `residual_meta` does not create this meta byte for any type.
             template<typename Run>
             bool meta_dispatch(const uint8_t meta, Run&& run)
             {

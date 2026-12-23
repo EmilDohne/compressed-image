@@ -5,18 +5,28 @@ as this is handled automatically as part of the `channel`/`image` APIs
 
 #pragma once
 
+#include <cstddef>
+#include <format>
+#include <stdexcept>
+#include <variant>
+
 #include "compressed/cuda/compressors/cascaded.h"
 #include "compressed/cuda/compressors/deflate.h"
 #include "compressed/cuda/compressors/gdeflate.h"
 #include "compressed/cuda/compressors/lz4.h"
 #include "compressed/cuda/compressors/snappy.h"
 #include "compressed/cuda/compressors/zstd.h"
+#include "compressed/cuda/gpu.h"
+#include "compressed/cuda/hooks/nvcomp_hook.h"
+#include "compressed/detail/scoped_timer.h"
 #include "compressed/enums.h"
+#include "compressed/macros.h"
 
 namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
+        /// \brief The compressor of any gpu codec.
         template<typename T>
         using compressor_var = std::variant<
             lz4_compressor<T>,
@@ -27,10 +37,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             cascaded_compressor<T>>;
 
 
+        /// \brief Create the compressor of a gpu codec.
+        ///
+        /// \throws std::runtime_error if nvcomp could not be loaded.
+        /// \throws std::invalid_argument if this is not a gpu codec.
         template<typename T>
         compressor_var<T> make_compressor(NAMESPACE_COMPRESSED_IMAGE::enums::codec codec)
         {
-            // The nvcomp entry points are function pointers resolved at load time: without nvcomp they are null.
             if (!nvcomp_api::instance().available())
             {
                 throw std::runtime_error(
@@ -59,6 +72,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
+        /// \brief Create the compressor a chunk was compressed with.
         template<typename T>
         compressor_var<T> make_compressor(const cuda::compressed_chunk<T>& chunk)
         {
@@ -66,6 +80,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
 
 
+        /// \brief Create the context for compressing and decompressing with a gpu codec.
+        ///
+        /// \param codec      The gpu codec.
+        /// \param gpu_device The gpu to use.
+        /// \param block_size The size of a block in bytes.
+        /// \param row_stride The number of elements in a row of the image, 0 if it is not known.
         template<typename T>
         nvcomp_context make_compression_context(
             const NAMESPACE_COMPRESSED_IMAGE::enums::codec codec,
@@ -75,8 +95,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         {
             _COMPRESSED_PROFILE_FUNCTION();
 
-            // row_stride (scanline width in elements) is forwarded to the filter ABI for potential
-            // 2D-aware use. All current filters are 1D and ignore it (see CLAUDE.md findings #9-#10).
             auto compressor = make_compressor<T>(codec);
 
             return std::visit(

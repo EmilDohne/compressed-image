@@ -1,3 +1,7 @@
+/*
+A super-chunk, which holds the compressed chunks of a single channel.
+*/
+
 #pragma once
 
 #include <cassert>
@@ -19,16 +23,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
+        /// \brief The compressed chunks of a channel, each of which was compressed by either a cpu or gpu codec.
         template<typename T>
-        struct schunk final : public detail::schunk_mixin<T>
+        struct schunk final : public schunk_mixin<T>
         {
-            using typename detail::schunk_mixin<T>::gpu_container;
-            using typename detail::schunk_mixin<T>::cpu_container;
+            using typename schunk_mixin<T>::gpu_container;
+            using typename schunk_mixin<T>::cpu_container;
 
-            using detail::schunk_mixin<T>::chunk_bytes;
-            using detail::schunk_mixin<T>::chunk;
-            using detail::schunk_mixin<T>::is_gpu_chunk;
-            using detail::schunk_mixin<T>::to_uncompressed;
+            using schunk_mixin<T>::chunk_bytes;
+            using schunk_mixin<T>::chunk;
+            using schunk_mixin<T>::is_gpu_chunk;
+            using schunk_mixin<T>::to_uncompressed;
 
             schunk() = default;
 
@@ -55,8 +60,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Create an independent deep copy of this schunk.
             ///
-            /// Copying is not available as a constructor because gpu chunks own device allocations;
-            /// see `schunk_mixin::clone_chunks`.
+            /// There is no copy constructor as the gpu chunks may own device memory.
             [[nodiscard]] schunk clone() const
             {
                 schunk copy;
@@ -102,13 +106,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 const size_t num_full_chunks = num_bytes / this->chunk_bytes();
                 const size_t remainder_bytes = num_bytes - (this->chunk_bytes() * num_full_chunks);
 
-                // When compressing using gpu compression, we don't allocate a scratch buffer on the cpu as we
-                // internally use a memory-pool on the gpu that we reuse between compressions, making allocations quite
-                // cheap.
                 if (std::holds_alternative<gpu_compression_context>(compression_ctx))
                 {
-                    // All chunks of the channel go through batched nvcomp calls (one scratch buffer and one sync per
-                    // batch instead of per chunk); the chunks are identical to compressing them one by one.
+                    // Compress all chunks together, which gives the same chunks as compressing them one by one.
                     std::vector<std::span<const T>> subspans;
                     subspans.reserve(num_full_chunks + 1);
                     size_t data_offset = 0;
@@ -127,7 +127,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::visit(
                         [&](auto& _compressor)
                         {
-                            // A single chunk has nothing to batch; the plain call is cheaper (measured +10% otherwise).
+                            // Compressing a single chunk has less overhead than a batch.
                             if (subspans.size() == 1)
                             {
                                 this->m_chunks.push_back(_compressor.compress(subspans.front(), nvcomp_ctx));
@@ -145,8 +145,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 else
                 {
                     // Compression buffer we will continuously overwrite in our compression, the chunk data is then
-                    // copied out of this on initialization. From the channels' scratch pool when there is one, so the
-                    // channels of an image reuse one warm buffer instead of page-faulting a fresh one each.
+                    // copied out of this on initialization. If there is a scratch pool, the buffer is reused between
+                    // the channels of an image.
                     const size_t scratch_bytes = blosc2::min_compressed_size(chunk_size);
                     std::optional<NAMESPACE_COMPRESSED_IMAGE::detail::scratch_buffer_lease> lease;
                     util::default_init_vector<std::byte> compression_buffer;
@@ -205,9 +205,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 const auto& chunk_data = std::get<gpu_container>(this->m_chunks.at(index));
                 auto compressor = cuda::make_compressor<T>(chunk_data);
-                std::visit(
-                    [&](auto& _compressor) { _compressor.decompress(chunk_data, std::span<T>(buffer)); },
-                    compressor);
+                std::visit([&](auto& _compressor) { _compressor.decompress(chunk_data, buffer); }, compressor);
             }
 
             void chunk(blosc2::context_raw_ptr decompression_ctx, std::span<T> buffer, size_t index) const override
@@ -233,7 +231,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 const auto& chunk_data = std::get<cpu_container>(this->m_chunks.at(index));
-                detail::decompress_chunk(decompression_ctx, std::span<T>(buffer), chunk_data);
+                NAMESPACE_COMPRESSED_IMAGE::detail::decompress_chunk(decompression_ctx, buffer, chunk_data);
             }
 
             void set_chunk(
@@ -254,10 +252,18 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// \brief Compress chunk `index` from `uncompressed`, as the difference to `parent` (the same chunk of the
-            /// colour group's parent channel, already stored as chunk `index` of `parent_schunk`) where that is
-            /// estimated to pay (`blosc2::detail::colour_pays`; `decided` passes that estimate in when it was made up
-            /// front).
+            /// \brief Compress and set the chunk at `index`, storing the difference to the same chunk of another
+            /// channel if that is smaller.
+            ///
+            /// \param compression_ctx The compression context to use for compression.
+            /// \param uncompressed    The uncompressed chunk.
+            /// \param parent          The same uncompressed chunk of the other channel.
+            /// \param parent_schunk   The chunks of the other channel, the one at `index` has to be set already.
+            /// \param index           The index of the chunk within the schunk.
+            /// \param decided         Whether to store the difference. If this is not set it is estimated, see
+            ///                        `blosc2::detail::colour_pays`.
+            ///
+            /// \throws std::out_of_range if the index is not valid
             void set_chunk_from_parent(
                 blosc2::context_ptr& compression_ctx,
                 std::span<const T> uncompressed,
@@ -285,11 +291,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     blosc2::detail::colour_forward(uncompressed.data(), parent.data(), diff.data(), diff.size());
                     auto compressed =
                         blosc2::compress_to_chunk<T>(compression_ctx.get(), std::span<const T>(diff), true);
-                    // ponytail: a chunk blosc2 stores memcpyed or as a special value stays unpredicted (older builds
-                    // would decode it without running the marker filter); grey AOVs (all-zero differences) lose out.
+                    // These chunks cannot store a difference, so compress the values below.
                     if (!blosc2::detail::chunk_skips_filters(compressed))
                     {
-                        this->m_chunks[index] = detail::cpu_chunk(std::move(compressed), *parent_chunk);
+                        this->m_chunks[index] = cpu_chunk(std::move(compressed), *parent_chunk);
                         return;
                     }
                 }
@@ -317,7 +322,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// Store an already compressed gpu chunk (e.g. from `compressor::compress_batch`) at `index`.
+            /// Set the chunk at `index` to an already compressed gpu chunk, e.g. from `compressor::compress_batch`.
+            ///
+            /// \throws std::out_of_range if the index is not valid
             void set_chunk(cuda::compressed_chunk<T> chunk, size_t index)
             {
                 this->validate_chunk_index(index);
@@ -441,7 +448,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             size_t chunk_bytes(size_t index) const override
             {
-                if (is_gpu_chunk(index))
+                if (this->is_gpu_chunk(index))
                 {
                     const auto& _chunk = std::get<gpu_container>(this->m_chunks.at(index));
                     return _chunk.byte_size();
@@ -457,7 +464,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 size_t index = 0;
                 for ([[maybe_unused]] const auto& chunk : this->m_chunks)
                 {
-                    if (is_gpu_chunk(index))
+                    if (this->is_gpu_chunk(index))
                     {
                         const auto& _chunk = std::get<gpu_container>(this->m_chunks.at(index));
                         _size += _chunk.csize();
@@ -478,7 +485,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 size_t index = 0;
                 for ([[maybe_unused]] const auto& chunk : this->m_chunks)
                 {
-                    if (is_gpu_chunk(index))
+                    if (this->is_gpu_chunk(index))
                     {
                         const auto& _chunk = std::get<gpu_container>(this->m_chunks.at(index));
                         _size += _chunk.size();

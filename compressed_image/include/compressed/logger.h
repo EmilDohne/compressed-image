@@ -1,3 +1,7 @@
+/*
+The logger used by the library, see set_logger for using a custom one.
+*/
+
 #pragma once
 
 #include <memory>

@@ -1,3 +1,7 @@
+/*
+Helpers for working with the blosc2 library.
+*/
+
 #pragma once
 
 #include <string>

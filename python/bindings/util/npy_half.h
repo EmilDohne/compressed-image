@@ -8,22 +8,21 @@
 namespace pybind11::detail
 {
 
-    constexpr int NPY_FLOAT16 = 23;
+    /// The value of NPY_HALF in numpy's NPY_TYPES.
+    constexpr int s_npy_float16 = 23;
 
-    // Specialize the npy_format_descriptor for the Imath::half datatype mapping it to the numpy float16
-    // datatype (which appears to be 23). Both npy.float16 and Imath::half both have 1 sign bit, 5 exponent
-    // bits and 10 mantissa as well as being IEEE 754.
+    /// \brief Maps Imath::half to numpy's float16, which has the same layout.
     template<>
     struct npy_format_descriptor<Imath::half>
     {
         static pybind11::dtype dtype()
         {
-            handle ptr = npy_api::get().PyArray_DescrFromType_(NPY_FLOAT16);
+            handle ptr = npy_api::get().PyArray_DescrFromType_(s_npy_float16);
             return reinterpret_borrow<pybind11::dtype>(ptr);
         }
         static std::string format()
         {
-            // following: https://docs.python.org/3/library/struct.html#format-characters
+            // See https://docs.python.org/3/library/struct.html#format-characters
             return "e";
         }
         static constexpr auto name = _("float16");
@@ -36,7 +35,7 @@ namespace pybind11::detail
     public:
         PYBIND11_TYPE_CASTER(Imath::half, _("float16"));
 
-        // Python -> C++
+        /// \brief Convert from python to C++.
         bool load(handle src, bool)
         {
             try
@@ -50,7 +49,7 @@ namespace pybind11::detail
             }
         }
 
-        // C++ -> Python
+        /// \brief Convert from C++ to python.
         static handle cast(const Imath::half& src, return_value_policy, handle)
         {
             return pybind11::float_(static_cast<float>(src)).release();

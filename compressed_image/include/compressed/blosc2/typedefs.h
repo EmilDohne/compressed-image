@@ -1,3 +1,7 @@
+/*
+The variants a channel stores its chunks in.
+*/
+
 #pragma once
 
 #include "compressed/blosc2/detail/schunk_mixin.h"

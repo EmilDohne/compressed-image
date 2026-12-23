@@ -1,3 +1,7 @@
+/*
+Iterating over several ranges at once.
+*/
+
 #pragma once
 
 #include <iterator>
@@ -15,8 +19,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
-            template<typename... _Tp>
-            bool variadic_or(_Tp&&... args)
+            template<typename... Args>
+            bool variadic_or(Args&&... args)
             {
                 return (... || args);
             }
@@ -43,43 +47,43 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 reference operator*()
                 {
-                    return std::apply([](auto&... e) { return reference(*e...); }, data_);
+                    return std::apply([](auto&... e) { return reference(*e...); }, iterators);
                 }
 
                 reference operator*() const
                 {
-                    return std::apply([](auto&... e) { return reference(*e...); }, data_);
+                    return std::apply([](auto&... e) { return reference(*e...); }, iterators);
                 }
 
                 iterator& operator++()
                 {
-                    std::apply([](auto&... e) { ((++e), ...); }, data_);
+                    std::apply([](auto&... e) { ((++e), ...); }, iterators);
                     return *this;
                 }
 
                 iterator operator++(int)
                 {
                     iterator temp = *this;
-                    std::apply([](auto&... e) { ((e++), ...); }, data_); // Post-increment
+                    std::apply([](auto&... e) { ((e++), ...); }, iterators); // Post-increment
                     return temp;
                 }
 
                 auto operator!=(const iterator& iter) const
                 {
-                    return !detail::any_equals(data_, iter.data_, std::index_sequence_for<T...>{});
+                    return !detail::any_equals(iterators, iter.iterators, std::index_sequence_for<T...>{});
                 }
 
                 bool operator==(const iterator& iter) const
                 {
-                    return detail::any_equals(data_, iter.data_, std::index_sequence_for<T...>{});
+                    return detail::any_equals(iterators, iter.iterators, std::index_sequence_for<T...>{});
                 }
 
                 difference_type operator-(const iterator& other) const
                 {
-                    return std::get<0>(data_) - std::get<0>(other.data_);
+                    return std::get<0>(iterators) - std::get<0>(other.iterators);
                 }
 
-                std::tuple<std::ranges::iterator_t<T>...> data_;
+                std::tuple<std::ranges::iterator_t<T>...> iterators;
             };
 
             zip(T&... args)
@@ -90,14 +94,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             auto begin()
             {
                 return iterator{std::apply(
-                    []<typename... _Tp>(_Tp&&... e) { return std::make_tuple(std::begin(std::forward<_Tp>(e))...); },
+                    []<typename... Args>(Args&&... e) { return std::make_tuple(std::begin(std::forward<Args>(e))...); },
                     data)};
             }
 
             auto end()
             {
                 return iterator{std::apply(
-                    []<typename... _Tp>(_Tp&&... e) { return std::make_tuple(std::end(std::forward<_Tp>(e))...); },
+                    []<typename... Args>(Args&&... e) { return std::make_tuple(std::end(std::forward<Args>(e))...); },
                     data)};
             }
 

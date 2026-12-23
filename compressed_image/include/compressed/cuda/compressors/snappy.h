@@ -18,10 +18,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     namespace cuda
     {
         template<typename T>
-        struct snappy_compressor final : public detail::nvcomp_compressor<T, nvcomp_snappy>
+        struct snappy_compressor final : public cuda::detail::nvcomp_compressor<T, nvcomp_snappy>
         {
             snappy_compressor()
-                : detail::nvcomp_compressor<T, nvcomp_snappy>(nvcomp_api::instance().snappy())
+                : cuda::detail::nvcomp_compressor<T, nvcomp_snappy>(nvcomp_api::instance().snappy())
             {
             }
 

@@ -12,7 +12,7 @@
 
 PYBIND11_MODULE(compressed_image, m)
 {
-    // A missing image file is a FileNotFoundError, like open(); other filesystem errors are OSErrors.
+    // Raise the same errors as open().
     py::register_exception_translator(
         [](std::exception_ptr error)
         {

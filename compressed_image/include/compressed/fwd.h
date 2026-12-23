@@ -1,3 +1,7 @@
+/*
+Forward declarations of the types of the library.
+*/
+
 #pragma once
 
 #include "constants.h"

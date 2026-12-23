@@ -431,7 +431,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     return {0, 0};
                 }
-                return detail::split_cuda_version(packed);
+                return cuda::detail::split_cuda_version(packed);
             }
 
             /// \brief The kind of memory `ptr` points to, or nullopt if the runtime does not know the pointer.

@@ -1,3 +1,7 @@
+/*
+Downsampling an image by a factor of 2 on the cpu. The result is the same with every compiler and on the gpu.
+*/
+
 #pragma once
 
 #include <algorithm>
@@ -15,11 +19,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
-        // ####################################################################################################
-        // One 2x2 step, the same bits on every compiler: no FMA contraction, canonical NaN outputs.
-        // ####################################################################################################
-
-        /// Mean of four floats as (a/4 + b/4) + (c/4 + d/4): never overflows; exact but for denormal results.
+        /// The mean of four values. The compiler must not combine the operations of this as that changes how it is
+        /// rounded.
 #if defined(__GNUC__) && !defined(__clang__)
         __attribute__((optimize("fp-contract=off")))
 #endif
@@ -32,12 +33,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return (a * quarter + b * quarter) + (c * quarter + d * quarter);
         }
 
+        /// The mean of four values.
+        ///
+        /// Integers are rounded to the nearest one and half of one up. If the result is NaN, this returns the same one
+        /// independent of the inputs.
         template<typename T>
         T box4(const T a, const T b, const T c, const T d) noexcept
         {
             if constexpr (std::is_integral_v<T>)
             {
-                // Rounded half up (signed: an arithmetic shift, i.e. floor of (sum + 2) / 4).
                 using wide = std::conditional_t<
                     std::is_signed_v<T>,
                     int64_t,
@@ -46,7 +50,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
             else
             {
-                // half goes through float and back with round-to-nearest-even.
                 const float mean = quarter_sum(
                     static_cast<float>(a),
                     static_cast<float>(b),
@@ -77,8 +80,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        /// One 2x2 step of a width x height image into ceil(width / 2) x ceil(height / 2) pixels. An odd last row or
-        /// column is clamped (reused), so the edge pixel is the mean of the pixels that exist.
+        /// Downsample an image by a factor of 2. If the size is odd, the last row or column is repeated.
+        ///
+        /// \param source      The pixels of the image.
+        /// \param width       The width of the image.
+        /// \param height      The height of the image.
+        /// \param destination The pixels of the result, whose size is half of the image rounded up.
+        /// \param method      How to combine the pixels.
         template<typename T>
         void reduce2x(
             const std::span<const T> source,

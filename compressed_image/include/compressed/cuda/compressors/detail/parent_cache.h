@@ -1,3 +1,7 @@
+/*
+A cache for the decompressed chunks other chunks are predicted from.
+*/
+
 #pragma once
 
 #include <atomic>
@@ -16,22 +20,21 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            /// \brief Decoded cross-channel parents kept on the device for the next batch that needs them again.
+            /// \brief Keeps decompressed chunks in device memory for the next batch that needs them.
             ///
-            /// Decoding a predicted chunk decodes its parent too (as scratch), so reading a colour group one channel
-            /// per call decoded the parent once per member (+50% decode work into device memory), and the channel
-            /// iterator decoded it once more to re-predict the written-back chunks. Scratch parents are kept here;
-            /// a later batch copies them instead of decoding. Keyed by the compressed bytes, held weakly: a replaced
-            /// or freed chunk never matches again and its entry is dropped. Entries are published only once their
-            /// copy is complete and handed out as shared buffers a batch holds until it has synchronized, so frees
-            /// never race a reader (only the synchronous decode paths use it).
+            /// Decompressing a chunk that is predicted from another one decompresses its parent as well. If the
+            /// channels of a colour group are decompressed one after the other they all need the same parents.
             ///
-            /// ponytail: one process-wide byte budget (gpu_settings::parent_cache_bytes), and an entry no batch has
-            /// used in the last `s_keep_batches` batches makes room; per-image caches if several images interleave.
+            /// The chunks are identified by their compressed data, which this does not keep alive. The size of the
+            /// cache is limited by `gpu_settings::parent_cache_bytes`.
+            ///
+            /// \note A batch has to hold on to the buffers it gets from this until all work on them is done.
             class parent_cache
             {
             public:
+                /// The decompressed data of a chunk.
                 using buffer = std::shared_ptr<const cuda_device_buffer_async<std::byte>>;
+                /// The compressed data of a chunk.
                 using key = std::shared_ptr<const cuda_device_buffer_async<std::byte>>;
 
                 static parent_cache& instance()
@@ -40,13 +43,15 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return cache;
                 }
 
-                /// A new batch: its number orders the entries' last use.
+                /// Start a new batch.
+                ///
+                /// \return The number of the batch, which is passed to all other functions.
                 size_t begin_batch()
                 {
                     return ++m_batches;
                 }
 
-                /// The decoded bytes of the chunk with the compressed bytes `compressed`, null if not kept.
+                /// Get the decompressed data of a chunk, nullptr if it is not in the cache.
                 buffer find(const key& compressed, const int device, const size_t batch)
                 {
                     std::lock_guard lock(m_mutex);
@@ -59,8 +64,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return it->second.decoded;
                 }
 
-                /// Whether `insert` would keep `bytes` for `compressed` now (dropping stale entries to make room), so a
-                /// batch copies only what is kept.
+                /// Whether `insert` would keep a chunk with a decompressed size of `bytes`. This removes unused entries
+                /// if there is not enough space.
                 bool has_room(const key& compressed, const size_t bytes, const size_t batch, const size_t budget)
                 {
                     std::lock_guard lock(m_mutex);
@@ -69,12 +74,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         return false;
                     }
-                    make_room(bytes, batch, budget);
+                    this->make_room(bytes, batch, budget);
                     return m_bytes + bytes <= budget;
                 }
 
-                /// Keep `decoded` (complete: the caller has synchronized) as the chunk with `compressed` bytes, if the
-                /// budget allows after dropping stale entries.
+                /// Add the decompressed data of a chunk if there is enough space for it.
+                ///
+                /// \param compressed The compressed data of the chunk.
+                /// \param device     The device the data is on.
+                /// \param decoded    The decompressed data, all work that writes to it has to be done.
+                /// \param batch      The number of the batch.
+                /// \param budget     The maximum size of the cache in bytes.
                 void insert(
                     const key& compressed,
                     const int device,
@@ -89,11 +99,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             return;
                         }
-                        // A freed chunk's bytes, now at the same address as a new chunk's.
+                        // This belongs to a chunk that was destroyed, whose address is used by another one now.
                         m_bytes -= it->second.decoded->bytes();
                         m_entries.erase(it);
                     }
-                    make_room(decoded->bytes(), batch, budget);
+                    this->make_room(decoded->bytes(), batch, budget);
                     if (m_bytes + decoded->bytes() > budget)
                     {
                         return;
@@ -103,9 +113,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
             private:
+                /// How many batches an entry is kept for after it was last used if there is not enough space.
                 static constexpr size_t s_keep_batches = 8;
 
-                /// Drop expired entries and those unused for `s_keep_batches` batches if `bytes` do not fit (locked).
+                /// Remove the entries of destroyed chunks and unused ones if there is no space for `bytes`. The mutex
+                /// has to be locked by the caller.
                 void make_room(const size_t bytes, const size_t batch, const size_t budget)
                 {
                     if (m_bytes + bytes <= budget)
