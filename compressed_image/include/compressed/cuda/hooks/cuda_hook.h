@@ -700,7 +700,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             if (!handle_)
             {
-                get_logger()->warn(
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
                     "Failed to load the cuda runtime library; gpu compression will be unavailable."
                 );
                 return;

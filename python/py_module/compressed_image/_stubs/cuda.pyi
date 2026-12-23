@@ -1,8 +1,5 @@
-"""Type stubs for the ``compressed_image.cuda`` submodule.
-
-The submodule is created by pybind11 (``python/bindings/bind_cuda.h``) and therefore has no
-source file of its own; ``compressed_image/__init__.py`` registers it in ``sys.modules`` so it
-can be imported like an ordinary submodule.
+"""
+Type stubs for the ``compressed_image.cuda`` submodule.
 """
 
 from __future__ import annotations

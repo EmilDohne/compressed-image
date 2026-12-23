@@ -110,7 +110,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     return true;
                 }
-                get_logger()->warn(std::format(
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(std::format(
                     "CUDA {} filter unavailable, likely because of a missing shared library. Skipping this filter{}.",
                     enums::to_string(Plugin::filter_type()),
                     forward ? "" : " in backward pipeline"
@@ -516,7 +516,7 @@ NAMESPACE_COMPRESSED_IMAGE
             auto& inst = filter::planepack::instance();
             if (!inst.available())
             {
-                get_logger()->warn("CUDA planepack filter unavailable, likely because of a missing shared library. "
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn("CUDA planepack filter unavailable, likely because of a missing shared library. "
                                    "Skipping this filter.");
                 return false;
             }

@@ -32,9 +32,10 @@ NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
-        /// Bytes of consecutive gpu chunks the channel iterator decompresses, and compresses back, per call. A single
-        /// chunk (1 MB = 16-32 nvcomp blocks) is far too few blocks for a gpu: one at a time the zstd kernels ran at
-        /// ~0.4 GB/s, latency bound.
+        /// Bytes of consecutive gpu chunks the channel iterator decompresses, and compresses back, per call.
+        /// Unlike cpu-compressors, gpu-compressors can process many more batches in one go and are most of the time
+        /// bound by the number of calls we make. We therefore look-ahead for those operations and decompress
+        /// (potentially) multiple chunks at a time.
         inline constexpr size_t s_iterator_window_bytes = size_t{32} << 20;
 
         /// The compressed gpu chunk at `index`, nullptr for cpu chunks.
@@ -54,7 +55,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Serializes reading a sibling channel's chunks with replacing chunks: iterating a colour group's channels
         /// together (zip) writes them back concurrently.
-        /// ponytail: one process-wide lock, only held for pointer copies; per-group locks if it ever contends.
+        /// \note This is a global lock rather than a per-group lock for simplicity. If it ever turns out that compressing
+        /// multiple groups in parallel is a common access pattern this may need revisiting.
         inline std::mutex& sibling_chunks_mutex()
         {
             static std::mutex mutex;
@@ -319,11 +321,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 catch (const std::exception& e)
                 {
-                    get_logger()->error("compressed::channel_iterator: storing the modified chunks failed: {}", e.what());
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->error("compressed::channel_iterator: storing the modified chunks failed: {}", e.what());
                 }
                 catch (...)
                 {
-                    get_logger()->error("compressed::channel_iterator: storing the modified chunks failed.");
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->error("compressed::channel_iterator: storing the modified chunks failed.");
                 }
             }
 

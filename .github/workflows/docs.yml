@@ -1,7 +1,7 @@
 name: docs
 
 on:
-  # Weekly on master (schedules only run on the default branch): catches runner and toolchain drift and keeps
+  # Weekly on master: catches runner and toolchain drift and keeps
   # master's vcpkg caches, which every branch and pull request can read, from expiring.
   schedule:
     - cron: '0 6 * * 1'
@@ -85,9 +85,7 @@ jobs:
             docs/Doxyfile.in > build/Doxyfile
         doxygen build/Doxyfile
 
-    # -W turns every sphinx warning into an error: a broken :ref:, a doxygen directive
-    # that matches nothing, or malformed rst all fail the build here rather than
-    # silently shipping an empty page.
+    # Builds with -W to turn all sphinx warnings into errors rather than silently failing.
     - name: build-sphinx-docs
       run: |
         python -m sphinx -b html -W --keep-going \

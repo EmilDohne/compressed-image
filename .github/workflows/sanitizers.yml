@@ -1,7 +1,7 @@
 name: sanitizers
 
 on:
-  # Weekly on master (schedules only run on the default branch): catches runner and toolchain drift and keeps
+  # Weekly on master: catches runner and toolchain drift and keeps
   # master's vcpkg caches, which every branch and pull request can read, from expiring.
   schedule:
     - cron: '0 6 * * 1'
@@ -35,8 +35,8 @@ jobs:
              os: ubuntu-24.04
              compiler: gcc-13
              compilercxx: g++-13
-             # 4 parallel gcc compiles with ASan / UBSan of the test sources ran the runner out of memory (killed
-             # with "The runner has received a shutdown signal").
+             # Running this over all cpu cores ran the linux-gcc runner OOM so we artificially limit
+             # the threads here.
              build_jobs: 2
              multiline-separator: \
            - name: linux-clang

@@ -1,14 +1,5 @@
-"""Make a locally built ``compressed_image`` importable to the test suite.
-
-Without this, ``pytest python/test`` only worked if you first copied the built
-extension and its dlls next to the tests by hand, and repeated that after every
-rebuild. ``python/CMakeLists.txt`` now stages a complete package inside the build
-tree; all that is left is to put it on ``sys.path``.
-
-This lives at the repository root rather than in ``python/test`` because pytest
-collects conftest files from the rootdir (fixed here by ``pyproject.toml``) down to
-the test file, so one file covers ``pytest``, ``pytest python/test`` and
-``cd python/test && pytest`` alike.
+"""
+Make a locally built ``compressed_image`` importable to the test suite.
 
 No-op when compressed_image is already installed, which is what keeps cibuildwheel's
 ``python -m pytest {project}/python/test`` testing the wheel it just built. Set

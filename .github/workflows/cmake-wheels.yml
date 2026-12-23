@@ -4,14 +4,14 @@
 #   compressed-image        cpu-only, all three platforms, no CUDA toolkit needed to build
 #   compressed-image-cu12   gpu build, linux + windows, needs a CUDA 12 toolkit on the runner
 #   compressed-image-cu13   gpu build, linux + windows, needs a CUDA 13 toolkit on the runner
-# All three install the same `compressed_image` package; the gpu ones bundle cudart, nvcomp
+# All three install the same `compressed_image` package. The gpu ones bundle cudart, nvcomp
 # and the filter kernels so users need nothing but an nvidia driver.
 #
-# Every run builds all three; a manual run can pick a subset.
+# Every automatic run builds all three while a manual run can pick a subset.
 name: wheels
 
 on:
-  # Weekly on master (schedules only run on the default branch): catches runner and toolchain drift and keeps
+  # Weekly on master: catches runner and toolchain drift and keeps
   # master's vcpkg caches, which every branch and pull request can read, from expiring.
   schedule:
     - cron: '0 6 * * 1'
@@ -63,7 +63,7 @@ jobs:
       with:
         submodules: 'recursive'
 
-    # The sdist is always the base `compressed-image` project; a source build picks the
+    # The sdist is always the base `compressed-image` project. A source build picks the
     # variant itself from whatever toolkit the building machine has (AUTO).
     - name: build-sdist
       run: pipx run build --sdist
@@ -103,12 +103,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: [cp39, cp310, cp311, cp312, cp313]
+        python: [cp39, cp310, cp311, cp312, cp313, cp314, cp315]
         variant: ${{ fromJSON(needs.select-variants.outputs.variants) }}
         exclude:
           # No CUDA on macOS.
           - {os: macos-latest, variant: cu12}
           - {os: macos-latest, variant: cu13}
+          # Python 3.9 no longer is supported on the latest macos runners.
           - {os: macos-latest, python: cp39}
 
     steps:
@@ -137,12 +138,10 @@ jobs:
         method: network
         sub-packages: ${{ toJSON(fromJSON(env.CUDA_TOOLKITS)[matrix.variant].win_subpackages) }}
 
-    # windows-latest's default MSVC (14.52) crashes nvcc's cudafe++, which CUDA 12.9 / 13.3 do not support yet; the
+    # windows-latest's default MSVC (14.52) crashes nvcc's cudafe++, which CUDA 12.9 / 13.3 do not support yet. The
     # image also has the v143 toolset (MSVC 14.44). scikit-build-core picks the Visual Studio generator through the
     # CMAKE_GENERATOR env var, so CMake takes the toolset from CMAKE_GENERATOR_TOOLSET. Its `cuda=<path>` makes MSBuild
-    # import the CUDA integration from the toolkit itself instead of the VS install, where only installers that know this
-    # VS version put it (12.9 predates VS 18). All windows variants use v143, so the cpu wheels of every pull request test
-    # the toolset switch.
+    # import the CUDA integration from the toolkit itself instead of the VS install.
     - name: select-msvc-toolset-windows
       if: runner.os == 'Windows'
       shell: pwsh
@@ -244,7 +243,7 @@ jobs:
         name: compressed_image-${{ matrix.variant }}-${{ matrix.os }}-${{ matrix.python }}
         path: wheelhouse/*.whl
 
-  # Step to check if we can fetch the artifacts and they all come as expected, primarily a debugging
+  # Step to check if we can fetch the artifacts, and they all come as expected, primarily a debugging
   # sanity step
   publish-dry-run:
     name: publish-dry-run
@@ -270,12 +269,7 @@ jobs:
       run: ls -R compressed_image
 
 
-  # One upload for all three projects. The trusted-publisher token pypi mints for this
-  # workflow is scoped to every project that lists it as a publisher, so `compressed-image`,
-  # `compressed-image-cu12` and `compressed-image-cu13` each need this workflow registered
-  # as their trusted publisher on pypi.org; each wheel then lands in the project its
-  # metadata names. The publisher entries name this file, which is why it alone keeps its
-  # old cmake-wheels.yml name: renaming it means updating them too.
+  # One upload for all the different projects (cpu, cu12, cu13).
   publish:
     name: publish
     permissions:

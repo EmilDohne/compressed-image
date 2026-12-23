@@ -65,7 +65,7 @@ def find_build_package_dir(repo_root):
     """Return the directory to put on ``sys.path``, or ``None`` if there is no build.
 
     Honours ``COMPRESSED_IMAGE_BUILD_DIR`` (which may name either the build root or
-    its ``python`` subdirectory); otherwise searches :data:`SEARCH_GLOBS`, newest
+    its ``python`` subdirectory). Otherwise, searches :data:`SEARCH_GLOBS`, newest
     build first.
     """
     repo_root = Path(repo_root)

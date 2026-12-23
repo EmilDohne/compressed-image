@@ -1,4 +1,5 @@
 # Memory that is deliberately never freed. Patterns are globs so they match mangled and demangled names.
+# These all stem from thirdparty libraries and would otherwise pollute or fail the valgrind passes.
 
 # The blosc2 thread pool is never destroyed (compressed/blosc2/wrapper.h, parallel_jobs): its threads are never
 # joined, so the pool, its queue and the threads' TLS are still allocated at exit.

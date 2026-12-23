@@ -169,16 +169,16 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         };
 
-        // -------------------------------------------------------------------------
+        // ##########################################################################
         // Smart pointer aliases (void*, untyped)
-        // -------------------------------------------------------------------------
+        // ##########################################################################
         using cuda_device_mem = std::unique_ptr<void, detail::device_deleter>;
         using cuda_device_mem_async = std::unique_ptr<void, detail::device_deleter_async>;
         using cuda_host_mem = std::unique_ptr<void, detail::host_deleter>;
 
-        // -------------------------------------------------------------------------
+        // ##########################################################################
         // Allocation helpers (typed)
-        // -------------------------------------------------------------------------
+        // ##########################################################################
         template <typename T>
         using cuda_device_ptr = std::unique_ptr<T, detail::device_deleter>;
 
@@ -250,11 +250,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// \brief Allocate an independent device buffer of the same size and copy this one into it.
             ///
-            /// The copy is a device-to-device memcpy on `cudaStreamPerThread`; the data never round-trips
-            /// through the host. An empty buffer clones to an empty buffer.
-            ///
-            /// This exists because the buffer owns its device allocation and is therefore move-only - a
-            /// copy has to be requested explicitly.
+            /// This exists because the buffer owns its device allocation and is therefore move-only
             [[nodiscard]] cuda_device_buffer_async clone() const
             {
                 _COMPRESSED_PROFILE_FUNCTION();
@@ -353,7 +349,7 @@ NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] device_span subspan(size_t offset, size_t n) const noexcept { return {ptr + offset, n}; }
         };
 
-        /// \brief One chunk that is a rectangle of a larger row-major buffer (host memory; see device_pitched_span).
+        /// \brief One chunk that is a rectangle of a larger row-major buffer (host memory, see device_pitched_span).
         ///
         /// The chunk holds `width` x `height` elements row by row. Its first `rows` rows hold `row_elems` elements
         /// each, read from (compression) or written to (decompression) `data + r * pitch`. The rest of the chunk is
@@ -386,7 +382,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         };
 
-        /// \brief A pitched_span over device (gpu) memory; a separate type for the same reason as device_span.
+        /// \brief A pitched_span over device (gpu) memory. A separate type for the same reason as device_span.
         template <typename T>
         struct device_pitched_span : pitched_span<T>
         {
@@ -413,9 +409,9 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        // -------------------------------------------------------------------------
+        // ##########################################################################
         // Factory functions, use these whenever possible!
-        // -------------------------------------------------------------------------
+        // ##########################################################################
         template <typename T = void>
         inline cuda_device_ptr<T> make_device_mem(size_t count)
         {
@@ -459,15 +455,16 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Tuning of the gpu path: the batches in flight and the batch and staging sizes.
         ///
-        /// ponytail: the defaults were tuned on one RTX 5080 (Sept 2026); make them per device if multi-gpu machines
-        /// need different VRAM budgets.
+        /// The defaults were tuned on an RTX 5080 and may need further tweaking on smaller GPUs or multi-gpu setups
         struct gpu_settings
         {
-            /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd) plus about 3x its
-            /// batch in device memory; with two, one batch uploads and filters while the other's kernels run.
+            /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd, less for all others)
+            /// plus about 3x its batch in device memory.
+            /// With two, one batch uploads and filters while the other's kernels run which allows for efficient overlap.
             size_t lanes = 2;
-            /// Input bytes per batched compress call; unset: per codec (zstd 128 MB, lz4 4096 blocks up to
-            /// 128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16 MB).
+            /// Input bytes per batched compress call.
+            /// When unset:
+            ///     per codec (zstd 128 MB, lz4 4096 blocks up to 128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16 MB).
             std::optional<size_t> compress_batch_bytes;
             /// Output bytes per batched decompress call.
             size_t decompress_batch_bytes = size_t{64} << 20;
@@ -483,7 +480,7 @@ NAMESPACE_COMPRESSED_IMAGE
             /// (and zigzag instead of signmag), decided per colour group. Off: never. Decoding them needs the quant plugin.
             bool quant = true;
             /// Device bytes of decoded cross-channel parents kept for the next batches that need them (reading a colour
-            /// group one channel per call, the channel iterator's write-backs); 0 turns the cache off. Held until
+            /// group one channel per call, the channel iterator's write-backs). 0 turns the cache off. Held until
             /// replaced or until their chunks are freed and another batch makes room, see detail::parent_cache.
             size_t parent_cache_bytes = size_t{256} << 20;
         };
@@ -513,7 +510,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         } // namespace detail
 
-        /// \brief The current gpu settings; each batched call reads them once when it starts.
+        /// \brief The current gpu settings. Each batched call reads them once when it starts.
         inline gpu_settings get_gpu_settings()
         {
             auto& state = detail::gpu_settings_storage();
@@ -529,7 +526,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             if (settings.lanes < 1 || settings.lanes > 4)
             {
-                throw std::invalid_argument(std::format("gpu_settings: lanes must be in [1, 4], got {}.", settings.lanes));
+                throw std::invalid_argument(std::format("gpu_settings: lanes must be between 1 and 4, got {}.", settings.lanes));
             }
             if (settings.compress_batch_bytes == size_t{0} || settings.decompress_batch_bytes == 0 ||
                 settings.staging_bytes == 0)
@@ -584,7 +581,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t elem_bytes = 0;
             };
 
-            /// \brief One host input destined for `device_base + offset` (see upload); a 2D one has its padding (the
+            /// \brief One host input destined for `device_base + offset` (see upload). A 2D one has its padding (the
             /// last column, then the last row, repeated) filled in the slot.
             struct piece
             {
@@ -594,17 +591,27 @@ NAMESPACE_COMPRESSED_IMAGE
                 pitch2d layout{};
             };
 
+            /// \brief One host output taken from `device_base + offset` (see download). a 2D one drops its padding.
+            struct out_piece
+            {
+                size_t offset;
+                std::byte* data;
+                size_t bytes;
+                pitch2d layout{};
+            };
+
+
             /// \brief Upload pageable host pieces into one device buffer of `total_bytes`, enqueued on `stream`.
             ///
             /// Each slot mirrors a window of the device buffer: every piece overlapping the window is copied in at its
-            /// offset (in parallel), then the window goes up in one DMA - small inputs (1 MB chunks) no longer cost one
-            /// transfer each. Gaps between pieces are sent as-is (the destination is padding). Returns once the last
-            /// window is enqueued; the sources may be reused then.
+            /// offset (in parallel), then the window goes up in one DMA. Gaps between pieces are sent as-is (the
+            /// destination is padding). Returns once the last window is enqueued, the sources may be reused then.
             void upload(std::byte* device_base, const size_t total_bytes, std::span<const piece> pieces, cudaStream_t stream)
             {
                 auto& api = cuda_api::instance();
                 size_t first = 0;  // first piece that may still overlap the current window
                 std::vector<copy_task> tasks;
+
                 for (size_t window = 0; window < total_bytes; window += m_slot_bytes)
                 {
                     const size_t window_end = std::min(window + m_slot_bytes, total_bytes);
@@ -623,13 +630,23 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
                         if (pieces[i].layout.row_bytes == 0)
                         {
-                            split_task(slot.data + (begin - window), pieces[i].data + (begin - pieces[i].offset), end - begin, tasks);
+                            this->split_task(
+                                slot.data + (begin - window),
+                                pieces[i].data + (begin - pieces[i].offset),
+                                end - begin,
+                                tasks
+                                );
                         }
                         else
                         {
-                            split_task_2d(
-                                slot.data + (begin - window), pieces[i].data, pieces[i].layout, begin - pieces[i].offset,
-                                end - begin, true, tasks
+                            this->split_task_2d(
+                                slot.data + (begin - window),
+                                pieces[i].data,
+                                pieces[i].layout,
+                                begin - pieces[i].offset,
+                                end - begin,
+                                true,
+                                tasks
                             );
                         }
                         used = end - window;
@@ -642,20 +659,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         continue;
                     }
-                    run_tasks(tasks);
+                    this->run_tasks(tasks);
                     api.memcpy_async(device_base + window, slot.data, used, cudaMemcpyHostToDevice, stream);
                     api.event_record(slot.drained, stream);
                 }
             }
-
-            /// \brief One host output taken from `device_base + offset` (see download); a 2D one drops its padding.
-            struct out_piece
-            {
-                size_t offset;
-                std::byte* data;
-                size_t bytes;
-                pitch2d layout{};
-            };
 
             /// \brief Download a device buffer of `total_bytes` (ready in `stream` order) into pageable host pieces.
             ///
@@ -695,11 +703,11 @@ NAMESPACE_COMPRESSED_IMAGE
                         const size_t end = std::min(pieces[i].offset + pieces[i].bytes, window_end);
                         if (end > begin && pieces[i].layout.row_bytes == 0)
                         {
-                            split_task(pieces[i].data + (begin - pieces[i].offset), slot.data + (begin - window), end - begin, tasks);
+                            this->split_task(pieces[i].data + (begin - pieces[i].offset), slot.data + (begin - window), end - begin, tasks);
                         }
                         else if (end > begin)
                         {
-                            split_task_2d(
+                            this->split_task_2d(
                                 pieces[i].data, slot.data + (begin - window), pieces[i].layout, begin - pieces[i].offset,
                                 end - begin, false, tasks
                             );
@@ -710,7 +718,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
                     api.event_synchronize(slot.drained);
-                    run_tasks(tasks);
+                    this->run_tasks(tasks);
                     if (w + m_slots.size() < windows)
                     {
                         enqueue(w + m_slots.size());
@@ -835,19 +843,20 @@ NAMESPACE_COMPRESSED_IMAGE
             /// overwritten by the copies that follow.
             static void prefault(std::span<const out_piece> pieces)
             {
+                // TODO: this is garbage, we should not be hardcoding a page size.
                 constexpr size_t page = 4096;
                 std::vector<copy_task> tasks;
                 for (const auto& piece : pieces)
                 {
                     if (piece.layout.row_bytes == 0)
                     {
-                        split_task(piece.data, piece.data, piece.bytes, tasks);
+                        pinned_staging::split_task(piece.data, piece.data, piece.bytes, tasks);
                         continue;
                     }
                     for (size_t row = 0; row < piece.layout.rows; ++row)
                     {
                         std::byte* line = piece.data + row * piece.layout.pitch;
-                        split_task(line, line, piece.layout.row_bytes, tasks);
+                        pinned_staging::split_task(line, line, piece.layout.row_bytes, tasks);
                     }
                 }
                 std::for_each(

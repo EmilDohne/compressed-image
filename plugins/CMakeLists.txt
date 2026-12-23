@@ -1,7 +1,7 @@
 enable_language(CUDA)
 
-# Every CUDA plugin. The library opens compressed_<name>_plugin by name: a filter's plugin is its row's
-# `library` in compressed/cuda/plugins/filters.h (enums::s_filters), the others are named in their hooks.
+# The CUDA plugins, these are registered on the cpp side by name in compressed/cuda/plugins/filters.h with each
+# filter sharing
 compressed_add_cuda_plugin(bytedelta)
 compressed_add_cuda_plugin(delta)
 compressed_add_cuda_plugin(xordelta)

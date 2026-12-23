@@ -56,8 +56,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::string_view library;
             };
 
-            /// \brief The filters and their plugins; the kernels' sources (`plugins/<library>`) document each in full.
-            inline constexpr std::array s_filters{
+            /// \brief The filters and their plugins. For full documentation inspect the filter code itself.
+            inline constexpr std::array<filter_info> s_filters{
                 // Per-lane byte delta over already shuffled data (needs `shuffle` before it).
                 filter_info{filter::bytedelta, "bytedelta", "bytedelta"},
                 // Two's-complement delta of whole elements against the left neighbour.
@@ -66,8 +66,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 filter_info{filter::xordelta, "xordelta", "xordelta"},
                 // Byte shuffle: byte k of every element into lane k.
                 filter_info{filter::shuffle, "shuffle", "shuffle"},
-                // Monotonic IEEE-754 order map (typesize 2/4/8): integer order = numeric order, every bit pattern
-                // round-trips. Runs first in the float pipelines.
+                // Monotonic IEEE-754 order map (typesize 2/4/8): integer order = numeric order.
+                // Runs first in the float pipelines.
                 filter_info{filter::fmap, "fmap", "fmap"},
                 // Signed residuals to unsigned: 0, -1, 1, -2 ... -> 0, 1, 2, 3 ...
                 filter_info{filter::zigzag, "zigzag", "zigzag"},
@@ -77,20 +77,19 @@ NAMESPACE_COMPRESSED_IMAGE
                 // is copied.
                 filter_info{filter::bitshuffle, "bitshuffle", "bitshuffle"},
                 // Residuals against the 2D median edge detector (MED / LOCO-I) over 128-column strips, row_stride as
-                // the width; passes the data through when row_stride is 0.
+                // the width. Passes the data through when row_stride is 0.
                 filter_info{filter::med, "med", "med"},
-                // Reorder along a Hilbert curve in 64x64 tiles per band of 64 rows; passes through when row_stride is 0.
+                // Reorder along Cerveny's generalized Hilbert curve exploiting spatial relationship.
                 filter_info{filter::hilbert, "hilbert", "hilbert"},
                 // Sparse bit planes: changes the length, so the compressors run it around the nvcomp call
-                // (pack_forward / unpack_backward in filter.h); always the last filter.
+                // (pack_forward / unpack_backward in filter.h). always the last filter.
                 filter_info{filter::planepack, "planepack", "planepack"},
-                // Float32 values exact as half become small codes and back (an involution, typesize 4); replaces
-                // fmap at the head of the float32 pipeline for such chunks.
+                // Specialized filter that transforms halfs that are stored as floats back into halfs.
                 filter_info{filter::f2h, "f2h", "f2h"},
                 // MED over the four phases of a 2x2 pattern (Bayer mosaics), chosen per chunk in place of med.
                 filter_info{filter::med2, "med2", "med"},
                 // Integer levels k / 255 and k / 65535 (OpenImageIO's uint8 / uint16 as float) swapped with the codes
-                // k (an involution, typesize 2/4); replaces fmap at the head of the float pipeline for such chunks.
+                // k (an involution, typesize 2/4). Replaces fmap at the head of the float pipeline for such chunks.
                 filter_info{filter::q255, "q255", "quant"},
                 filter_info{filter::q65535, "q65535", "quant"},
             };
@@ -186,7 +185,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                       const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    call(m_forward_segments, entry("forward_segments"), d_input, d_output, segments.offsets,
+                    this->call(m_forward_segments, entry("forward_segments"), d_input, d_output, segments.offsets,
                          segments.lengths, segments.count, segments.max_length, segments.span, typesize, row_stride,
                          stream);
                 }
@@ -200,7 +199,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                        const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    call(m_backward_segments, entry("backward_segments"), d_input, d_output, segments.offsets,
+                    this->call(m_backward_segments, entry("backward_segments"), d_input, d_output, segments.offsets,
                          segments.lengths, segments.count, segments.max_length, segments.span, typesize, row_stride,
                          stream);
                 }
@@ -220,7 +219,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     requires (F == enums::filter::med)
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    call(m_select, "run_med_select_forward_segments", d_input, d_output, segments.offsets,
+                    this->call(m_select, "run_med_select_forward_segments", d_input, d_output, segments.offsets,
                          segments.lengths, segments.count, segments.max_length, typesize, row_stride, sums, modes,
                          fold_lengths, stream);
                 }
@@ -233,15 +232,15 @@ NAMESPACE_COMPRESSED_IMAGE
                 plugin_filter()
                     : plugin_library(enums::s_filters[static_cast<size_t>(F)].library)
                 {
-                    if (!available())
+                    if (!this->available())
                     {
                         return;
                     }
-                    m_forward_segments = symbol<detail::segmented_filter_function_t>(entry("forward_segments"));
-                    m_backward_segments = symbol<detail::segmented_filter_function_t>(entry("backward_segments"));
+                    m_forward_segments = this->symbol<detail::segmented_filter_function_t>(entry("forward_segments"));
+                    m_backward_segments = this->symbol<detail::segmented_filter_function_t>(entry("backward_segments"));
                     if constexpr (F == enums::filter::med)
                     {
-                        m_select = symbol<select_function_t>("run_med_select_forward_segments");
+                        m_select = this->symbol<select_function_t>("run_med_select_forward_segments");
                     }
                 }
 
@@ -254,6 +253,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 detail::segmented_filter_function_t m_backward_segments = nullptr;
                 select_function_t m_select = nullptr;
             };
+
+
+
+            // ##########################################################################
+            // Plugin classes/aliases
+            // ##########################################################################
 
             using bytedelta = plugin_filter<enums::filter::bytedelta>;
             using delta = plugin_filter<enums::filter::delta>;
@@ -304,7 +309,7 @@ NAMESPACE_COMPRESSED_IMAGE
                           const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    call(m_pack, "run_planepack_forward_segments", d_input, d_output, segments.offsets,
+                    this->call(m_pack, "run_planepack_forward_segments", d_input, d_output, segments.offsets,
                          segments.lengths, segments.count, segments.max_length, typesize, packed_lengths, block_size,
                          first_block, block_ptrs, block_bytes, stream);
                 }
@@ -318,7 +323,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    call(m_unpack, "run_planepack_backward_segments", d_input, d_output, segments.offsets,
+                    this->call(m_unpack, "run_planepack_backward_segments", d_input, d_output, segments.offsets,
                          segments.lengths, segments.count, segments.max_length, typesize, packed_lengths, stream);
                 }
 
@@ -332,10 +337,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 planepack()
                     : plugin_library("planepack")
                 {
-                    if (available())
+                    if (this->available())
                     {
-                        m_pack = symbol<pack_function_t>("run_planepack_forward_segments");
-                        m_unpack = symbol<unpack_function_t>("run_planepack_backward_segments");
+                        m_pack = this->symbol<pack_function_t>("run_planepack_forward_segments");
+                        m_unpack = this->symbol<unpack_function_t>("run_planepack_backward_segments");
                     }
                 }
 
@@ -353,7 +358,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 if constexpr (F == enums::filter::planepack)
                 {
                     // Not a length-preserving filter: the compressor runs it (pack_forward / unpack_backward).
-                    get_logger()->critical("planepack must be the last filter and is applied by the compressor");
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical("planepack must be the last filter and is applied by the compressor");
                     return false;
                 }
                 else
@@ -374,7 +379,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }(std::make_index_sequence<enums::s_filters.size()>{});
                 if (!known)
                 {
-                    get_logger()->critical(std::format("Unknown filter type: {}", static_cast<int>(filter.type)));
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(std::format("Unknown filter type: {}", static_cast<int>(filter.type)));
                 }
                 return result;
             }

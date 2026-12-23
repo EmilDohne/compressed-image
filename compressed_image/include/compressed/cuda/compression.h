@@ -1,3 +1,8 @@
+/*
+Factory functions for initializing a gpu compressor or compression context. Not typically required for users
+as this is handled automatically as part of the `channel`/`image` APIs
+*/
+
 #pragma once
 
 #include "compressed/enums.h"

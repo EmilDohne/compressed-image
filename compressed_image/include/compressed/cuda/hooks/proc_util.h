@@ -92,7 +92,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     if (!quiet)
                     {
-                        get_logger()->warn(std::format("Failed to load library: {}", name));
+                        NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(std::format("Failed to load library: {}", name));
                     }
                     return nullptr;
                 }

@@ -1,3 +1,10 @@
+/*
+GPU entry points for various device queries, checking availability, driver versions, loaded runtimes etc.
+
+TODO: add an overview of functions like in memory.h
+
+*/
+
 #pragma once
 
 #include <array>
@@ -21,8 +28,7 @@
 #include "compressed/cuda/plugins/reduce.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
-// somehow bypasses cmake is treated as a gpu build of whatever major its headers are,
-// which is the behaviour before variants existed.
+// somehow bypasses cmake is treated as a gpu build of whatever major its headers are.
 #if !defined(COMPRESSED_IMAGE_GPU_VARIANT)
 #define COMPRESSED_IMAGE_GPU_VARIANT ""
 #endif
@@ -36,7 +42,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief Which gpu variant this library was built as: "cpu", "cu12" or "cu13".
         ///
         /// The cpu variant ships none of the gpu components (cudart, nvcomp, the filter plugins)
-        /// and never attempts to load them; the gpu codecs always fall back to their cpu
+        /// and never attempts to load them. The gpu codecs always fall back to their cpu
         /// equivalents there. The cuNN variants ship everything and need only an nvidia driver
         /// new enough for CUDA NN.
         inline std::string_view build_variant() noexcept
@@ -66,11 +72,14 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             try
             {
-                return cuda_api::instance().available() && nvcomp_api::instance().available() &&
+                return cuda_api::instance().available() &&
+                    nvcomp_api::instance().available() &&
                     cuda_api::instance().has_device();
             }
             catch (...)
             {
+                // TODO: this should emit a diagnostic at least for some common error cases or explicitly state
+                // why not.
                 return false;
             }
         }
@@ -130,14 +139,14 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param new_device The device index to switch to.
             explicit device_guard(int new_device)
             {
-                prev_device_ = current_device();
+                m_prev_device = current_device();
                 set_device(new_device);
             }
 
             /// \brief Destructor restores the previous device.
             ~device_guard()
             {
-                try { set_device(prev_device_); }
+                try { set_device(m_prev_device); }
                 catch (...)
                 {
                 }
@@ -147,16 +156,16 @@ NAMESPACE_COMPRESSED_IMAGE
             device_guard& operator=(const device_guard&) = delete;
 
         private:
-            int prev_device_{-1}; ///< Previously active device index.
+            int m_prev_device{-1}; ///< Previously active device index.
         };
 
-        // ===========================================================
+        // ##########################################################################
         // Diagnostics
         //
         // The gpu codecs fall back to a cpu equivalent rather than failing, which means a
         // misconfigured machine looks exactly like a working one apart from the throughput. Everything
         // below exists to make that state inspectable, so none of it throws when things are broken.
-        // ===========================================================
+        // ##########################################################################
 
         /// \brief A flattened summary of one CUDA device.
         ///
@@ -204,10 +213,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Whether the cuda runtime is loaded and reports at least one device.
         ///
-        /// Deliberately weaker than \ref is_available - it does not require nvcomp. Device queries need
-        /// this much and no more, so on a machine where only nvcomp is missing they keep working -
-        /// and keep being useful, since seeing the gpu that is present is what tells you nvcomp is
-        /// the actual problem.
+        /// Deliberately weaker than \ref is_available, it does not require nvcomp.
         inline bool has_devices()
         {
             if (!build_has_gpu_support())
@@ -238,9 +244,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Whether the installed driver is too old for the cuda runtime this build uses.
         ///
-        /// cudart reports the newest CUDA version the driver supports; a driver older than the
-        /// runtime is the single most common reason for a correctly installed gpu build to see
-        /// no device (cudaErrorInsufficientDriver), so it gets its own diagnostic.
+        /// cudart reports the newest CUDA version the driver supports
         inline bool driver_too_old()
         {
             if (!cuda_api::instance().available())
@@ -260,7 +264,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!build_has_gpu_support())
             {
                 return std::string(
-                    "this is the cpu-only build of compressed-image; install the compressed-image-cu12 or "
+                    "this is the cpu-only build of compressed-image. Install the compressed-image-cu12 or "
                     "compressed-image-cu13 package (matching your nvidia driver) for gpu support"
                 );
             }
@@ -310,13 +314,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Whether the given codec will actually run on the gpu.
         ///
-        /// A cpu codec always answers false - it was never going to use the gpu - and a gpu codec
-        /// answers whether it will run as asked or silently fall back to its cpu equivalent.
-        ///
         /// \param codec The codec to check.
-        ///
-        /// \note Qualified from the root namespace: `enums` alone resolves to `cuda::enums`, which is
-        ///       the unrelated filter enum.
         inline bool will_use_gpu(const NAMESPACE_COMPRESSED_IMAGE::enums::codec codec)
         {
             return NAMESPACE_COMPRESSED_IMAGE::enums::is_gpu_codec(codec) && is_available();
@@ -390,9 +388,9 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Which filter plugins (and the helper plugins gather, reduce and cross) were successfully loaded.
         ///
-        /// A missing filter plugin is not an error: the pipeline skips that filter and carries on, so the
+        /// A missing filter plugin is not an error, the pipeline skips that filter and carries on, so the
         /// only symptom is a worse compression ratio. This makes that visible. Without gather the batches copy
-        /// block by block; without cross, cross-channel prediction is off and decoding chunks that use it throws.
+        /// block by block; without cross, cross-channel prediction is off.
         ///
         /// \note Querying forces the plugins to be loaded, which otherwise happens lazily on first
         ///       gpu use.
@@ -415,7 +413,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief Where each dynamically loaded component was actually resolved from.
         ///
         /// Every library here is opened by bare name, so the file that wins is decided by the
-        /// platform loader. When gpu support behaves unexpectedly this is usually the answer - a
+        /// platform loader. When gpu support behaves unexpectedly this is usually the answer, a
         /// second cuda toolkit on PATH, or plugins that were never copied next to the binary.
         ///
         /// \return Component name mapped to its resolved path, or nullopt where it is not loaded.
@@ -437,8 +435,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief A printable summary of everything above.
         ///
-        /// Intended to be pasted into a bug report: it answers "is the gpu path on, and if not why"
-        /// in one block without the caller having to know which query to run.
+        /// Intended to be pasted into a bug report as it will include the most common
+        /// error causes and diagnostics
         inline std::string report()
         {
             std::string out = "compressed-image gpu report\n";

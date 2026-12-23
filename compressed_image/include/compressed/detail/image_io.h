@@ -873,7 +873,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             catch (const std::exception& e)
             {
-                get_logger()->error(std::format("Exception caught from a reader thread: {}", e.what()));
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(std::format("Exception caught from a reader thread: {}", e.what()));
                 if (!error)
                 {
                     error = std::current_exception();

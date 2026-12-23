@@ -70,7 +70,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 return codec;
             }
             const auto fallback = enums::s_gpu_codec_fallback.at(codec);
-            get_logger()->warn(
+            NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
                 "Unable to use the provided gpu codec '{}': {}. Falling back to cpu codec '{}'.",
                 enums::to_string(codec),
                 cuda::unavailable_reason().value_or("the gpu path is unavailable"),
