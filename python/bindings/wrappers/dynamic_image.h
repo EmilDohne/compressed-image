@@ -436,7 +436,7 @@ namespace compressed_py
             {
                 if (c.stream)
                 {
-                    compressed::cuda::cuda_api::instance().stream_wait_stream(cudaStreamPerThread, *c.stream);
+                    compressed::cuda::stream_wait_stream(cudaStreamPerThread, *c.stream);
                 }
             }
             return dispatch_by_typestr(
@@ -563,9 +563,7 @@ namespace compressed_py
                         {
                             if (c.stream)
                             {
-                                compressed::cuda::cuda_api::instance().stream_wait_stream(
-                                    cudaStreamPerThread,
-                                    *c.stream);
+                                compressed::cuda::stream_wait_stream(cudaStreamPerThread, *c.stream);
                             }
                         }
                     }

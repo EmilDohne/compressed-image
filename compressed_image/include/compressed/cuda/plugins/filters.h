@@ -1,14 +1,29 @@
+/*
+The filters of the gpu pipelines and the hooks of the plugins that implement them.
+
+This header file includes the following:
+
+enums::filter, enums::s_filters
+    Every filter with its name and the plugin it is part of.
+
+gpu_filter
+    One stage of a filter pipeline.
+
+filter::<name>
+    The hook of each filter.
+*/
+
 #pragma once
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <cuda_runtime.h>
 #include <format>
-#include <string>
 #include <string_view>
 #include <utility>
 
+#include "compressed/cuda/hooks/proc_util.h"
+#include "compressed/cuda/plugins/abi.h"
 #include "compressed/cuda/plugins/plugin.h"
 #include "compressed/detail/scoped_timer.h"
 #include "compressed/logger.h"
@@ -19,13 +34,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        // ##########################################################################
-        // The filter registry
-        // ##########################################################################
-
         namespace enums
         {
-            /// \brief Every GPU filter. The order is the row order of `s_filters`.
+            /// \brief Every gpu filter, in the order of `s_filters`.
             enum class filter
             {
                 bytedelta,
@@ -45,12 +56,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 q65535,
             };
 
-            /// \brief A filter's name (also the prefix of its plugin entry points, `run_<name>_*`) and the plugin
-            /// library exporting it (`compressed_<library>_plugin`).
+            /// \brief A filter and where to find it.
             struct filter_info
             {
                 filter type;
+                /// The name of the filter, which its functions are named after (`run_<name>_forward`).
                 std::string_view name;
+                /// The plugin exporting the filter (`compressed_<library>_plugin`).
                 std::string_view library;
             };
 
@@ -80,7 +92,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 // Reorder along Cerveny's generalized Hilbert curve exploiting spatial relationship.
                 filter_info{filter::hilbert, "hilbert", "hilbert"},
                 // Sparse bit planes: changes the length, so the compressors run it around the nvcomp call
-                // (pack_forward / unpack_backward in filter.h). always the last filter.
+                // (pack_forward / unpack_backward in filter.h). Always the last filter.
                 filter_info{filter::planepack, "planepack", "planepack"},
                 // Specialized filter that transforms halfs that are stored as floats back into halfs.
                 filter_info{filter::f2h, "f2h", "f2h"},
@@ -113,43 +125,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         } // namespace enums
 
-        /// \brief One stage of a GPU filter pipeline.
+        /// \brief One stage of a gpu filter pipeline.
         struct gpu_filter
         {
             enums::filter type;
+
+            friend bool operator==(const gpu_filter&, const gpu_filter&) = default;
         };
-
-
-        namespace detail
-        {
-            /// \brief Signature of the segmented entry points (`run_<name>_{forward,backward}_segments`).
-            ///
-            /// One launch filters every segment (chunk) of a batch buffer: segment s is lengths[s] bytes at byte
-            /// offsets[s] of both buffers (a whole number of elements) and is filtered exactly like a buffer of its
-            /// own. See plugins/common/segments.cuh.
-            using segmented_filter_function_t = cudaError_t (*)(
-                const uint8_t* /* device_input_ptr */,
-                uint8_t* /* device_output_ptr */,
-                const size_t* /* device offsets (bytes, ascending) */,
-                const size_t* /* device lengths (bytes) */,
-                size_t /* count */,
-                size_t /* max_length: the longest segment (bytes) */,
-                size_t /* span: where the last segment ends (bytes) */,
-                size_t /* type_size */,
-                size_t /* row_stride (elements), shared by every segment; 0 = unknown (the 2D filters pass through) */,
-                cudaStream_t /* stream */
-            );
-
-            /// \brief A segment table in device memory, the arguments of a segmented entry point.
-            struct device_segments
-            {
-                const size_t* offsets = nullptr;
-                const size_t* lengths = nullptr;
-                size_t count = 0;
-                size_t max_length = 0;
-                size_t span = 0;
-            };
-        } // namespace detail
 
 
         // ##########################################################################
@@ -158,8 +140,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         namespace filter
         {
-            /// \brief The plugin hook of filter `F`: its entry points `run_<name>_{forward,backward}_segments`
-            /// from plugin `compressed_<library>_plugin` (see enums::s_filters), plus med's per-chunk predictor choice.
+            /// \brief The hook of the filter `F`.
+            ///
+            /// The functions process all segments of a batch in one launch. The input and output may not overlap.
             template<enums::filter F>
             class plugin_filter final : public detail::plugin_library
             {
@@ -171,133 +154,32 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 static plugin_filter& instance()
                 {
-                    static plugin_filter inst;
-                    return inst;
+                    static plugin_filter hook;
+                    return hook;
                 }
 
-                /// \brief Run the filter over every segment of a batch buffer in one launch (see
-                /// detail::segmented_filter_function_t).
-                void forward_segments(
-                    const uint8_t* d_input,
-                    uint8_t* d_output,
-                    const detail::device_segments& segments,
-                    const size_t typesize,
-                    const size_t row_stride,
-                    const cudaStream_t stream) const
+                void forward(const abi::filter_batch& batch) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(
-                        m_forward_segments,
-                        entry("forward_segments"),
-                        d_input,
-                        d_output,
-                        segments.offsets,
-                        segments.lengths,
-                        segments.count,
-                        segments.max_length,
-                        segments.span,
-                        typesize,
-                        row_stride,
-                        stream);
+                    plugin_library::call(m_forward, batch);
                 }
 
-                /// \brief The backward filter over every segment of a batch buffer, see forward_segments.
-                void backward_segments(
-                    const uint8_t* d_input,
-                    uint8_t* d_output,
-                    const detail::device_segments& segments,
-                    const size_t typesize,
-                    const size_t row_stride,
-                    const cudaStream_t stream) const
+                void backward(const abi::filter_batch& batch) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(
-                        m_backward_segments,
-                        entry("backward_segments"),
-                        d_input,
-                        d_output,
-                        segments.offsets,
-                        segments.lengths,
-                        segments.count,
-                        segments.max_length,
-                        segments.span,
-                        typesize,
-                        row_stride,
-                        stream);
-                }
-
-                /// \brief med's per-chunk predictor choice in one launch (run_med_select_forward_segments): estimates
-                /// med / none / med2 for every segment into `sums` (3 per segment), writes the choice to `modes` and
-                /// the length the sign fold after it runs over to `fold_lengths` (0 for none), and runs the chosen
-                /// forward.
-                void select_forward(
-                    const uint8_t* d_input,
-                    uint8_t* d_output,
-                    const detail::device_segments& segments,
-                    const size_t typesize,
-                    const size_t row_stride,
-                    unsigned long long* sums,
-                    int8_t* modes,
-                    size_t* fold_lengths,
-                    const cudaStream_t stream) const
-                    requires(F == enums::filter::med)
-                {
-                    _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(
-                        m_select,
-                        "run_med_select_forward_segments",
-                        d_input,
-                        d_output,
-                        segments.offsets,
-                        segments.lengths,
-                        segments.count,
-                        segments.max_length,
-                        typesize,
-                        row_stride,
-                        sums,
-                        modes,
-                        fold_lengths,
-                        stream);
+                    plugin_library::call(m_backward, batch);
                 }
 
             private:
-                using select_function_t = cudaError_t (*)(
-                    const uint8_t*,
-                    uint8_t*,
-                    const size_t*,
-                    const size_t*,
-                    size_t,
-                    size_t,
-                    size_t,
-                    size_t,
-                    unsigned long long*,
-                    int8_t*,
-                    size_t*,
-                    cudaStream_t);
-
                 plugin_filter()
                     : plugin_library(enums::s_filters[static_cast<size_t>(F)].library)
                 {
-                    if (!this->available())
-                    {
-                        return;
-                    }
-                    m_forward_segments = this->symbol<detail::segmented_filter_function_t>(entry("forward_segments"));
-                    m_backward_segments = this->symbol<detail::segmented_filter_function_t>(entry("backward_segments"));
-                    if constexpr (F == enums::filter::med)
-                    {
-                        m_select = this->symbol<select_function_t>("run_med_select_forward_segments");
-                    }
                 }
 
-                static std::string entry(const std::string_view suffix)
-                {
-                    return std::format("run_{}_{}", enums::to_string(F), suffix);
-                }
+                using function = proc::dynamic_function<cudaError_t(const abi::filter_batch&)>;
 
-                detail::segmented_filter_function_t m_forward_segments = nullptr;
-                detail::segmented_filter_function_t m_backward_segments = nullptr;
-                select_function_t m_select = nullptr;
+                function m_forward{this->library(), std::format("run_{}_forward", enums::to_string(F))};
+                function m_backward{this->library(), std::format("run_{}_backward", enums::to_string(F))};
             };
 
 
@@ -321,11 +203,41 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             using q65535 = plugin_filter<enums::filter::q65535>;
 
 
-            /// \brief The planepack plugin: sparse bit planes, the length-changing last stage of a pipeline.
+            /// \brief The hook of the function of the `med` plugin that chooses the predictor of every segment.
+            class med_select final : public detail::plugin_library
+            {
+            public:
+                static med_select& instance()
+                {
+                    static med_select hook;
+                    return hook;
+                }
+
+                /// \brief Choose between `med`, `med2` and no prediction for every segment and predict it.
+                ///
+                /// Segments that are not predicted are left out of the output.
+                void forward(const abi::filter_batch& batch, const abi::predictor_choice& choice) const
+                {
+                    _COMPRESSED_PROFILE_FUNCTION();
+                    plugin_library::call(m_forward, batch, choice);
+                }
+
+            private:
+                med_select()
+                    : plugin_library(enums::s_filters[static_cast<size_t>(enums::filter::med)].library)
+                {
+                }
+
+                proc::dynamic_function<cudaError_t(const abi::filter_batch&, const abi::predictor_choice&)> m_forward{
+                    this->library(),
+                    "run_med_select_forward"};
+            };
+
+
+            /// \brief The hook of the `planepack` plugin, the last stage of a pipeline.
             ///
-            /// One class byte per group of 8 elements (the bit length of the group's OR), then plane k holds one byte
-            /// per group whose class is above k. The compressors run it around the nvcomp call (pack_forward /
-            /// unpack_backward in filter.h), not the filter pipeline. Typesize 1/2/4/8.
+            /// planepack changes the length of the data. It is therefore not run by the filter pipeline but around the
+            /// nvcomp call (see pack_forward and unpack_backward in pipeline/filter.h).
             class planepack final : public detail::plugin_library
             {
             public:
@@ -336,105 +248,41 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 static planepack& instance()
                 {
-                    static planepack inst;
-                    return inst;
+                    static planepack hook;
+                    return hook;
                 }
 
-                /// \brief Pack every segment into `d_output` (same offsets) and lay out its codec blocks: writes the
-                /// packed lengths and, from `first_block[s]` on, the block pointers and sizes of each segment.
-                void pack(
-                    const uint8_t* d_input,
-                    uint8_t* d_output,
-                    const detail::device_segments& segments,
-                    const size_t typesize,
-                    size_t* packed_lengths,
-                    const size_t block_size,
-                    const size_t* first_block,
-                    void** block_ptrs,
-                    size_t* block_bytes,
-                    const cudaStream_t stream) const
+                /// \brief Pack every segment and lay out the blocks for the codec over the packed data.
+                ///
+                /// A segment that does not get shorter is copied unchanged.
+                void pack(const abi::filter_batch& batch, const abi::packed_blocks& blocks) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(
-                        m_pack,
-                        "run_planepack_forward_segments",
-                        d_input,
-                        d_output,
-                        segments.offsets,
-                        segments.lengths,
-                        segments.count,
-                        segments.max_length,
-                        typesize,
-                        packed_lengths,
-                        block_size,
-                        first_block,
-                        block_ptrs,
-                        block_bytes,
-                        stream);
+                    plugin_library::call(m_pack, batch, blocks);
                 }
 
-                /// \brief The inverse of pack; `segments` holds the unpacked lengths.
-                void unpack(
-                    const uint8_t* d_input,
-                    uint8_t* d_output,
-                    const detail::device_segments& segments,
-                    const size_t typesize,
-                    const size_t* packed_lengths,
-                    const cudaStream_t stream) const
+                /// \brief Restore every segment.
+                ///
+                /// \param batch          The batch, whose segments hold the unpacked lengths.
+                /// \param packed_lengths The length of each packed segment in bytes, in device memory.
+                void unpack(const abi::filter_batch& batch, const size_t* packed_lengths) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(
-                        m_unpack,
-                        "run_planepack_backward_segments",
-                        d_input,
-                        d_output,
-                        segments.offsets,
-                        segments.lengths,
-                        segments.count,
-                        segments.max_length,
-                        typesize,
-                        packed_lengths,
-                        stream);
+                    plugin_library::call(m_unpack, batch, packed_lengths);
                 }
 
             private:
-                using pack_function_t = cudaError_t (*)(
-                    const uint8_t*,
-                    uint8_t*,
-                    const size_t*,
-                    const size_t*,
-                    size_t,
-                    size_t,
-                    size_t,
-                    size_t*,
-                    size_t,
-                    const size_t*,
-                    void**,
-                    size_t*,
-                    cudaStream_t);
-                using unpack_function_t = cudaError_t (*)(
-                    const uint8_t*,
-                    uint8_t*,
-                    const size_t*,
-                    const size_t*,
-                    size_t,
-                    size_t,
-                    size_t,
-                    const size_t*,
-                    cudaStream_t);
-
                 planepack()
                     : plugin_library("planepack")
                 {
-                    if (this->available())
-                    {
-                        m_pack = this->symbol<pack_function_t>("run_planepack_forward_segments");
-                        m_unpack = this->symbol<unpack_function_t>("run_planepack_backward_segments");
-                    }
                 }
 
-                pack_function_t m_pack = nullptr;
-                unpack_function_t m_unpack = nullptr;
+                proc::dynamic_function<cudaError_t(const abi::filter_batch&, const abi::packed_blocks&)> m_pack{
+                    this->library(),
+                    "run_planepack_forward"};
+                proc::dynamic_function<cudaError_t(const abi::filter_batch&, const size_t*)> m_unpack{
+                    this->library(),
+                    "run_planepack_backward"};
             };
         } // namespace filter
 
@@ -442,13 +290,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         namespace detail
         {
             template<enums::filter F, typename Fn>
-            bool call_with_plugin(Fn& fn)
+            [[nodiscard]] bool call_with_plugin(Fn& fn)
             {
                 if constexpr (F == enums::filter::planepack)
                 {
-                    // Not a length-preserving filter: the compressor runs it (pack_forward / unpack_backward).
                     NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(
-                        "planepack must be the last filter and is applied by the compressor");
+                        "The planepack filter must be the last one of a pipeline and is applied by the compressor.");
                     return false;
                 }
                 else
@@ -457,7 +304,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            /// \brief Call `fn(plugin_instance)` for the plugin implementing `filter` and return its result.
+            /// \brief Call `fn` with the hook of `filter` and return its result, false for an unknown filter.
             template<typename Fn>
             [[nodiscard]] bool with_plugin(const gpu_filter& filter, Fn&& fn)
             {
@@ -477,7 +324,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return result;
             }
 
-            /// \brief Call `fn(name, plugin)` for every plugin hook: the filters in registry order, then planepack.
+            /// \brief Call `fn(name, hook)` for every filter.
             template<typename Fn>
             void for_each_filter_plugin(Fn&& fn)
             {

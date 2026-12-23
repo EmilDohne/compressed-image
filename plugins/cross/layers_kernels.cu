@@ -1,263 +1,177 @@
+/*
+Prediction of the channels of a layer, e.g. a render pass, from the same channels of the beauty.
+
+A group consists of the same chunk of the three channels of the layer and of the beauty. Each channel of the layer is
+either stored as it is or as the difference to that of the beauty, computed like in cross_kernels.cu. The prediction
+within the colour group runs on the result, and the backward pass is that of cross_kernels.cu.
+
+The channels to predict are chosen by the cost of the group after the colour prediction. That is only possible between
+channels that are either both predicted from the beauty or both stored as they are.
+*/
+
+#include <cstddef>
 #include <cstdint>
 #include <cuda/std/array>
 #include <cuda_runtime.h>
 
-#include "common/segments.cuh"
+#include "common/launch.cuh"
+#include "common/prediction.cuh"
 
-// ##########################################################################
-// layers: cross-layer prediction of a render pass from the beauty (compiled into compressed_cross_plugin)
-//
-// A layer group is chunk k of a layer's R, G, B (e.g. VRayDiffuseFilter) and chunk k of the beauty's R, G, B. Each
-// member c is stored either as it is or as the wrap-around difference to the beauty's c, in the fmap domain for
-// floats (plain integers otherwise), chosen per member:
-//
-//   forward (in place, before cross-channel prediction):  M.c = ifmap(fmap(M.c) - fmap(c))
-//   backward: cross's backward kernel (the same addition), after cross-channel prediction is undone.
-//
-// The colour stage (plugins/cross) then runs on the result, so a member predicted from the beauty and a colour
-// sibling predicted from it give the parallelogram M.R - R - (M.G - G) where that is cheaper.
-//
-// The members' choice is made on the device from bit_length(zigzag(W-delta)) sums over every 16th row (like cross's
-// estimate): the 3 members raw, the 3 differences to the beauty, and the pairwise colour differences of both. `select`
-// takes, of the 8 member subsets, the one with the cheapest best star colour mode (colour pairs only between members
-// with the same choice), if it is at least `s_margin` cheaper than predicting nothing.
-// ##########################################################################
 
-namespace
+namespace layers
 {
-    constexpr size_t s_sample_rows = 16;
-    constexpr size_t s_fallback_width = 1024;
-    constexpr size_t s_sums = 12;
-    constexpr size_t s_table = 7;
-    /// A layer is only predicted for an estimated gain of at least 2% (cross-channel prediction uses 1%): a wrong
-    /// choice costs a decode dependency as well as bytes. 1024 mosaics, zstd_gpu: 0 and 2% gave the same bytes; 5%
-    /// was +0.1% on f16 but -2.7% on f32 (Monza effectsResult), 10% -5%.
+    using plugin::abi::layer_costs;
+    using plugin::abi::layer_group;
+    using plugin::abi::prediction_domain;
+
+    /// The prediction has to be estimated at least 2% smaller. This is more than for the prediction within a group as
+    /// the layer can only be decoded together with the beauty.
     constexpr double s_margin = 0.02;
+    /// What the colour prediction requires, see cross_kernels.cu.
+    constexpr double s_colour_ratio = 0.99;
 
-    template<typename U>
-    __device__ __forceinline__ U sign_mask()
-    {
-        return static_cast<U>(static_cast<U>(1) << (sizeof(U) * 8 - 1));
-    }
+    // ##########################################################################
+    // Kernels
+    // ##########################################################################
 
-    template<typename U, bool Float>
-    __device__ __forceinline__ U to_ordered(const U v)
-    {
-        if constexpr (Float)
-        {
-            return (v & sign_mask<U>()) ? static_cast<U>(~v) : static_cast<U>(v | sign_mask<U>());
-        }
-        else
-        {
-            return v;
-        }
-    }
-
-    template<typename U, bool Float>
-    __device__ __forceinline__ U from_ordered(const U v)
-    {
-        if constexpr (Float)
-        {
-            return (v & sign_mask<U>()) ? static_cast<U>(v & static_cast<U>(~sign_mask<U>())) : static_cast<U>(~v);
-        }
-        else
-        {
-            return v;
-        }
-    }
-
-    /// bit_length(zigzag(r)) for a residual r of U's width.
-    template<typename U>
-    __device__ __forceinline__ unsigned int folded_bits(const U r)
-    {
-        constexpr int bits = sizeof(U) * 8;
-        const uint32_t s = static_cast<uint32_t>(r) << (32 - bits);
-        const int32_t signed_r = static_cast<int32_t>(s) >> (32 - bits);
-        const uint32_t zz = (static_cast<uint32_t>(signed_r) << 1) ^ static_cast<uint32_t>(signed_r >> 31);
-        return 32 - __clz(zz);
-    }
-
-    /// Group g: the byte offsets of the layer's 3 chunks (0..2) and the beauty's (3..5), and their length in bytes.
-    struct group_view
-    {
-        const size_t* table;
-
-        __device__ __forceinline__ size_t offset(const size_t g, const int c) const
-        {
-            return table[g * s_table + static_cast<size_t>(c)];
-        }
-
-        __device__ __forceinline__ size_t length(const size_t g) const
-        {
-            return table[g * s_table + 6];
-        }
-    };
-
-    __device__ __forceinline__ size_t row_width(const size_t n, const size_t width)
-    {
-        const size_t w = width > 0 ? width : s_fallback_width;
-        return w <= n ? w : n;
-    }
-
-    /// sums[g * 12 + k]: k 0..2 the members raw, 3..5 minus the beauty, 6..8 the raw colour pairs (01, 02, 12),
-    /// 9..11 the colour pairs of the differences.
-    template<typename U, bool Float>
+    /// \brief Add up the costs of every group.
+    template<typename U, prediction_domain Domain>
     __global__ void estimate_kernel(
-        const uint8_t* __restrict__ base,
-        const group_view groups,
+        const std::byte* __restrict__ base,
+        const layer_group* __restrict__ groups,
         const size_t width,
-        unsigned long long* __restrict__ sums,
+        layer_costs* __restrict__ costs,
         const size_t first)
     {
         const size_t g = first + blockIdx.y;
-        const size_t n = groups.length(g) / sizeof(U);
-        const size_t w = row_width(n, width);
-        cuda::std::array<unsigned long long, s_sums> local{};
-        if (w > 1)
+        const plugin::sampled_rows samples(groups[g].length / sizeof(U), width);
+        const size_t t = plugin::thread_index();
+        // The members of layer_costs in their order.
+        cuda::std::array<unsigned long long, 12> local{};
+        if (t < samples.count)
         {
-            const size_t rows = (n / w + s_sample_rows - 1) / s_sample_rows;
-            const size_t items = rows * (w - 1);
-            const size_t t = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-            if (t < items)
+            const size_t i = samples.index(t);
+            cuda::std::array<U, 3> value{};
+            cuda::std::array<U, 3> left{};
+            // The same for the difference to the beauty.
+            cuda::std::array<U, 3> difference{};
+            cuda::std::array<U, 3> difference_left{};
+            for (int c = 0; c < 3; ++c)
             {
-                const size_t i = (t / (w - 1)) * s_sample_rows * w + 1 + t % (w - 1);
-                // Per member: the W-delta of the raw value (a) and of the difference to the beauty (d).
-                cuda::std::array<U, 3> a{};
-                cuda::std::array<U, 3> a_left{};
-                cuda::std::array<U, 3> d{};
-                cuda::std::array<U, 3> d_left{};
-                for (int c = 0; c < 3; ++c)
-                {
-                    const U* m = reinterpret_cast<const U*>(base + groups.offset(g, c));
-                    const U* r = reinterpret_cast<const U*>(base + groups.offset(g, c + 3));
-                    a[c] = to_ordered<U, Float>(m[i]);
-                    a_left[c] = to_ordered<U, Float>(m[i - 1]);
-                    d[c] = static_cast<U>(a[c] - to_ordered<U, Float>(r[i]));
-                    d_left[c] = static_cast<U>(a_left[c] - to_ordered<U, Float>(r[i - 1]));
-                    local[c] = folded_bits<U>(static_cast<U>(a[c] - a_left[c]));
-                    local[3 + c] = folded_bits<U>(static_cast<U>(d[c] - d_left[c]));
-                }
-                const cuda::std::array<cuda::std::array<int, 2>, 3> pairs{{{0, 1}, {0, 2}, {1, 2}}};
-                for (int p = 0; p < 3; ++p)
-                {
-                    const int x = pairs[p][0];
-                    const int y = pairs[p][1];
-                    local[6 + p] = folded_bits<U>(
-                        static_cast<U>(static_cast<U>(a[x] - a[y]) - static_cast<U>(a_left[x] - a_left[y])));
-                    local[9 + p] = folded_bits<U>(
-                        static_cast<U>(static_cast<U>(d[x] - d[y]) - static_cast<U>(d_left[x] - d_left[y])));
-                }
+                const U* channel = reinterpret_cast<const U*>(base + groups[g].channels[c]);
+                const U* beauty = reinterpret_cast<const U*>(base + groups[g].beauty[c]);
+                value[c] = plugin::to_ordered<U, Domain>(channel[i]);
+                left[c] = plugin::to_ordered<U, Domain>(channel[i - 1]);
+                difference[c] = static_cast<U>(value[c] - plugin::to_ordered<U, Domain>(beauty[i]));
+                difference_left[c] = static_cast<U>(left[c] - plugin::to_ordered<U, Domain>(beauty[i - 1]));
+                local[c] = plugin::folded_bits<U>(static_cast<U>(value[c] - left[c]));
+                local[3 + c] = plugin::folded_bits<U>(static_cast<U>(difference[c] - difference_left[c]));
+            }
+
+            const cuda::std::array<cuda::std::array<int, 2>, 3> pairs{{{0, 1}, {0, 2}, {1, 2}}};
+            for (int p = 0; p < 3; ++p)
+            {
+                const int x = pairs[p][0];
+                const int y = pairs[p][1];
+                local[6 + p] = plugin::folded_bits<U>(
+                    static_cast<U>(static_cast<U>(value[x] - value[y]) - static_cast<U>(left[x] - left[y])));
+                local[9 + p] = plugin::folded_bits<U>(static_cast<U>(
+                    static_cast<U>(difference[x] - difference[y]) -
+                    static_cast<U>(difference_left[x] - difference_left[y])));
             }
         }
-        for (size_t k = 0; k < s_sums; ++k)
-        {
-            unsigned long long v = local[k];
-            for (int offset = 16; offset > 0; offset /= 2)
-            {
-                v += __shfl_down_sync(0xffffffffu, v, offset);
-            }
-            if ((threadIdx.x & 31) == 0 && v != 0)
-            {
-                atomicAdd(&sums[g * s_sums + k], v);
-            }
-        }
+
+        static_assert(sizeof(layer_costs) == sizeof(local));
+        plugin::add_costs(local, costs[g].channels);
     }
 
-    __device__ __forceinline__ int pair_index(const int i, const int j)
-    {
-        // (0,1) -> 0, (0,2) -> 1, (1,2) -> 2
-        const int lo = i < j ? i : j;
-        const int hi = i < j ? j : i;
-        return lo + hi - 1;
-    }
-
-    /// The cost of the cheapest star colour mode (each child predicts from a raw sibling) of members whose choice is
-    /// `pattern` (bit c set: member c minus the beauty), with cross's 1% margin over all raw.
-    __device__ double colour_cost(const unsigned long long* s, const int pattern)
+    /// \brief The cost of a layer after the colour prediction.
+    ///
+    /// \param costs     The costs of the group.
+    /// \param predicted Bit c is set if the channel c is predicted from the beauty.
+    __device__ double colour_cost(const layer_costs& costs, const int predicted)
     {
         cuda::std::array<unsigned long long, 3> single{};
         for (int c = 0; c < 3; ++c)
         {
-            single[c] = (pattern >> c & 1) ? s[3 + c] : s[c];
+            single[c] = (predicted >> c & 1) ? costs.to_beauty[c] : costs.channels[c];
         }
+
         const unsigned long long none = single[0] + single[1] + single[2];
         unsigned long long best = none;
-        for (int combo = 1; combo < 27; ++combo)
+        for (int combination = 1; combination < plugin::s_parent_combinations; ++combination)
         {
-            cuda::std::array<int, 3> p{};
-            int rest = combo;
-            for (int c = 0; c < 3; ++c)
-            {
-                const int choice = rest % 3;
-                rest /= 3;
-                p[c] = choice == 0 ? -1 : (c + choice) % 3;
-            }
+            const auto p = plugin::decode_parents(combination);
             bool valid = true;
-            unsigned long long cost = 0;
+            unsigned long long sum = 0;
             for (int c = 0; c < 3; ++c)
             {
                 if (p[c] < 0)
                 {
-                    cost += single[c];
+                    sum += single[c];
                     continue;
                 }
-                const bool same = (pattern >> c & 1) == (pattern >> p[c] & 1);
+                const bool same = (predicted >> c & 1) == (predicted >> p[c] & 1);
                 valid = valid && p[p[c]] < 0 && same;
-                cost += (pattern >> c & 1) ? s[9 + pair_index(c, p[c])] : s[6 + pair_index(c, p[c])];
+                const int pair = plugin::pair_index(c, p[c]);
+                sum += (predicted >> c & 1) ? costs.to_beauty_differences[pair] : costs.differences[pair];
             }
-            if (valid && cost < best)
+            if (valid && sum < best)
             {
-                best = cost;
+                best = sum;
             }
         }
-        return static_cast<double>(best) < 0.99 * static_cast<double>(none) ? static_cast<double>(best)
-                                                                            : static_cast<double>(none);
+
+        if (static_cast<double>(best) < s_colour_ratio * static_cast<double>(none))
+        {
+            return static_cast<double>(best);
+        }
+        return static_cast<double>(none);
     }
 
-    __global__ void select_kernel(
-        const unsigned long long* __restrict__ sums,
-        int8_t* __restrict__ flags,
-        const size_t count)
+    /// \brief Choose the channels to predict, one group per thread.
+    __global__ void select_kernel(const layer_costs* __restrict__ costs, int8_t* __restrict__ flags, const size_t count)
     {
-        const size_t g = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+        const size_t g = plugin::thread_index();
         if (g >= count)
         {
             return;
         }
-        const unsigned long long* s = sums + g * s_sums;
-        const double unpredicted = colour_cost(s, 0);
+
+        const double unpredicted = colour_cost(costs[g], 0);
         double best = unpredicted;
-        int best_pattern = 0;
-        for (int pattern = 1; pattern < 8; ++pattern)
+        int best_predicted = 0;
+        for (int predicted = 1; predicted < 8; ++predicted)
         {
-            const double cost = colour_cost(s, pattern);
+            const double cost = colour_cost(costs[g], predicted);
             if (cost < best)
             {
                 best = cost;
-                best_pattern = pattern;
+                best_predicted = predicted;
             }
         }
         if (best >= (1.0 - s_margin) * unpredicted)
         {
-            best_pattern = 0;
+            best_predicted = 0;
         }
         for (int c = 0; c < 3; ++c)
         {
-            flags[g * 3 + static_cast<size_t>(c)] = static_cast<int8_t>(best_pattern >> c & 1);
+            flags[g * 3 + static_cast<size_t>(c)] = static_cast<int8_t>(best_predicted >> c & 1);
         }
     }
 
-    template<typename U, bool Float>
+    /// \brief Replace every channel whose flag is set by the difference to the beauty.
+    template<typename U, prediction_domain Domain>
     __global__ void forward_kernel(
-        uint8_t* __restrict__ base,
-        const group_view groups,
+        std::byte* __restrict__ base,
+        const layer_group* __restrict__ groups,
         const int8_t* __restrict__ flags,
         const size_t first)
     {
         const size_t g = first + blockIdx.y;
         const int8_t* f = flags + g * 3;
-        const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-        if ((f[0] | f[1] | f[2]) == 0 || i >= groups.length(g) / sizeof(U))
+        const size_t i = plugin::thread_index();
+        if ((f[0] | f[1] | f[2]) == 0 || i >= groups[g].length / sizeof(U))
         {
             return;
         }
@@ -265,151 +179,118 @@ namespace
         {
             if (f[c] != 0)
             {
-                U* m = reinterpret_cast<U*>(base + groups.offset(g, c));
-                const U* r = reinterpret_cast<const U*>(base + groups.offset(g, c + 3));
-                m[i] = from_ordered<U, Float>(static_cast<U>(to_ordered<U, Float>(m[i]) - to_ordered<U, Float>(r[i])));
+                U* channel = reinterpret_cast<U*>(base + groups[g].channels[c]);
+                const U* beauty = reinterpret_cast<const U*>(base + groups[g].beauty[c]);
+                channel[i] = plugin::from_ordered<U, Domain>(static_cast<U>(
+                    plugin::to_ordered<U, Domain>(channel[i]) - plugin::to_ordered<U, Domain>(beauty[i])));
             }
         }
     }
 
-    constexpr size_t s_threads = 256;
+    // ##########################################################################
+    // Launch
+    // ##########################################################################
 
-    template<typename U, bool Float>
-    cudaError_t launch(
-        const bool estimate,
-        uint8_t* base,
-        const size_t* table,
-        const int8_t* flags,
-        const size_t count,
-        const size_t max_length,
-        const size_t width,
-        unsigned long long* sums,
-        cudaStream_t stream)
+    /// \brief Call `fn.operator()<U, Domain>()` for an element size and domain.
+    ///
+    /// \throws plugin::error if the domain is not supported or does not support the size.
+    template<typename Fn>
+    void dispatch(const prediction_domain domain, const size_t typesize, Fn&& fn)
     {
-        const size_t n = max_length / sizeof(U);
-        return plugin::for_each_slice(
-            count,
-            [&](const size_t first, const unsigned int slice)
+        switch (domain)
+        {
+        case prediction_domain::integer:
+            plugin::dispatch<uint8_t, uint16_t, uint32_t>(
+                typesize,
+                [&]<typename U>() { fn.template operator()<U, prediction_domain::integer>(); });
+            break;
+        case prediction_domain::fmap:
+            plugin::dispatch<uint16_t, uint32_t>(
+                typesize,
+                [&]<typename U>() { fn.template operator()<U, prediction_domain::fmap>(); });
+            break;
+        default:
+            throw plugin::error(cudaErrorInvalidValue);
+        }
+    }
+
+    template<typename U, prediction_domain Domain>
+    void launch_estimate(const plugin::abi::group_batch<layer_group>& batch, layer_costs* costs)
+    {
+        plugin::for_each_slice(
+            batch.count,
+            plugin::blocks_for(plugin::sampled_rows::max_count(batch.max_length / sizeof(U), batch.width)),
+            [&](const dim3& grid, const size_t first)
             {
-                if (estimate)
-                {
-                    const size_t w = width > 0 ? width : s_fallback_width;
-                    const size_t items = (n / (w > 1 ? w : 1) / s_sample_rows + 1) * w;
-                    estimate_kernel<U, Float>
-                        <<<dim3(plugin::blocks_for(items, s_threads), slice), s_threads, 0, stream>>>(
-                            base,
-                            group_view{table},
-                            width,
-                            sums,
-                            first);
-                }
-                else
-                {
-                    forward_kernel<U, Float><<<dim3(plugin::blocks_for(n, s_threads), slice), s_threads, 0, stream>>>(
-                        base,
-                        group_view{table},
-                        flags,
-                        first);
-                }
+                estimate_kernel<U, Domain>
+                    <<<grid, plugin::s_threads, 0, batch.stream>>>(batch.base, batch.groups, batch.width, costs, first);
             });
     }
 
-    cudaError_t dispatch(
-        const bool estimate,
-        uint8_t* base,
-        const size_t* table,
-        const int8_t* flags,
-        const size_t count,
-        const size_t max_length,
-        const size_t width,
-        const size_t typesize,
-        const int is_float,
-        unsigned long long* sums,
-        cudaStream_t stream)
+    template<typename U, prediction_domain Domain>
+    void launch_forward(const plugin::abi::group_batch<layer_group>& batch, const int8_t* flags)
     {
-        if (count == 0)
-        {
-            return cudaSuccess;
-        }
-        if (is_float != 0)
-        {
-            switch (typesize)
+        plugin::for_each_slice(
+            batch.count,
+            plugin::blocks_for(batch.max_length / sizeof(U)),
+            [&](const dim3& grid, const size_t first)
             {
-            case 2:
-                return launch<uint16_t, true>(estimate, base, table, flags, count, max_length, width, sums, stream);
-            case 4:
-                return launch<uint32_t, true>(estimate, base, table, flags, count, max_length, width, sums, stream);
-            default:
-                return cudaErrorInvalidValue;
-            }
-        }
-        switch (typesize)
-        {
-        case 1:
-            return launch<uint8_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
-        case 2:
-            return launch<uint16_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
-        case 4:
-            return launch<uint32_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
-        default:
-            return cudaErrorInvalidValue;
-        }
+                forward_kernel<U, Domain>
+                    <<<grid, plugin::s_threads, 0, batch.stream>>>(batch.base, batch.groups, flags, first);
+            });
     }
-} // namespace
+} // namespace layers
+
 
 extern "C"
 {
-    /// Add the 12 cost estimates of every layer group to `d_sums` (12 per group, zeroed by the caller). `d_groups`
-    /// holds 7 size_t per group: the byte offsets in `d_base` of the layer's 3 chunks, then of the beauty's 3, then
-    /// their length in bytes. `width` is the row width in elements (0: rows of 1024).
+    /// Add the costs of every group to `costs`, which has to be zero before the call.
     PLUGIN_EXPORT cudaError_t run_layers_estimate(
-        const uint8_t* d_base,
-        const size_t* d_groups,
-        size_t count,
-        size_t max_length,
-        size_t width,
-        size_t typesize,
-        int is_float,
-        unsigned long long* d_sums,
-        cudaStream_t stream)
+        const plugin::abi::group_batch<plugin::abi::layer_group>& batch,
+        plugin::abi::layer_costs* costs)
     {
-        return dispatch(
-            true,
-            const_cast<uint8_t*>(d_base),
-            d_groups,
-            nullptr,
-            count,
-            max_length,
-            width,
-            typesize,
-            is_float,
-            d_sums,
-            stream);
+        return plugin::guarded(
+            [&]
+            {
+                layers::dispatch(
+                    batch.domain,
+                    batch.typesize,
+                    [&]<typename U, plugin::abi::prediction_domain Domain>()
+                    { layers::launch_estimate<U, Domain>(batch, costs); });
+            });
     }
 
-    /// Write the choice of every layer group's 3 members to `d_flags` (3 per group: 1 = minus the beauty, 0 = as is).
+    /// Write three flags per group, which are 1 for a channel to predict from the beauty and 0 for the others.
+    PLUGIN_EXPORT cudaError_t run_layers_select(
+        const plugin::abi::layer_costs* costs,
+        int8_t* flags,
+        const size_t count,
+        const cudaStream_t stream)
+    {
+        return plugin::guarded(
+            [&]
+            {
+                if (count == 0)
+                {
+                    return;
+                }
+                layers::select_kernel<<<plugin::blocks_for(count), plugin::s_threads, 0, stream>>>(costs, flags, count);
+                plugin::check(cudaGetLastError());
+            });
+    }
+
+    /// Replace the chunks whose flag is set by the difference to the beauty.
     PLUGIN_EXPORT cudaError_t
-    run_layers_select(const unsigned long long* d_sums, int8_t* d_flags, size_t count, cudaStream_t stream)
+    run_layers_forward(const plugin::abi::group_batch<plugin::abi::layer_group>& batch, const int8_t* flags)
     {
-        if (count == 0)
-        {
-            return cudaSuccess;
-        }
-        select_kernel<<<plugin::blocks_for(count, s_threads), s_threads, 0, stream>>>(d_sums, d_flags, count);
-        return cudaGetLastError();
-    }
-
-    /// Replace every flagged member in place by its difference to the beauty's (see the top of the file).
-    PLUGIN_EXPORT cudaError_t run_layers_forward(
-        uint8_t* d_base,
-        const size_t* d_groups,
-        const int8_t* d_flags,
-        size_t count,
-        size_t max_length,
-        size_t typesize,
-        int is_float,
-        cudaStream_t stream)
-    {
-        return dispatch(false, d_base, d_groups, d_flags, count, max_length, 0, typesize, is_float, nullptr, stream);
+        return plugin::guarded(
+            [&]
+            {
+                layers::dispatch(
+                    batch.domain,
+                    batch.typesize,
+                    [&]<typename U, plugin::abi::prediction_domain Domain>()
+                    { layers::launch_forward<U, Domain>(batch, flags); });
+            });
     }
 }

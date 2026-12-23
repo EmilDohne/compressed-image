@@ -159,9 +159,7 @@ std::shared_ptr<compressed::image<T>> cached_compressed(const std::filesystem::p
 /// a 16 GB card; those are skipped instead of failing the run.
 bool fits_on_device(const size_t bytes)
 {
-    size_t free_bytes = 0;
-    size_t total_bytes = 0;
-    compressed::cuda::cuda_api::instance().mem_get_info(free_bytes, total_bytes);
+    const auto [free_bytes, total_bytes] = compressed::cuda::memory_info();
     return bytes + (size_t{3} << 30) <= free_bytes;
 }
 

@@ -838,14 +838,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 const size_t eager = this->eager_levels();
                 // One launch per level (and reduction kind): a level reads the one before it.
-                std::vector<std::vector<std::pair<size_t, cuda::reduce_segment>>> levels(eager);
+                std::vector<std::vector<std::pair<size_t, cuda::abi::reduce_segment>>> levels(eager);
                 for (const auto& ref : chunks)
                 {
                     const region rect = this->chunk_rect(ref.chunk);
                     T value = ref.constant;
                     for (size_t level = 0; level < eager; ++level)
                     {
-                        cuda::reduce_segment segment = this->segment(ref.channel, level, rect);
+                        cuda::abi::reduce_segment segment = this->segment(ref.channel, level, rect);
                         if (ref.device == nullptr)
                         {
                             // A constant chunk never reaches the device: its level pixels are its value reduced on the
@@ -882,7 +882,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 const region whole{.x = 0, .y = 0, .width = m_width, .height = m_height};
                 for (size_t level = this->eager_levels(); level < m_shifts.size(); ++level)
                 {
-                    std::vector<std::pair<size_t, cuda::reduce_segment>> segments;
+                    std::vector<std::pair<size_t, cuda::abi::reduce_segment>> segments;
                     for (size_t channel = 0; channel < m_planes.size(); ++channel)
                     {
                         segments.emplace_back(channel, this->segment(channel, level, whole));
@@ -941,12 +941,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
             /// The segment writing the pixels of level `level` of `channel` that `rect` (full resolution) covers,
             /// reading the level before it (the caller swaps in the chunk itself as the source of level 0).
-            [[nodiscard]] cuda::reduce_segment segment(const size_t channel, const size_t level, const region& rect)
-                const
+            [[nodiscard]] cuda::abi::reduce_segment segment(
+                const size_t channel,
+                const size_t level,
+                const region& rect) const
             {
                 const size_t shift = m_shifts[level];
                 const size_t source_shift = shift - 2;
-                cuda::reduce_segment segment;
+                cuda::abi::reduce_segment segment;
                 if (level > 0)
                 {
                     segment.src = m_planes[channel][level - 1].get();
@@ -964,16 +966,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// One reduce launch per reduction kind over (channel, segment) pairs.
-            void launch(const std::span<const std::pair<size_t, cuda::reduce_segment>> segments) const
+            void launch(const std::span<const std::pair<size_t, cuda::abi::reduce_segment>> segments) const
             {
-                std::array<std::vector<cuda::reduce_segment>, 2> by_kind;
+                std::array<std::vector<cuda::abi::reduce_segment>, 2> by_kind;
                 for (const auto& [channel, segment] : segments)
                 {
                     by_kind[m_methods[channel] == enums::reduction::nearest ? 1 : 0].push_back(segment);
                 }
-                constexpr auto box = std::is_integral_v<T> ? cuda::reduce_kind::box_uint : cuda::reduce_kind::box_float;
+                constexpr auto box =
+                    std::is_integral_v<T> ? cuda::abi::reduce_kind::box_uint : cuda::abi::reduce_kind::box_float;
                 cuda::reduce::instance().reduce4(by_kind[0], box, sizeof(T));
-                cuda::reduce::instance().reduce4(by_kind[1], cuda::reduce_kind::nearest, sizeof(T));
+                cuda::reduce::instance().reduce4(by_kind[1], cuda::abi::reduce_kind::nearest, sizeof(T));
             }
 
             size_t m_width;

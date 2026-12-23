@@ -178,13 +178,10 @@ TEST_CASE("hilbert walks every tile shape up to 127 x 127 along the generalized 
         REQUIRE(
             compressed::cuda::detail::apply_filter(
                 compressed::cuda::gpu_filter{compressed::cuda::enums::filter::hilbert},
-                true,
-                reinterpret_cast<const uint8_t*>(in.get()),
-                reinterpret_cast<uint8_t*>(out.get()),
-                table,
-                sizeof(uint32_t),
-                w,
-                cudaStreamPerThread));
+                compressed::cuda::detail::direction::forward,
+                in.get(),
+                out.get(),
+                compressed::cuda::detail::pipeline_context{table, sizeof(uint32_t), w, cudaStreamPerThread}));
         compressed::cuda::cuda_api::instance().stream_synchronize(cudaStreamPerThread);
         const auto bytes = download(out.get(), total);
         for (size_t s = 0; s < offsets.size(); ++s)
@@ -241,13 +238,18 @@ TEST_CASE("hilbert permutes multi-tile chunks like the reference and round-trips
             auto b = compressed::cuda::make_device_buffer<std::byte>(bytes);
             compressed::cuda::cuda_api::instance().memcpy(a.get(), input.data(), bytes, cudaMemcpyHostToDevice);
             const compressed::cuda::segment_table one({0}, {bytes});
-            plugin.forward_segments(
-                reinterpret_cast<const uint8_t*>(a.get()),
-                reinterpret_cast<uint8_t*>(b.get()),
-                one.device(),
-                typesize,
-                width,
-                cudaStreamPerThread);
+            const auto batch = [&](const std::byte* from, std::byte* to)
+            {
+                return compressed::cuda::abi::filter_batch{
+                    .input = from,
+                    .output = to,
+                    .segments = one.device(),
+                    .typesize = typesize,
+                    .row_stride = width,
+                    .stream = cudaStreamPerThread,
+                };
+            };
+            plugin.forward(batch(a.get(), b.get()));
             compressed::cuda::cuda_api::instance().stream_synchronize(cudaStreamPerThread);
             const auto forward = download(b.get(), bytes);
             bool gathered = true;
@@ -257,13 +259,7 @@ TEST_CASE("hilbert permutes multi-tile chunks like the reference and round-trips
                     std::memcmp(forward.data() + k * typesize, input.data() + order[k] * typesize, typesize) == 0;
             }
             CHECK(gathered);
-            plugin.backward_segments(
-                reinterpret_cast<const uint8_t*>(b.get()),
-                reinterpret_cast<uint8_t*>(a.get()),
-                one.device(),
-                typesize,
-                width,
-                cudaStreamPerThread);
+            plugin.backward(batch(b.get(), a.get()));
             compressed::cuda::cuda_api::instance().stream_synchronize(cudaStreamPerThread);
             CHECK(download(a.get(), bytes) == input);
         }

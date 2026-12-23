@@ -34,7 +34,16 @@ pinned_staging
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "compressed/cuda/hooks/cuda_hook.h"
 #include "compressed/macros.h"
@@ -51,16 +60,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 void operator()(void* ptr) const noexcept
                 {
-                    if (ptr)
+                    try
                     {
-                        try
-                        {
-                            cuda_api::instance().free(ptr);
-                        }
-                        catch (...)
-                        {
-                            // suppress exceptions in destructors
-                        }
+                        cuda_api::instance().free(ptr);
+                    }
+                    catch (...)
+                    {
+                        // Suppress exceptions in destructors.
                     }
                 }
             };
@@ -72,16 +78,29 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 void operator()(void* ptr) const noexcept
                 {
-                    if (ptr)
+                    try
                     {
-                        try
-                        {
-                            cuda_api::instance().free_async(ptr, stream);
-                        }
-                        catch (...)
-                        {
-                            // suppress exceptions in destructors
-                        }
+                        cuda_api::instance().free_async(ptr, stream);
+                    }
+                    catch (...)
+                    {
+                        // Suppress exceptions in destructors.
+                    }
+                }
+            };
+
+            /// \brief Undoes the registration of host memory, which itself is owned by someone else.
+            struct host_unregister
+            {
+                void operator()(void* ptr) const noexcept
+                {
+                    try
+                    {
+                        cuda_api::instance().host_unregister(ptr);
+                    }
+                    catch (...)
+                    {
+                        // Suppress exceptions in destructors.
                     }
                 }
             };
@@ -90,16 +109,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 void operator()(void* ptr) const noexcept
                 {
-                    if (ptr)
+                    try
                     {
-                        try
-                        {
-                            cuda_api::instance().free_host(ptr);
-                        }
-                        catch (...)
-                        {
-                            // suppress exceptions in destructors
-                        }
+                        cuda_api::instance().free_host(ptr);
+                    }
+                    catch (...)
+                    {
+                        // Suppress exceptions in destructors.
                     }
                 }
             };
@@ -111,65 +127,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// Automatically pins the cpu-memory for gpu-operations. The `scoped_host_pinner` holds a thin view over the
         /// registered memory, meaning it is not valid for the `scoped_host_pinner` to exceed the lifespan of the held
         /// memory.
-        struct scoped_host_pinner
+        class scoped_host_pinner
         {
-            void* ptr = nullptr;
-            size_t bytes = 0;
-
-            scoped_host_pinner(void* p, const size_t b, const unsigned int flags = cudaHostRegisterDefault)
-                : ptr(p)
-                , bytes(b)
+        public:
+            scoped_host_pinner(void* ptr, const size_t bytes, const unsigned int flags = cudaHostRegisterDefault)
             {
                 if (ptr && bytes > 0)
                 {
                     cuda_api::instance().host_register(ptr, bytes, flags);
+                    m_registered.reset(ptr);
                 }
             }
 
-            ~scoped_host_pinner() noexcept
-            {
-                if (ptr && bytes > 0)
-                {
-                    try
-                    {
-                        cuda_api::instance().host_unregister(ptr);
-                    }
-                    catch (...)
-                    {
-                        // Suppress exceptions inside destructors during unwinding
-                    }
-                }
-            }
-
-            // The scoped_host_pinner is move-only to ensure we don't deregister the same memory multiple times.
-            scoped_host_pinner(const scoped_host_pinner&) = delete;
-            scoped_host_pinner& operator=(const scoped_host_pinner&) = delete;
-
-            scoped_host_pinner(scoped_host_pinner&& other) noexcept
-                : ptr(std::exchange(other.ptr, nullptr))
-                , bytes(std::exchange(other.bytes, 0))
-            {
-            }
-
-            scoped_host_pinner& operator=(scoped_host_pinner&& other) noexcept
-            {
-                if (this != &other)
-                {
-                    if (ptr && bytes > 0)
-                    {
-                        try
-                        {
-                            cuda_api::instance().host_unregister(ptr);
-                        }
-                        catch (...)
-                        {
-                        }
-                    }
-                    ptr = std::exchange(other.ptr, nullptr);
-                    bytes = std::exchange(other.bytes, 0);
-                }
-                return *this;
-            }
+        private:
+            std::unique_ptr<void, detail::host_unregister> m_registered;
         };
 
         // ##########################################################################
@@ -220,7 +191,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         template<typename T>
         using cuda_device_ptr_async = std::unique_ptr<T, detail::device_deleter_async>;
 
-        /// \brief RAII wrapper around a gpu memory buffer allocated using synchronous APIs.
+        /// \brief RAII wrapper around a gpu memory buffer allocated using asynchronous APIs.
         template<typename T>
         struct cuda_device_buffer_async
         {
@@ -232,29 +203,20 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// \brief Generate a device buffer (using asynchronous memory ops) from a host buffer copying the data.
             ///
             /// \param buffer The buffer to use as a size reference and to generate the device pointer from
-            static cuda_device_buffer_async from_host(std::span<const T> buffer)
+            /// \param stream The stream to allocate and copy on.
+            static cuda_device_buffer_async from_host(
+                std::span<const T> buffer,
+                const cudaStream_t stream = cudaStreamPerThread)
             {
                 _COMPRESSED_PROFILE_FUNCTION();
-                void* raw = nullptr;
-
-                cuda_api::instance().malloc_async(raw, buffer.size() * sizeof(T), cudaStreamPerThread);
-
-                auto gpu_buffer = cuda_device_buffer_async<T>{
-                    cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{cudaStreamPerThread}),
-                    buffer.size()};
-
+                auto gpu_buffer = cuda_device_buffer_async::allocate(buffer.size(), stream);
                 cuda_api::instance().memcpy_async(
-                    static_cast<void*>(gpu_buffer.data.get()),
+                    gpu_buffer.get_raw(),
                     buffer.data(),
                     gpu_buffer.bytes(),
-                    cudaMemcpyHostToDevice);
-
+                    cudaMemcpyHostToDevice,
+                    stream);
                 return gpu_buffer;
-            }
-
-            static cuda_device_buffer_async from_host(std::vector<T>& buffer)
-            {
-                return cuda_device_buffer_async::from_host(std::span<T>(buffer.begin(), buffer.end()));
             }
 
             /// \brief Allocate an independent device buffer of the same size and copy this one into it.
@@ -268,23 +230,16 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     return cuda_device_buffer_async{};
                 }
 
-                void* raw = nullptr;
-                cuda_api::instance().malloc_async(raw, this->bytes(), cudaStreamPerThread);
-
-                auto copy = cuda_device_buffer_async<T>{
-                    cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{cudaStreamPerThread}),
-                    this->size};
-
+                auto copy = cuda_device_buffer_async::allocate(this->size, cudaStreamPerThread);
                 cuda_api::instance()
                     .memcpy_async(copy.get_raw(), this->get_raw(), this->bytes(), cudaMemcpyDeviceToDevice);
-
                 return copy;
             }
 
-            /// \brief memcpy the gpu buffer into `buffer`.
+            /// \brief memcpy the gpu buffer into `buffer`, which holds the data once `stream` was synchronized.
             ///
             /// \throws std::invalid_argument if the size of `buffer` does not match the size of the gpu buffer.
-            void to_host(std::span<T> buffer)
+            void to_host(std::span<T> buffer, const cudaStream_t stream = cudaStreamPerThread) const
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 if (buffer.size() != this->size)
@@ -292,23 +247,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     throw std::invalid_argument(
                         std::format(
                             "Cuda: Invalid buffer passed to `to_host` function. Expected exactly {} elements but "
-                            "instead"
-                            " got {}.",
+                            "instead got {}.",
                             this->size,
                             buffer.size()));
                 }
 
-                cuda_api::instance().memcpy_async(
-                    static_cast<void*>(buffer.data()),
-                    this->get_raw(),
-                    this->size * sizeof(T),
-                    cudaMemcpyDeviceToHost);
+                cuda_api::instance()
+                    .memcpy_async(buffer.data(), this->get_raw(), this->bytes(), cudaMemcpyDeviceToHost, stream);
             }
 
-            /// \brief allocate and memcpy the compressed data back to the host.
-            NAMESPACE_COMPRESSED_IMAGE::util::default_init_vector<T> to_host()
+            /// \brief Allocate a host buffer and memcpy the gpu buffer into it (see the overload above).
+            [[nodiscard]] NAMESPACE_COMPRESSED_IMAGE::util::default_init_vector<T> to_host() const
             {
-                util::default_init_vector<T> buffer(this->size);
+                NAMESPACE_COMPRESSED_IMAGE::util::default_init_vector<T> buffer(this->size);
                 this->to_host(std::span<T>(buffer.begin(), buffer.end()));
                 return buffer;
             }
@@ -333,6 +284,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] size_t bytes() const noexcept
             {
                 return this->size * sizeof(T);
+            }
+
+        private:
+            static cuda_device_buffer_async allocate(const size_t count, const cudaStream_t stream)
+            {
+                void* raw = cuda_api::instance().malloc_async(count * sizeof(T), stream);
+                return {cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{stream}), count};
             }
         };
 
@@ -463,9 +421,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         template<typename T = void>
         inline cuda_device_ptr<T> make_device_mem(size_t count)
         {
-            void* raw = nullptr;
-            cuda_api::instance().malloc(raw, count * sizeof(T));
-            return cuda_device_ptr<T>(static_cast<T*>(raw));
+            return cuda_device_ptr<T>(static_cast<T*>(cuda_api::instance().malloc(count * sizeof(T))));
         }
 
         template<typename T = void>
@@ -479,9 +435,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         template<typename T = void>
         inline cuda_device_ptr_async<T> make_device_mem_async(size_t count, cudaStream_t stream = cudaStreamPerThread)
         {
-            void* raw = nullptr;
-            cuda_api::instance().malloc_async(raw, count * sizeof(T), stream);
-            return cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{stream});
+            return cuda_device_ptr_async<T>(
+                static_cast<T*>(cuda_api::instance().malloc_async(count * sizeof(T), stream)),
+                detail::device_deleter_async{stream});
         }
 
         template<typename T = void>
@@ -497,10 +453,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         template<typename T = void>
         inline cuda_host_ptr<T> make_host_mem(size_t count)
         {
-            void* raw = nullptr;
-            cuda_api::instance().malloc_host(raw, count * sizeof(T));
-            return cuda_host_ptr<T>(static_cast<T*>(raw));
+            return cuda_host_ptr<T>(static_cast<T*>(cuda_api::instance().malloc_host(count * sizeof(T))));
         }
+
+        /// \brief The most batches in flight per device (see gpu_settings::lanes).
+        inline constexpr size_t s_max_lanes = 4;
 
         /// \brief Tuning of the gpu path: the batches in flight and the batch and staging sizes.
         ///
@@ -538,6 +495,23 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
+            /// The devices with staging slots and lanes of their own. Beyond that devices share them.
+            inline constexpr size_t s_max_devices = 16;
+
+            /// \brief One T per lane and device.
+            template<typename T>
+            class per_lane
+            {
+            public:
+                [[nodiscard]] T& at(const int device, const size_t lane) noexcept
+                {
+                    return m_values[static_cast<size_t>(device) % s_max_devices][lane % s_max_lanes];
+                }
+
+            private:
+                std::array<std::array<T, s_max_lanes>, s_max_devices> m_values{};
+            };
+
             struct gpu_settings_state
             {
                 std::mutex mutex;
@@ -549,6 +523,23 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 static gpu_settings_state state;
                 return state;
+            }
+
+            /// \brief The size of a page of host memory in bytes.
+            [[nodiscard]] inline size_t host_page_bytes() noexcept
+            {
+                static const size_t page_bytes = []
+                {
+#if defined(_WIN32)
+                    SYSTEM_INFO info{};
+                    GetSystemInfo(&info);
+                    return static_cast<size_t>(info.dwPageSize);
+#else
+                    const long bytes = sysconf(_SC_PAGESIZE);
+                    return bytes > 0 ? static_cast<size_t>(bytes) : size_t{4096};
+#endif
+                }();
+                return page_bytes;
             }
 
             /// The staging size for new staging slots, which fixes it (the slots are never freed).
@@ -575,10 +566,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         ///         once the staging slots exist.
         inline void set_gpu_settings(const gpu_settings& settings)
         {
-            if (settings.lanes < 1 || settings.lanes > 4)
+            if (settings.lanes < 1 || settings.lanes > s_max_lanes)
             {
                 throw std::invalid_argument(
-                    std::format("gpu_settings: lanes must be between 1 and 4, got {}.", settings.lanes));
+                    std::format("gpu_settings: lanes must be between 1 and {}, got {}.", s_max_lanes, settings.lanes));
             }
             if (settings.compress_batch_bytes == size_t{0} || settings.decompress_batch_bytes == 0 ||
                 settings.staging_bytes == 0)
@@ -611,8 +602,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// Callers hold that lane's mutex, so creation and use never race for the same instance.
             static pinned_staging& for_lane(const int device, const size_t lane)
             {
-                static std::array<std::array<pinned_staging*, 4>, 16> instances{};
-                auto& instance = instances[static_cast<size_t>(device) % 16][lane % 4];
+                static detail::per_lane<pinned_staging*> instances;
+                auto& instance = instances.at(device, lane);
                 if (!instance)
                 {
                     instance = new pinned_staging();
@@ -663,15 +654,14 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 std::span<const piece> pieces,
                 cudaStream_t stream)
             {
-                auto& api = cuda_api::instance();
-                size_t first = 0; // first piece that may still overlap the current window
+                size_t first = 0; // The first piece that may still overlap the current window
                 std::vector<copy_task> tasks;
 
                 for (size_t window = 0; window < total_bytes; window += m_slot_bytes)
                 {
                     const size_t window_end = std::min(window + m_slot_bytes, total_bytes);
                     auto& slot = m_slots[m_next++ % m_slots.size()];
-                    api.event_synchronize(slot.drained); // its previous upload has left the slot
+                    slot.drained.synchronize(); // Its previous upload has left the slot.
                     tasks.clear();
                     size_t used = 0;
                     for (size_t i = first; i < pieces.size() && pieces[i].offset < window_end; ++i)
@@ -686,7 +676,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         if (pieces[i].layout.row_bytes == 0)
                         {
                             this->split_task(
-                                slot.data + (begin - window),
+                                slot.data.get() + (begin - window),
                                 pieces[i].data + (begin - pieces[i].offset),
                                 end - begin,
                                 tasks);
@@ -694,7 +684,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         else
                         {
                             this->split_task_2d(
-                                slot.data + (begin - window),
+                                slot.data.get() + (begin - window),
                                 pieces[i].data,
                                 pieces[i].layout,
                                 begin - pieces[i].offset,
@@ -713,8 +703,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         continue;
                     }
                     this->run_tasks(tasks);
-                    api.memcpy_async(device_base + window, slot.data, used, cudaMemcpyHostToDevice, stream);
-                    api.event_record(slot.drained, stream);
+                    cuda_api::instance()
+                        .memcpy_async(device_base + window, slot.data.get(), used, cudaMemcpyHostToDevice, stream);
+                    slot.drained.record(stream);
                 }
             }
 
@@ -729,27 +720,26 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 std::span<const out_piece> pieces,
                 cudaStream_t stream)
             {
-                auto& api = cuda_api::instance();
                 const size_t windows = (total_bytes + m_slot_bytes - 1) / m_slot_bytes;
                 auto enqueue = [&](const size_t w)
                 {
                     auto& slot = m_slots[w % m_slots.size()];
                     const size_t begin = w * m_slot_bytes;
-                    api.memcpy_async(
-                        slot.data,
+                    cuda_api::instance().memcpy_async(
+                        slot.data.get(),
                         device_base + begin,
                         std::min(m_slot_bytes, total_bytes - begin),
                         cudaMemcpyDeviceToHost,
                         stream);
-                    api.event_record(slot.drained, stream);
+                    slot.drained.record(stream);
                 };
                 for (size_t w = 0; w < windows && w < m_slots.size(); ++w)
                 {
-                    api.event_synchronize(m_slots[w % m_slots.size()].drained); // a pending upload from this slot
+                    m_slots[w % m_slots.size()].drained.synchronize(); // A pending upload from this slot.
                     enqueue(w);
                 }
                 // The gpu is still decompressing this batch: take the host outputs' page faults meanwhile.
-                prefault(pieces);
+                pinned_staging::prefault(pieces);
                 size_t first = 0;
                 std::vector<copy_task> tasks;
                 for (size_t w = 0; w < windows; ++w)
@@ -766,7 +756,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             this->split_task(
                                 pieces[i].data + (begin - pieces[i].offset),
-                                slot.data + (begin - window),
+                                slot.data.get() + (begin - window),
                                 end - begin,
                                 tasks);
                         }
@@ -774,7 +764,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             this->split_task_2d(
                                 pieces[i].data,
-                                slot.data + (begin - window),
+                                slot.data.get() + (begin - window),
                                 pieces[i].layout,
                                 begin - pieces[i].offset,
                                 end - begin,
@@ -786,7 +776,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             first = i + 1;
                         }
                     }
-                    api.event_synchronize(slot.drained);
+                    slot.drained.synchronize();
                     this->run_tasks(tasks);
                     if (w + m_slots.size() < windows)
                     {
@@ -798,19 +788,17 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         private:
             struct slot
             {
-                std::byte* data = nullptr;
-                cudaEvent_t drained = nullptr;
+                cuda_host_ptr<std::byte> data;
+                /// Recorded after the last copy from or to the slot.
+                event drained;
             };
 
             pinned_staging()
+                : m_slot_bytes(detail::fix_staging_bytes())
             {
-                m_slot_bytes = detail::fix_staging_bytes();
-                for (auto& s : m_slots)
+                for (auto& slot : m_slots)
                 {
-                    void* raw = nullptr;
-                    cuda_api::instance().malloc_host(raw, m_slot_bytes);
-                    s.data = static_cast<std::byte*>(raw);
-                    s.drained = cuda_api::instance().event_create();
+                    slot.data = make_host_mem<std::byte>(m_slot_bytes);
                 }
             }
 
@@ -916,8 +904,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// overwritten by the copies that follow.
             static void prefault(std::span<const out_piece> pieces)
             {
-                // TODO: this is garbage, we should not be hardcoding a page size.
-                constexpr size_t page = 4096;
+                const size_t page = detail::host_page_bytes();
                 std::vector<copy_task> tasks;
                 for (const auto& piece : pieces)
                 {
@@ -936,7 +923,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::execution::par,
                     tasks.begin(),
                     tasks.end(),
-                    [](const copy_task& t)
+                    [page](const copy_task& t)
                     {
                         auto* bytes = static_cast<volatile std::byte*>(t.dst);
                         for (size_t offset = 0; offset < t.bytes; offset += page)
@@ -952,7 +939,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     if (t.layout)
                     {
-                        run_task_2d(t);
+                        pinned_staging::run_task_2d(t);
                     }
                     else
                     {
@@ -967,7 +954,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 std::for_each(std::execution::par, tasks.begin(), tasks.end(), run);
             }
 
-            std::array<slot, 2> m_slots{};
+            std::array<slot, 2> m_slots;
             size_t m_slot_bytes = 0;
             size_t m_next = 0;
         };

@@ -1,24 +1,24 @@
+/*
+The map of the `f2h` filter for 32-bit floats that hold 16-bit floats.
+
+With
+    H = the 32-bit patterns that are a widened 16-bit float (including zeros, infinities, denormals and NaN payloads)
+    L = 0x10000 to 0x1FFFF (32-bit denormals, which are never in H)
+the map exchanges H and L and keeps all other patterns:
+    x in H  ->  0x10000 | the 16-bit float, mapped like in fmap.cuh
+    x in L  ->  the widened 16-bit float
+It is its own inverse for all 2^32 patterns.
+*/
+
 #pragma once
 
 #include <cstdint>
 #include <cuda_runtime.h>
 
-// ##########################################################################
-// f2h: the involution over float32 bit patterns shared by the f2h filter and the cross plugin's f2h key.
-//
-//   H = the float32 patterns that are exactly a half widened (incl. +/-0, +/-Inf, denormal halves, NaN payloads)
-//   L = 0x10000 .. 0x1FFFF (float32 denormals, never in H)
-//
-//   x in H -> 0x10000 | order(half(x))      (order = fmap on 16 bits: unsigned order == numeric order)
-//   x in L -> widen(unorder(x & 0xFFFF))
-//   else   -> x
-//
-// H and L are disjoint and both maps are bijections H <-> L, so f2h(f2h(x)) == x for all 2^32 patterns.
-// ##########################################################################
 
 namespace plugin::f2h
 {
-    /// Half bits -> float32 bits, bit-exact (NaN payloads shift into the top of the float mantissa).
+    /// \brief The bits of a 16-bit float to those of the same 32-bit float, including the payload of a NaN.
     __device__ __forceinline__ uint32_t widen(const uint32_t h)
     {
         const uint32_t sign = (h & 0x8000u) << 16;
@@ -36,12 +36,12 @@ namespace plugin::f2h
         {
             return sign;
         }
-        // denormal half: mantissa * 2^-24, highest set bit p -> float exponent p + 103
+        // A denormal is mantissa * 2^-24, so its highest set bit p gives an exponent of p + 103.
         const uint32_t p = 31u - static_cast<uint32_t>(__clz(mantissa));
         return sign | ((p + 103u) << 23) | ((mantissa << (23u - p)) & 0x7FFFFFu);
     }
 
-    /// The half whose widening is `x`, if there is one (`found`); truncating candidate checked by widening back.
+    /// \brief The 16-bit float that widens to `x`. `found` is false if there is none.
     __device__ __forceinline__ uint32_t narrow(const uint32_t x, bool& found)
     {
         const uint32_t sign = (x >> 16) & 0x8000u;
@@ -62,7 +62,8 @@ namespace plugin::f2h
         }
         else
         {
-            h = sign; // only +/-0 can match
+            // Only a zero can still match.
+            h = sign;
         }
         found = widen(h) == x;
         return h;
@@ -78,19 +79,22 @@ namespace plugin::f2h
         return (c & 0x8000u) ? (c & 0x7FFFu) : (~c & 0xFFFFu);
     }
 
-    /// The involution itself: forward == backward.
-    __device__ __forceinline__ uint32_t apply(const uint32_t x)
+    /// \brief The map, which is its own inverse.
+    struct exchange
     {
-        bool found = false;
-        const uint32_t h = narrow(x, found);
-        if (found)
+        __device__ __forceinline__ uint32_t operator()(const uint32_t x) const
         {
-            return 0x10000u | order16(h);
+            bool found = false;
+            const uint32_t h = narrow(x, found);
+            if (found)
+            {
+                return 0x10000u | order16(h);
+            }
+            if ((x >> 16) == 1u)
+            {
+                return widen(unorder16(x & 0xFFFFu));
+            }
+            return x;
         }
-        if ((x >> 16) == 1u)
-        {
-            return widen(unorder16(x & 0xFFFFu));
-        }
-        return x;
-    }
+    };
 } // namespace plugin::f2h

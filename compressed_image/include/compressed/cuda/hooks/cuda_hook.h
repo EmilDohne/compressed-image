@@ -1,22 +1,24 @@
 /*
-Dynamic function hook for cuda that loads the library at runtime and hooks various functions such as
-cudaMalloc, cudaFree, etc.
+The cuda runtime (cudart), loaded at runtime. `cuda_api` resolves every runtime function the library uses by name, so
+that nothing links against cuda and the same binary also runs on machines without it.
 
-Unfortunately, it doesn't seem as though there's an open source library so we do the minimal hooking here.
-
-Note: This header should only ever be included on a machine that also has the cuda libraries!
+Note: This header needs the cuda headers to compile, but neither a driver nor a gpu.
 */
 
 #pragma once
 
-#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cuda_runtime.h>
+#include <format>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "compressed/cuda/hooks/proc_util.h"
@@ -31,736 +33,567 @@ namespace NAMESPACE_COMPRESSED_IMAGE
     {
         namespace detail
         {
-            /// Build "cudart64_<major>.dll" / "libcudart.so.<major>" at compile time from the header
-            /// version, so the probed name can never drift from what the code was compiled against.
-            struct cudart_library_name
-            {
-                char data_[32]{};
-                std::size_t size_{0};
-
-                constexpr cudart_library_name(const char* prefix, const int major, const char* suffix)
-                {
-                    for (const char* c = prefix; *c; ++c)
-                        data_[size_++] = *c;
-                    // The major is at most two digits for any release this compiles against.
-                    if (major >= 10)
-                        data_[size_++] = static_cast<char>('0' + major / 10);
-                    data_[size_++] = static_cast<char>('0' + major % 10);
-                    for (const char* c = suffix; *c; ++c)
-                        data_[size_++] = *c;
-                    data_[size_] = '\0';
-                }
-
-                constexpr std::string_view view() const noexcept
-                {
-                    return {data_, size_};
-                }
-            };
-
-            inline constexpr cudart_library_name cudart_library_name_windows{
-                "cudart64_",
-                CUDART_VERSION / 1000,
-                ".dll"};
-            inline constexpr cudart_library_name cudart_library_name_linux{"libcudart.so.", CUDART_VERSION / 1000, ""};
-        } // namespace detail
-
-        /// \brief Singleton class for dynamically loading CUDA functions at runtime.
-        ///
-        /// This allows calling CUDA functions like cudaMalloc/cudaFree
-        /// without linking against CUDA at compile time.
-        ///
-        /// Usage:
-        ///
-        /// compressed::cuda::cuda_api::instance().malloc(ptr, size);
-        /// compressed::cuda::cuda_api::instance().free(ptr);
-        /// \brief Singleton for dynamically loading CUDA runtime functions.
-        class cuda_api
-        {
-        public:
-            /// Access the singleton instance
-            static cuda_api& instance()
-            {
-                static cuda_api inst;
-                return inst;
-            }
-
-            using alloc_callback_t = std::function<void(void* ptr, size_t size)>;
-            using free_callback_t = std::function<void(void* ptr)>;
-
-            // --- Callback Registration ---
-            void set_alloc_callback(alloc_callback_t cb)
-            {
-                alloc_cb_ = std::move(cb);
-            }
-            void set_free_callback(free_callback_t cb)
-            {
-                free_cb_ = std::move(cb);
-            }
-
-            // --- Runtime queries ---
-            bool available() const noexcept
-            {
-                return handle_ != nullptr;
-            }
-            std::string get_error_string(const cudaError_t error) const;
-            int device_count() const;
-            int current_device() const;
-            void set_device(int device);
-            bool has_device() const;
-            cudaDeviceProp device_properties(int device) const;
-            int device_attribute(cudaDeviceAttr attr, int device) const;
-
-            // --- Provenance and versions ---
-
-            /// \brief The CUDA major this translation unit's headers belong to (e.g. 13).
-            ///
-            /// The runtime is only ever loaded at this major, see \ref library_candidates.
-            static constexpr int header_major() noexcept
-            {
-                return CUDART_VERSION / 1000;
-            }
-
-            /// \brief The library file names probed at load time, in order.
-            ///
-            /// Only the major the headers were compiled against is probed - never "whatever cuda
-            /// happens to be installed". The runtime api is not ABI-stable across majors: the
-            /// layout of `cudaDeviceProp` changed in both 12 and 13, and CUDA 12 silently redirects
-            /// `cudaGetDeviceProperties` to a `_v2` export by macro, which resolving by string name
-            /// bypasses. A 13-header build calling into cudart 12 would fill a 13-layout struct
-            /// through a 12-layout function. The shipped builds carry the matching cudart next to
-            /// the binary precisely so this pin never costs anyone gpu support.
-            ///
-            /// Exposed so a diagnostic can say what was looked for without duplicating the list.
-            static constexpr auto library_candidates() noexcept
-            {
-#if defined(_WIN32)
-                // The 64-bit runtime api dll carries the major in its name: cudart64_13.dll.
-                return std::array<std::string_view, 1>{detail::cudart_library_name_windows.view()};
-#elif defined(__linux__)
-                // The soname only: toolkit installs have it too, and the unversioned development symlink
-                // may point at another major.
-                return std::array<std::string_view, 1>{detail::cudart_library_name_linux.view()};
-#else
-                return std::array<std::string_view, 0>{};
-#endif
-            }
-
-            /// \brief The library file name that was successfully loaded, e.g. "cudart64_13.dll".
-            ///
-            /// Empty when the runtime could not be loaded. The name matters because the candidates are
-            /// probed newest-first, so it identifies which toolkit major is actually in the process.
-            const std::string& library_name() const noexcept
-            {
-                return library_name_;
-            }
-
-            /// \brief The full path the cuda runtime was resolved from, or nullopt if unavailable.
-            std::optional<std::string> library_path() const
-            {
-                return proc::module_path(handle_);
-            }
-
-            /// \brief The cuda runtime version the loaded library reports, as (major, minor).
-            std::pair<int, int> runtime_version() const;
-
-            /// \brief The cuda driver version the installed driver reports, as (major, minor).
-            ///
-            /// A driver older than the runtime is a common cause of gpu support failing on an
-            /// otherwise correctly configured machine. Returns (0, 0) if no driver is installed.
-            std::pair<int, int> driver_version() const;
-
-            // --- Memory management ---
-            void malloc(void*& ptr, size_t size) const;
-            void malloc_host(void*& ptr, size_t size) const;
-            void malloc_async(void*& ptr, size_t size, cudaStream_t stream = cudaStreamPerThread);
-            void free(void* ptr) const;
-            void free_host(void* ptr) const;
-            void free_async(void* ptr, cudaStream_t stream = cudaStreamPerThread);
-
-            // --- Memory Queries ---
-            void mem_get_info(size_t& free_bytes, size_t& total_bytes) const;
-            uint64_t pool_allocated_bytes(int device) const;
-
-            // --- Page-locking (Pinning) ---
-            void host_register(void* ptr, size_t size, unsigned int flags = cudaHostRegisterDefault) const;
-            void host_unregister(void* ptr) const;
-
-            // --- Data transfer ---
-            void memcpy(void* dst, const void* src, size_t count, cudaMemcpyKind kind);
-            void memcpy_async(
-                void* dst,
-                const void* src,
-                size_t count,
-                cudaMemcpyKind kind,
-                cudaStream_t stream = cudaStreamPerThread);
-            /// `height` rows of `width_bytes` each, from rows `src_pitch` bytes apart to rows `dst_pitch` bytes apart.
-            void memcpy_2d_async(
-                void* dst,
-                size_t dst_pitch,
-                const void* src,
-                size_t src_pitch,
-                size_t width_bytes,
-                size_t height,
-                cudaMemcpyKind kind,
-                cudaStream_t stream = cudaStreamPerThread);
-
-            void memset_async(void* ptr, int value, size_t count, cudaStream_t stream = cudaStreamPerThread);
-
-
-            // --- Streams & Pools ---
-            void stream_synchronize(cudaStream_t stream) const;
-
-            /// \brief Make `waiter` wait for all work enqueued on `producer` so far, without blocking the host.
-            void stream_wait_stream(cudaStream_t waiter, cudaStream_t producer);
-            /// \brief Create a stream that does not synchronize with the legacy default stream.
-            cudaStream_t stream_create();
-
-            // --- Events (for host <-> device staging pipelines) ---
-            /// \brief Create an event without timing (cheaper to record and wait on).
-            cudaEvent_t event_create();
-            /// \brief Record `event` on `stream`.
-            void event_record(cudaEvent_t event, cudaStream_t stream = cudaStreamPerThread);
-            /// \brief Block the host until `event` has completed (returns at once if it was never recorded).
-            void event_synchronize(cudaEvent_t event);
-            /// \brief Make `stream` wait for `event` without blocking the host.
-            void stream_wait_event(cudaStream_t stream, cudaEvent_t event);
-            /// \brief Destroy an event from event_create (safe while waits on it are still pending).
-            void event_destroy(cudaEvent_t event);
-
-            /// \brief Whether `ptr` is device (or managed) memory, i.e. safe to hand to kernels and device copies.
-            bool is_device_pointer(const void* ptr) const;
-            /// \brief Whether `ptr` is page-locked host memory (cudaMallocHost / cudaHostAlloc / cudaHostRegister),
-            /// which copies reach by DMA without a staging copy.
-            bool is_pinned_host_pointer(const void* ptr) const;
-            void set_mem_pool_size(int device, uint64_t threshold = std::numeric_limits<uint64_t>::max());
-
-            // Non-copyable
-            cuda_api(const cuda_api&) = delete;
-            cuda_api& operator=(const cuda_api&) = delete;
-            cuda_api(cuda_api&&) = delete;
-            cuda_api& operator=(cuda_api&&) = delete;
-
-        private:
-            mutable alloc_callback_t alloc_cb_;
-            mutable free_callback_t free_cb_;
-
-            // Private constructor
-            cuda_api();
-
-            template<typename Func, typename... Args>
-            static void cuda_call(Func func, std::string_view func_name, Args&&... args);
-
-            // CUDA library handle
-            proc::library_handle handle_ = nullptr;
-            // The candidate name that actually loaded; kept so it can be reported.
-            std::string library_name_;
-
-            // --- Function pointer typedefs ---
-            using cuda_malloc_t = cudaError_t (*)(void**, size_t);
-            using cuda_malloc_async_t = cudaError_t (*)(void**, size_t, cudaStream_t);
-            using cuda_free_t = decltype(&cudaFree);
-            using cuda_free_async_t = decltype(&cudaFreeAsync);
-            using cuda_malloc_host_t = cudaError_t (*)(void**, size_t);
-            using cuda_free_host_t = decltype(&cudaFreeHost);
-
-            using cuda_mem_get_info_t = decltype(&cudaMemGetInfo);
-
-            using cuda_host_register_t = decltype(&cudaHostRegister);
-            using cuda_host_unregister_t = decltype(&cudaHostUnregister);
-            ;
-
-            using cuda_memcpy_t = decltype(&cudaMemcpy);
-            // Spelled out rather than deduced with decltype: as of CUDA 13 cuda_runtime.h adds a
-            // templated `cudaMemcpyAsync` overload taking cudaMemcpyAttributes*, so the name is an
-            // overload set and `&cudaMemcpyAsync` has no unique type to deduce from.
-            using cuda_memcpy_async_t =
-                cudaError_t(CUDARTAPI*)(void*, const void*, size_t, enum cudaMemcpyKind, cudaStream_t);
-            using cuda_memcpy_2d_async_t = cudaError_t(
-                CUDARTAPI*)(void*, size_t, const void*, size_t, size_t, size_t, enum cudaMemcpyKind, cudaStream_t);
-            using cuda_stream_sync_t = decltype(&cudaStreamSynchronize);
-            // Spelled out: several of these gain C++ overloads or per-thread-stream variants in cuda_runtime.h.
-            using cuda_memset_async_t = cudaError_t(CUDARTAPI*)(void*, int, size_t, cudaStream_t);
-            using cuda_event_create_t = cudaError_t(CUDARTAPI*)(cudaEvent_t*, unsigned int);
-            using cuda_event_record_t = cudaError_t(CUDARTAPI*)(cudaEvent_t, cudaStream_t);
-            using cuda_event_destroy_t = cudaError_t(CUDARTAPI*)(cudaEvent_t);
-            using cuda_stream_wait_event_t = cudaError_t(CUDARTAPI*)(cudaStream_t, cudaEvent_t, unsigned int);
-            using cuda_stream_create_t = cudaError_t(CUDARTAPI*)(cudaStream_t*, unsigned int);
-            using cuda_pointer_attributes_t = cudaError_t(CUDARTAPI*)(cudaPointerAttributes*, const void*);
-
-            using cuda_get_mempool_t = decltype(&cudaDeviceGetDefaultMemPool);
-            using cuda_set_mempool_t = decltype(&cudaMemPoolSetAttribute);
-
-            using cuda_set_device_t = decltype(&cudaSetDevice);
-            using cuda_get_device_count_t = decltype(&cudaGetDeviceCount);
-            using cuda_get_props_t = decltype(&cudaGetDeviceProperties);
-            using cuda_get_device_t = decltype(&cudaGetDevice);
-            using cuda_get_attr_t = decltype(&cudaDeviceGetAttribute);
-
-            using cuda_get_error_str_t = decltype(&cudaGetErrorString);
-
-            using cuda_runtime_version_t = decltype(&cudaRuntimeGetVersion);
-            using cuda_driver_version_t = decltype(&cudaDriverGetVersion);
-
-            // --- Function pointers ---
-            cuda_malloc_t malloc_fn_ = nullptr;
-            cuda_malloc_host_t malloc_host_fn_ = nullptr;
-            cuda_malloc_async_t malloc_async_fn_ = nullptr;
-            cuda_free_t free_fn_ = nullptr;
-            cuda_free_host_t free_host_fn_ = nullptr;
-            cuda_free_async_t free_async_fn_ = nullptr;
-
-            cuda_mem_get_info_t mem_get_info_fn_ = nullptr;
-
-            cuda_host_register_t host_register_fn_ = nullptr;
-            cuda_host_unregister_t host_unregister_fn_ = nullptr;
-
-            cuda_memcpy_t memcpy_fn_ = nullptr;
-            cuda_memcpy_async_t memcpy_async_fn_ = nullptr;
-            cuda_memcpy_2d_async_t memcpy_2d_async_fn_ = nullptr;
-            cuda_stream_sync_t stream_sync_fn_ = nullptr;
-            cuda_memset_async_t memset_async_fn_ = nullptr;
-            cuda_event_create_t event_create_fn_ = nullptr;
-            cuda_event_record_t event_record_fn_ = nullptr;
-            cuda_event_destroy_t event_destroy_fn_ = nullptr;
-            using cuda_event_synchronize_t = cudaError_t(CUDARTAPI*)(cudaEvent_t);
-            cuda_event_synchronize_t event_synchronize_fn_ = nullptr;
-            cuda_stream_wait_event_t stream_wait_event_fn_ = nullptr;
-            cuda_stream_create_t stream_create_fn_ = nullptr;
-            cuda_pointer_attributes_t pointer_attributes_fn_ = nullptr;
-
-            cuda_get_mempool_t get_mempool_fn_ = nullptr;
-            cuda_set_mempool_t set_mempool_fn_ = nullptr;
-
-            cuda_set_device_t set_device_fn_ = nullptr;
-            cuda_get_device_count_t get_count_fn_ = nullptr;
-            cuda_get_props_t get_props_fn_ = nullptr;
-            cuda_get_device_t get_device_fn_ = nullptr;
-            cuda_get_attr_t get_attr_fn_ = nullptr;
-
-            cuda_get_error_str_t get_error_str_fn_ = nullptr;
-
-            cuda_runtime_version_t runtime_version_fn_ = nullptr;
-            cuda_driver_version_t driver_version_fn_ = nullptr;
-        };
-
-        // ===========================================================
-        // Implementation
-        // ===========================================================
-
-        inline std::string cuda_api::get_error_string(const cudaError_t error) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            if (!get_error_str_fn_)
-            {
-                throw std::runtime_error(
-                    "CUDA function 'cudaGetErrorString' is unavailable (library or entrypoint not loaded).");
-            }
-
-            try
-            {
-                return std::string(get_error_str_fn_(error));
-            }
-            catch (...)
-            {
-                return std::format(
-                    "unknown error or missing driver string table. Cuda code {}",
-                    static_cast<int>(error));
-            }
-        }
-
-        inline int cuda_api::device_count() const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            int count = 0;
-            cuda_call(get_count_fn_, "cudaGetDeviceCount", &count);
-            return count;
-        }
-
-        inline int cuda_api::current_device() const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            int dev = -1;
-            cuda_call(get_device_fn_, "cudaGetDevice", &dev);
-            return dev;
-        }
-
-        inline void cuda_api::set_device(int device)
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cuda_call(set_device_fn_, "cudaSetDevice", device);
-        }
-
-        inline bool cuda_api::has_device() const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            if (!available())
-                return false;
-
-            try
-            {
-                return device_count() > 0;
-            }
-            catch (const std::exception& e)
-            {
-                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
-                    std::format("Unhandled exception while trying to retrieve the cuda device count: {}", e.what()));
-            }
-
-            return false;
-        }
-
-        inline cudaDeviceProp cuda_api::device_properties(int device) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cudaDeviceProp prop{};
-            cuda_call(get_props_fn_, "cudaGetDeviceProperties", &prop, device);
-            return prop;
-        }
-
-        inline int cuda_api::device_attribute(cudaDeviceAttr attr, int device) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            int value = 0;
-            cuda_call(get_attr_fn_, "cudaDeviceGetAttribute", &value, attr, device);
-            return value;
-        }
-
-        inline void cuda_api::mem_get_info(size_t& free_bytes, size_t& total_bytes) const
-        {
-            cuda_call(mem_get_info_fn_, "cudaMemGetInfo", &free_bytes, &total_bytes);
-        }
-
-        namespace detail
-        {
-            /// Split the packed integer cuda reports versions as (1000 * major + 10 * minor).
-            constexpr std::pair<int, int> split_cuda_version(int packed) noexcept
+            /// \brief Split a version as reported by cuda (1000 * major + 10 * minor) into (major, minor).
+            constexpr std::pair<int, int> split_cuda_version(const int packed) noexcept
             {
                 return {packed / 1000, (packed % 1000) / 10};
             }
         } // namespace detail
 
-        inline std::pair<int, int> cuda_api::runtime_version() const
+
+// The name a cudart function is exported by. The argument is expanded before it is stringified, as cuda_runtime.h maps
+// some functions to a versioned export (cudaGetDeviceProperties is cudaGetDeviceProperties_v2 in CUDA 12).
+#define COMPRESSED_STRINGIFY(text) #text
+#define COMPRESSED_CUDART_NAME(function) COMPRESSED_STRINGIFY(function)
+
+        /// \brief The functions of the cuda runtime, a process-wide singleton.
+        ///
+        /// Every function throws a std::runtime_error naming the cudart function if it fails or if the runtime is not
+        /// loaded, unless documented otherwise.
+        ///
+        /// Usage:
+        ///
+        /// auto& api = compressed::cuda::cuda_api::instance();
+        /// void* ptr = api.malloc(size);
+        /// api.free(ptr);
+        class cuda_api
         {
-            // Deliberately not routed through cuda_call: these are diagnostics, and a diagnostic that
-            // throws when things are broken is useless precisely when it is needed.
-            if (!runtime_version_fn_)
+        public:
+            using alloc_callback = std::function<void(void* ptr, size_t size)>;
+            using free_callback = std::function<void(void* ptr)>;
+
+            static cuda_api& instance()
             {
-                return {0, 0};
+                static cuda_api api;
+                return api;
             }
-            int packed = 0;
-            if (runtime_version_fn_(&packed) != cudaSuccess)
+
+            cuda_api(const cuda_api&) = delete;
+            cuda_api& operator=(const cuda_api&) = delete;
+            cuda_api(cuda_api&&) = delete;
+            cuda_api& operator=(cuda_api&&) = delete;
+
+            // ##########################################################################
+            // The loaded library
+            // ##########################################################################
+
+            /// \brief Whether the cuda runtime was loaded. This does not imply that there is a device.
+            [[nodiscard]] bool available() const noexcept
             {
-                return {0, 0};
+                return m_library.loaded();
             }
-            return detail::split_cuda_version(packed);
-        }
 
-        inline std::pair<int, int> cuda_api::driver_version() const
-        {
-            if (!driver_version_fn_)
+            /// \brief The CUDA major version of the headers this was compiled against.
+            [[nodiscard]] static constexpr int header_major() noexcept
             {
-                return {0, 0};
+                return CUDART_VERSION / 1000;
             }
-            int packed = 0;
-            // Reports 0 rather than an error when no driver is installed.
-            if (driver_version_fn_(&packed) != cudaSuccess)
+
+            /// \brief The file name of the runtime library, e.g. "cudart64_13.dll". Empty on unsupported platforms.
+            ///
+            /// Only the major version of the headers is ever loaded. The layout of structs such as cudaDeviceProp
+            /// differs between major versions, calling into another one would corrupt memory.
+            [[nodiscard]] static std::string library_name()
             {
-                return {0, 0};
+#if defined(_WIN32)
+                return std::format("cudart64_{}.dll", cuda_api::header_major());
+#elif defined(__linux__)
+                return std::format("libcudart.so.{}", cuda_api::header_major());
+#else
+                return {};
+#endif
             }
-            return detail::split_cuda_version(packed);
-        }
 
-
-        inline void cuda_api::malloc(void*& ptr, size_t size) const
-        {
-            cuda_call(malloc_fn_, "cudaMalloc", &ptr, size);
-            if (this->alloc_cb_)
+            /// \brief The file the runtime was loaded from, or nullopt if it is not loaded.
+            [[nodiscard]] std::optional<std::string> library_path() const
             {
-                alloc_cb_(ptr, size);
+                return m_library.path();
             }
-        }
 
-        inline void cuda_api::malloc_host(void*& ptr, size_t size) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cuda_call(malloc_host_fn_, "cudaMallocHost", &ptr, size);
-        }
-
-        inline void cuda_api::malloc_async(void*& ptr, size_t size, cudaStream_t stream)
-        {
-            cuda_call(malloc_async_fn_, "cudaMallocAsync", &ptr, size, stream);
-            if (this->alloc_cb_)
+            /// \brief The version of the loaded runtime as (major, minor), (0, 0) if there is none. Never throws.
+            [[nodiscard]] std::pair<int, int> runtime_version() const
             {
-                alloc_cb_(ptr, size);
+                return cuda_api::version_or_zero(m_runtime_get_version);
             }
-        }
 
-        inline void cuda_api::free(void* ptr) const
-        {
-            cuda_call(free_fn_, "cudaFree", ptr);
-            if (this->free_cb_)
+            /// \brief The newest CUDA version the installed driver supports as (major, minor), (0, 0) if there is no
+            /// driver. Never throws.
+            [[nodiscard]] std::pair<int, int> driver_version() const
             {
-                free_cb_(ptr);
+                return cuda_api::version_or_zero(m_driver_get_version);
             }
-        }
 
-        inline void cuda_api::free_host(void* ptr) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cuda_call(free_host_fn_, "cudaFreeHost", ptr);
-        }
+            // ##########################################################################
+            // Errors
+            // ##########################################################################
 
-        inline void cuda_api::free_async(void* ptr, cudaStream_t stream)
-        {
-            cuda_call(free_async_fn_, "cudaFreeAsync", ptr, stream);
-            if (this->free_cb_)
+            /// \brief The runtime's description of `error`, or its code if the runtime has none. Never throws.
+            [[nodiscard]] std::string get_error_string(const cudaError_t error) const
             {
-                free_cb_(ptr);
+                const char* message = m_get_error_string.available() ? m_get_error_string(error) : nullptr;
+                if (!message)
+                {
+                    return std::format("unknown cuda error {}", static_cast<int>(error));
+                }
+                return message;
             }
-        }
 
-        inline void cuda_api::host_register(void* ptr, size_t size, unsigned int flags) const
+            /// \brief Throw a std::runtime_error naming `function_name` unless `error` is cudaSuccess.
+            void throw_on_error(const cudaError_t error, const std::string_view function_name) const
+            {
+                if (error != cudaSuccess)
+                {
+                    throw std::runtime_error(
+                        std::format("{} failed: {}", function_name, this->get_error_string(error)));
+                }
+            }
+
+            // ##########################################################################
+            // Devices
+            // ##########################################################################
+
+            [[nodiscard]] int device_count() const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                int count = 0;
+                this->call(m_get_device_count, &count);
+                return count;
+            }
+
+            [[nodiscard]] int current_device() const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                int device = -1;
+                this->call(m_get_device, &device);
+                return device;
+            }
+
+            void set_device(const int device) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                this->call(m_set_device, device);
+            }
+
+            /// \brief Whether the runtime is loaded and reports at least one device. Never throws.
+            [[nodiscard]] bool has_device() const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                if (!this->available())
+                {
+                    return false;
+                }
+
+                try
+                {
+                    return this->device_count() > 0;
+                }
+                catch (const std::exception& e)
+                {
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
+                        std::format("Failed to retrieve the cuda device count: {}", e.what()));
+                }
+                return false;
+            }
+
+            [[nodiscard]] cudaDeviceProp device_properties(const int device) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                cudaDeviceProp properties{};
+                this->call(m_get_device_properties, &properties, device);
+                return properties;
+            }
+
+            [[nodiscard]] int device_attribute(const cudaDeviceAttr attribute, const int device) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                int value = 0;
+                this->call(m_device_get_attribute, &value, attribute, device);
+                return value;
+            }
+
+            // ##########################################################################
+            // Memory management
+            // ##########################################################################
+
+            /// \brief Called after every device allocation, e.g. to track the device memory in use.
+            void set_alloc_callback(alloc_callback callback)
+            {
+                m_on_alloc = std::move(callback);
+            }
+
+            /// \brief Called after every device deallocation.
+            void set_free_callback(free_callback callback)
+            {
+                m_on_free = std::move(callback);
+            }
+
+            [[nodiscard]] void* malloc(const size_t size) const
+            {
+                void* ptr = nullptr;
+                this->call(m_malloc, &ptr, size);
+                if (m_on_alloc)
+                {
+                    m_on_alloc(ptr, size);
+                }
+                return ptr;
+            }
+
+            /// \brief Allocate page-locked host memory.
+            [[nodiscard]] void* malloc_host(const size_t size) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                void* ptr = nullptr;
+                this->call(m_malloc_host, &ptr, size);
+                return ptr;
+            }
+
+            /// \brief Allocate device memory from the device's memory pool in the order of `stream`.
+            [[nodiscard]] void* malloc_async(const size_t size, const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                void* ptr = nullptr;
+                this->call(m_malloc_async, &ptr, size, stream);
+                if (m_on_alloc)
+                {
+                    m_on_alloc(ptr, size);
+                }
+                return ptr;
+            }
+
+            void free(void* ptr) const
+            {
+                this->call(m_free, ptr);
+                if (m_on_free)
+                {
+                    m_on_free(ptr);
+                }
+            }
+
+            void free_host(void* ptr) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                this->call(m_free_host, ptr);
+            }
+
+            void free_async(void* ptr, const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                this->call(m_free_async, ptr, stream);
+                if (m_on_free)
+                {
+                    m_on_free(ptr);
+                }
+            }
+
+            /// \brief The memory of the current device in bytes, as (free, total).
+            [[nodiscard]] std::pair<size_t, size_t> memory_info() const
+            {
+                size_t free_bytes = 0;
+                size_t total_bytes = 0;
+                this->call(m_mem_get_info, &free_bytes, &total_bytes);
+                return {free_bytes, total_bytes};
+            }
+
+            /// \brief Set how many unused bytes the memory pool of `device` keeps instead of releasing them.
+            void set_mem_pool_size(const int device, uint64_t threshold = std::numeric_limits<uint64_t>::max()) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                cudaMemPool_t pool{};
+                this->call(m_device_get_default_mem_pool, &pool, device);
+                this->call(m_mem_pool_set_attribute, pool, cudaMemPoolAttrReleaseThreshold, &threshold);
+            }
+
+            /// \brief Page-lock host memory that was allocated elsewhere.
+            void host_register(void* ptr, const size_t size, const unsigned int flags = cudaHostRegisterDefault) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                this->call(m_host_register, ptr, size, flags);
+            }
+
+            void host_unregister(void* ptr) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                this->call(m_host_unregister, ptr);
+            }
+
+            /// \brief Whether `ptr` is device or managed memory, i.e. safe to hand to kernels and device copies.
+            [[nodiscard]] bool is_device_pointer(const void* ptr) const
+            {
+                const auto type = this->memory_type(ptr);
+                return type == cudaMemoryTypeDevice || type == cudaMemoryTypeManaged;
+            }
+
+            /// \brief Whether `ptr` is page-locked host memory, which copies reach by DMA without a staging copy.
+            [[nodiscard]] bool is_pinned_host_pointer(const void* ptr) const
+            {
+                return this->memory_type(ptr) == cudaMemoryTypeHost;
+            }
+
+            // ##########################################################################
+            // Copies
+            // ##########################################################################
+
+            void memcpy(void* dst, const void* src, const size_t count, const cudaMemcpyKind kind) const
+            {
+                this->call(m_memcpy, dst, src, count, kind);
+            }
+
+            void memcpy_async(
+                void* dst,
+                const void* src,
+                const size_t count,
+                const cudaMemcpyKind kind,
+                const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                this->call(m_memcpy_async, dst, src, count, kind, stream);
+            }
+
+            /// \brief Copy `height` rows of `width_bytes` bytes. Consecutive rows are `src_pitch` and `dst_pitch` bytes
+            /// apart.
+            void memcpy_2d_async(
+                void* dst,
+                const size_t dst_pitch,
+                const void* src,
+                const size_t src_pitch,
+                const size_t width_bytes,
+                const size_t height,
+                const cudaMemcpyKind kind,
+                const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                this->call(m_memcpy_2d_async, dst, dst_pitch, src, src_pitch, width_bytes, height, kind, stream);
+            }
+
+            void memset_async(
+                void* ptr,
+                const int value,
+                const size_t count,
+                const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                this->call(m_memset_async, ptr, value, count, stream);
+            }
+
+            // ##########################################################################
+            // Streams and events
+            // ##########################################################################
+
+            /// \brief Block the host until all work on `stream` has completed.
+            void stream_synchronize(const cudaStream_t stream) const
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                this->call(m_stream_synchronize, stream);
+            }
+
+            /// \brief Make `stream` wait for `event` without blocking the host.
+            void stream_wait_event(const cudaStream_t stream, const cudaEvent_t event) const
+            {
+                this->call(m_stream_wait_event, stream, event, 0u);
+            }
+
+            /// \brief Create an event without timing information. See cuda::event for a RAII-managed one.
+            [[nodiscard]] cudaEvent_t event_create() const
+            {
+                cudaEvent_t event = nullptr;
+                this->call(m_event_create, &event, cudaEventDisableTiming);
+                return event;
+            }
+
+            void event_record(const cudaEvent_t event, const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                this->call(m_event_record, event, stream);
+            }
+
+            /// \brief Block the host until `event` has completed. Returns immediately if it was never recorded.
+            void event_synchronize(const cudaEvent_t event) const
+            {
+                this->call(m_event_synchronize, event);
+            }
+
+            /// \brief Destroy an event, which may still have streams waiting for it.
+            void event_destroy(const cudaEvent_t event) const
+            {
+                this->call(m_event_destroy, event);
+            }
+
+        private:
+            cuda_api() = default;
+
+            /// \brief Call a cudart function and throw if it fails.
+            template<typename Signature, typename... Args>
+            void call(const proc::dynamic_function<Signature>& function, Args&&... args) const
+            {
+                this->throw_on_error(function(std::forward<Args>(args)...), function.name());
+            }
+
+            template<typename Signature>
+            [[nodiscard]] static std::pair<int, int> version_or_zero(
+                const proc::dynamic_function<Signature>& get_version)
+            {
+                int packed = 0;
+                if (!get_version.available() || get_version(&packed) != cudaSuccess)
+                {
+                    return {0, 0};
+                }
+                return detail::split_cuda_version(packed);
+            }
+
+            /// \brief The kind of memory `ptr` points to, or nullopt if the runtime does not know the pointer.
+            [[nodiscard]] std::optional<cudaMemoryType> memory_type(const void* ptr) const
+            {
+                cudaPointerAttributes attributes{};
+                if (!ptr || !m_pointer_get_attributes.available() ||
+                    m_pointer_get_attributes(&attributes, ptr) != cudaSuccess)
+                {
+                    return std::nullopt;
+                }
+                return attributes.type;
+            }
+
+            // The library has to be declared before the functions as these are resolved from it on construction.
+            proc::dynamic_library m_library{cuda_api::library_name()};
+
+            alloc_callback m_on_alloc;
+            free_callback m_on_free;
+
+            // The signature is spelled out where cuda_runtime.h overloads the function, decltype would be ambiguous.
+            template<typename Signature>
+            using function = proc::dynamic_function<Signature>;
+
+            function<decltype(cudaGetErrorString)> m_get_error_string{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaGetErrorString)};
+            function<decltype(cudaRuntimeGetVersion)> m_runtime_get_version{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaRuntimeGetVersion)};
+            function<decltype(cudaDriverGetVersion)> m_driver_get_version{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaDriverGetVersion)};
+
+            function<decltype(cudaGetDeviceCount)> m_get_device_count{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaGetDeviceCount)};
+            function<decltype(cudaGetDevice)> m_get_device{m_library, COMPRESSED_CUDART_NAME(cudaGetDevice)};
+            function<decltype(cudaSetDevice)> m_set_device{m_library, COMPRESSED_CUDART_NAME(cudaSetDevice)};
+            function<decltype(cudaGetDeviceProperties)> m_get_device_properties{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaGetDeviceProperties)};
+            function<decltype(cudaDeviceGetAttribute)> m_device_get_attribute{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaDeviceGetAttribute)};
+
+            function<cudaError_t(void**, size_t)> m_malloc{m_library, COMPRESSED_CUDART_NAME(cudaMalloc)};
+            function<cudaError_t(void**, size_t)> m_malloc_host{m_library, COMPRESSED_CUDART_NAME(cudaMallocHost)};
+            function<cudaError_t(void**, size_t, cudaStream_t)> m_malloc_async{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaMallocAsync)};
+            function<decltype(cudaFree)> m_free{m_library, COMPRESSED_CUDART_NAME(cudaFree)};
+            function<decltype(cudaFreeHost)> m_free_host{m_library, COMPRESSED_CUDART_NAME(cudaFreeHost)};
+            function<decltype(cudaFreeAsync)> m_free_async{m_library, COMPRESSED_CUDART_NAME(cudaFreeAsync)};
+
+            function<decltype(cudaMemGetInfo)> m_mem_get_info{m_library, COMPRESSED_CUDART_NAME(cudaMemGetInfo)};
+            function<decltype(cudaDeviceGetDefaultMemPool)> m_device_get_default_mem_pool{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaDeviceGetDefaultMemPool)};
+            function<decltype(cudaMemPoolSetAttribute)> m_mem_pool_set_attribute{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaMemPoolSetAttribute)};
+            function<decltype(cudaHostRegister)> m_host_register{m_library, COMPRESSED_CUDART_NAME(cudaHostRegister)};
+            function<decltype(cudaHostUnregister)> m_host_unregister{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaHostUnregister)};
+            function<cudaError_t(cudaPointerAttributes*, const void*)> m_pointer_get_attributes{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaPointerGetAttributes)};
+
+            function<decltype(cudaMemcpy)> m_memcpy{m_library, COMPRESSED_CUDART_NAME(cudaMemcpy)};
+            function<cudaError_t(void*, const void*, size_t, cudaMemcpyKind, cudaStream_t)> m_memcpy_async{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaMemcpyAsync)};
+            function<cudaError_t(void*, size_t, const void*, size_t, size_t, size_t, cudaMemcpyKind, cudaStream_t)>
+                m_memcpy_2d_async{m_library, COMPRESSED_CUDART_NAME(cudaMemcpy2DAsync)};
+            function<cudaError_t(void*, int, size_t, cudaStream_t)> m_memset_async{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaMemsetAsync)};
+
+            function<decltype(cudaStreamSynchronize)> m_stream_synchronize{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaStreamSynchronize)};
+            function<cudaError_t(cudaStream_t, cudaEvent_t, unsigned int)> m_stream_wait_event{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaStreamWaitEvent)};
+            function<cudaError_t(cudaEvent_t*, unsigned int)> m_event_create{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaEventCreateWithFlags)};
+            function<cudaError_t(cudaEvent_t, cudaStream_t)> m_event_record{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaEventRecord)};
+            function<cudaError_t(cudaEvent_t)> m_event_synchronize{
+                m_library,
+                COMPRESSED_CUDART_NAME(cudaEventSynchronize)};
+            function<cudaError_t(cudaEvent_t)> m_event_destroy{m_library, COMPRESSED_CUDART_NAME(cudaEventDestroy)};
+        };
+
+#undef COMPRESSED_CUDART_NAME
+#undef COMPRESSED_STRINGIFY
+
+
+        /// \brief A RAII-managed cuda event: a point in the work of a stream that the host or another stream waits for.
+        class event
         {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cuda_call(host_register_fn_, "cudaHostRegister", ptr, size, flags);
-        }
+        public:
+            event()
+                : m_event(cuda_api::instance().event_create())
+            {
+            }
 
-        inline void cuda_api::host_unregister(void* ptr) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cuda_call(host_unregister_fn_, "cudaHostUnregister", ptr);
-        }
+            /// \brief Mark the current end of the work on `stream`.
+            void record(const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                cuda_api::instance().event_record(m_event.get(), stream);
+            }
 
-        inline void cuda_api::memcpy(void* dst, const void* src, size_t count, cudaMemcpyKind kind)
-        {
-            cuda_call(memcpy_fn_, "cudaMemcpy", dst, src, count, kind);
-        }
+            /// \brief Block the host until the recorded work has completed. Returns immediately if nothing was
+            /// recorded.
+            void synchronize() const
+            {
+                cuda_api::instance().event_synchronize(m_event.get());
+            }
 
-        inline void cuda_api::memcpy_async(
-            void* dst,
-            const void* src,
-            size_t count,
-            cudaMemcpyKind kind,
-            cudaStream_t stream)
-        {
-            cuda_call(memcpy_async_fn_, "cudaMemcpyAsync", dst, src, count, kind, stream);
-        }
+            /// \brief Make `stream` wait for the recorded work without blocking the host.
+            void wait_on(const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                cuda_api::instance().stream_wait_event(stream, m_event.get());
+            }
 
-        inline void cuda_api::memcpy_2d_async(
-            void* dst,
-            size_t dst_pitch,
-            const void* src,
-            size_t src_pitch,
-            size_t width_bytes,
-            size_t height,
-            cudaMemcpyKind kind,
-            cudaStream_t stream)
-        {
-            cuda_call(
-                memcpy_2d_async_fn_,
-                "cudaMemcpy2DAsync",
-                dst,
-                dst_pitch,
-                src,
-                src_pitch,
-                width_bytes,
-                height,
-                kind,
-                stream);
-        }
+        private:
+            struct deleter
+            {
+                void operator()(const cudaEvent_t handle) const noexcept
+                {
+                    try
+                    {
+                        cuda_api::instance().event_destroy(handle);
+                    }
+                    catch (...)
+                    {
+                        // Destructors must not throw. The driver releases the event at the end of the process.
+                    }
+                }
+            };
 
-        inline cudaEvent_t cuda_api::event_create()
-        {
-            cudaEvent_t event = nullptr;
-            cuda_call(event_create_fn_, "cudaEventCreateWithFlags", &event, cudaEventDisableTiming);
-            return event;
-        }
+            std::unique_ptr<std::remove_pointer_t<cudaEvent_t>, deleter> m_event;
+        };
 
-        inline void cuda_api::event_record(cudaEvent_t event, cudaStream_t stream)
-        {
-            cuda_call(event_record_fn_, "cudaEventRecord", event, stream);
-        }
 
-        inline void cuda_api::event_synchronize(cudaEvent_t event)
-        {
-            cuda_call(event_synchronize_fn_, "cudaEventSynchronize", event);
-        }
-
-        inline void cuda_api::memset_async(void* ptr, int value, size_t count, cudaStream_t stream)
-        {
-            cuda_call(memset_async_fn_, "cudaMemsetAsync", ptr, value, count, stream);
-        }
-
-        inline void cuda_api::stream_wait_event(cudaStream_t stream, cudaEvent_t event)
-        {
-            cuda_call(stream_wait_event_fn_, "cudaStreamWaitEvent", stream, event, 0u);
-        }
-
-        inline cudaStream_t cuda_api::stream_create()
-        {
-            cudaStream_t stream = nullptr;
-            cuda_call(stream_create_fn_, "cudaStreamCreateWithFlags", &stream, cudaStreamNonBlocking);
-            return stream;
-        }
-
-        inline void cuda_api::event_destroy(cudaEvent_t event)
-        {
-            cuda_call(event_destroy_fn_, "cudaEventDestroy", event);
-        }
-
-        inline void cuda_api::stream_wait_stream(cudaStream_t waiter, cudaStream_t producer)
+        /// \brief Make `waiter` wait for all work enqueued on `producer` so far, without blocking the host.
+        inline void stream_wait_stream(const cudaStream_t waiter, const cudaStream_t producer)
         {
             if (waiter == producer)
             {
                 return;
             }
-            cudaEvent_t event{};
-            cuda_call(event_create_fn_, "cudaEventCreateWithFlags", &event, cudaEventDisableTiming);
-            cuda_call(event_record_fn_, "cudaEventRecord", event, producer);
-            cuda_call(stream_wait_event_fn_, "cudaStreamWaitEvent", waiter, event, 0u);
-            // Destroying right away is fine: the wait is already enqueued and keeps the event alive.
-            cuda_call(event_destroy_fn_, "cudaEventDestroy", event);
-        }
 
-        inline bool cuda_api::is_device_pointer(const void* ptr) const
-        {
-            if (!ptr || !pointer_attributes_fn_)
-            {
-                return false;
-            }
-            cudaPointerAttributes attributes{};
-            if (pointer_attributes_fn_(&attributes, ptr) != cudaSuccess)
-            {
-                return false;
-            }
-            return attributes.type == cudaMemoryTypeDevice || attributes.type == cudaMemoryTypeManaged;
-        }
-
-        inline bool cuda_api::is_pinned_host_pointer(const void* ptr) const
-        {
-            if (!ptr || !pointer_attributes_fn_)
-            {
-                return false;
-            }
-            cudaPointerAttributes attributes{};
-            if (pointer_attributes_fn_(&attributes, ptr) != cudaSuccess)
-            {
-                return false;
-            }
-            return attributes.type == cudaMemoryTypeHost;
-        }
-
-        inline void cuda_api::stream_synchronize(cudaStream_t stream) const
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cuda_call(stream_sync_fn_, "cudaStreamSynchronize", stream);
-        }
-
-        inline void cuda_api::set_mem_pool_size(int device, uint64_t threshold)
-        {
-            _COMPRESSED_PROFILE_FUNCTION();
-            cudaMemPool_t mempool{};
-            cuda_call(get_mempool_fn_, "cudaDeviceGetDefaultMemPool", &mempool, device);
-            cuda_call(set_mempool_fn_, "cudaMemPoolSetAttribute", mempool, cudaMemPoolAttrReleaseThreshold, &threshold);
-        }
-
-        // --- private helpers ---
-        template<typename Func, typename... Args>
-        void cuda_api::cuda_call(Func func, std::string_view func_name, Args&&... args)
-        {
-            if (!func)
-            {
-                throw std::runtime_error(
-                    std::format("CUDA function '{}' is unavailable (library or entrypoint not loaded).", func_name));
-            }
-
-            const cudaError_t err = func(std::forward<Args>(args)...);
-            if (err != cudaSuccess)
-            {
-                auto& inst = instance();
-                const char* raw_msg = inst.get_error_str_fn_ ? inst.get_error_str_fn_(err) : nullptr;
-                std::string invalid_msg =
-                    std::format("unknown error or missing driver string table. Cuda code {}", static_cast<int>(err));
-
-                std::string_view msg = raw_msg ? std::string_view(raw_msg) : invalid_msg;
-
-                throw std::runtime_error(std::format("{} failed: {}", func_name, msg));
-            }
-        }
-
-        inline cuda_api::cuda_api()
-        {
-            constexpr auto cuda_candidates = library_candidates();
-
-            std::string cuda_name;
-            for (const auto candidate : cuda_candidates)
-            {
-                handle_ = proc::load_library(std::string(candidate), /* quiet */ true);
-                if (handle_)
-                {
-                    cuda_name = candidate;
-                    library_name_ = cuda_name;
-                    break;
-                }
-            }
-
-            if (!handle_)
-            {
-                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
-                    "Failed to load the cuda runtime library; gpu compression will be unavailable.");
-                return;
-            }
-
-// The name is stringified after macro expansion, so it is the export the header itself resolves to: CUDA 12 maps
-// cudaGetDeviceProperties to cudaGetDeviceProperties_v2 by macro, and the unversioned export fills an older struct
-// layout. `#fn` alone would stringify the unexpanded name.
-#define COMPRESSED_CUDA_SYMBOL_NAME_IMPL(fn) #fn
-#define COMPRESSED_CUDA_SYMBOL_NAME(fn) COMPRESSED_CUDA_SYMBOL_NAME_IMPL(fn)
-#define LOAD(fn, member)                                                                                               \
-    member = proc::get_symbol<decltype(member)>(handle_, COMPRESSED_CUDA_SYMBOL_NAME(fn), cuda_name)
-
-            LOAD(cudaMalloc, malloc_fn_);
-            LOAD(cudaMallocHost, malloc_host_fn_);
-            LOAD(cudaMallocAsync, malloc_async_fn_);
-            LOAD(cudaFree, free_fn_);
-            LOAD(cudaFreeHost, free_host_fn_);
-            LOAD(cudaFreeAsync, free_async_fn_);
-
-            LOAD(cudaMemGetInfo, mem_get_info_fn_);
-
-            LOAD(cudaHostRegister, host_register_fn_);
-            LOAD(cudaHostUnregister, host_unregister_fn_);
-
-            LOAD(cudaMemcpy, memcpy_fn_);
-            LOAD(cudaMemcpyAsync, memcpy_async_fn_);
-            LOAD(cudaMemcpy2DAsync, memcpy_2d_async_fn_);
-            LOAD(cudaStreamSynchronize, stream_sync_fn_);
-            LOAD(cudaMemsetAsync, memset_async_fn_);
-            LOAD(cudaEventCreateWithFlags, event_create_fn_);
-            LOAD(cudaEventRecord, event_record_fn_);
-            LOAD(cudaEventDestroy, event_destroy_fn_);
-            LOAD(cudaEventSynchronize, event_synchronize_fn_);
-            LOAD(cudaStreamWaitEvent, stream_wait_event_fn_);
-            LOAD(cudaStreamCreateWithFlags, stream_create_fn_);
-            LOAD(cudaPointerGetAttributes, pointer_attributes_fn_);
-
-            LOAD(cudaDeviceGetDefaultMemPool, get_mempool_fn_);
-            LOAD(cudaMemPoolSetAttribute, set_mempool_fn_);
-
-            LOAD(cudaSetDevice, set_device_fn_);
-            LOAD(cudaGetDeviceCount, get_count_fn_);
-            LOAD(cudaGetDeviceProperties, get_props_fn_);
-            LOAD(cudaGetDevice, get_device_fn_);
-            LOAD(cudaDeviceGetAttribute, get_attr_fn_);
-
-            LOAD(cudaGetErrorString, get_error_str_fn_);
-
-            LOAD(cudaRuntimeGetVersion, runtime_version_fn_);
-            LOAD(cudaDriverGetVersion, driver_version_fn_);
-
-#undef LOAD
-#undef COMPRESSED_CUDA_SYMBOL_NAME
-#undef COMPRESSED_CUDA_SYMBOL_NAME_IMPL
+            // The wait keeps the event alive, it may be destroyed as soon as the wait is enqueued.
+            const event produced;
+            produced.record(producer);
+            produced.wait_on(waiter);
         }
     } // namespace cuda
 } // namespace NAMESPACE_COMPRESSED_IMAGE

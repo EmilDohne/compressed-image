@@ -1,15 +1,34 @@
 /*
 GPU entry points for various device queries, checking availability, driver versions, loaded runtimes etc.
 
-TODO: add an overview of functions like in memory.h
+This header file includes the following functions:
 
+build_variant, build_has_gpu_support
+    How this library was built. The cpu variant never uses the gpu.
+
+is_available, will_use_gpu, unavailable_reason
+    Whether the gpu codecs run on the gpu and what is missing if they do not.
+
+device_count, current_device, set_device, device_guard
+    Query and switch the active device. The guard switches back on destruction.
+
+devices, device_names, has_devices, describe_device, describe_devices, memory_info
+    The properties and the memory of the devices.
+
+driver_version, driver_too_old, runtime_version, nvcomp_version
+    The versions of the driver and the libraries.
+
+filters_available, library_paths, report
+    Which plugins and libraries were loaded and from where. The report combines all of the above for a bug report.
 */
 
 #pragma once
 
 #include <array>
+#include <exception>
 #include <format>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,6 +43,7 @@ TODO: add an overview of functions like in memory.h
 #include "compressed/cuda/plugins/gather.h"
 #include "compressed/cuda/plugins/reduce.h"
 #include "compressed/enums.h"
+#include "compressed/logger.h"
 #include "compressed/macros.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
@@ -57,8 +77,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Check if CUDA runtime is available and at least one device exists.
         ///
-        /// Never throws: a library that loads but lacks an expected symbol counts as unavailable, see
-        /// \ref unavailable_reason for the why.
+        /// Never throws. A library that loads but lacks an expected function counts as unavailable, which is logged
+        /// once. See \ref unavailable_reason for the reason in all other cases.
         inline bool is_available() noexcept
         {
             // The cpu variant does not even probe: there is no nvcomp and no plugins to find, and
@@ -73,10 +93,26 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 return cuda_api::instance().available() && nvcomp_api::instance().available() &&
                        cuda_api::instance().has_device();
             }
-            catch (...)
+            catch (const std::exception& e)
             {
-                // TODO: this should emit a diagnostic at least for some common error cases or explicitly state
-                // why not.
+                // Every gpu call ends up here again if a library is broken, a single message is enough.
+                static std::once_flag logged;
+                try
+                {
+                    std::call_once(
+                        logged,
+                        [&]
+                        {
+                            NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
+                                std::format(
+                                    "Failed to load the gpu libraries, falling back to the cpu codecs: {}",
+                                    e.what()));
+                        });
+                }
+                catch (...)
+                {
+                    // The logger itself failed, there is no one left to tell.
+                }
                 return false;
             }
         }
@@ -272,16 +308,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
                 if (!cuda_api::instance().available())
                 {
-                    std::string candidates;
-                    for (const auto candidate : cuda_api::library_candidates())
-                    {
-                        if (!candidates.empty())
-                        {
-                            candidates += ", ";
-                        }
-                        candidates += candidate;
-                    }
-                    return std::format("the cuda runtime could not be loaded (tried: {})", candidates);
+                    return std::format("the cuda runtime ({}) could not be loaded", cuda_api::library_name());
                 }
                 if (!nvcomp_api::instance().available())
                 {
@@ -321,10 +348,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \brief Free and total memory on the currently active device, in bytes.
         inline std::pair<size_t, size_t> memory_info()
         {
-            size_t free_bytes = 0;
-            size_t total_bytes = 0;
-            cuda_api::instance().mem_get_info(free_bytes, total_bytes);
-            return {free_bytes, total_bytes};
+            return cuda_api::instance().memory_info();
         }
 
         /// \brief Free and total memory on `device`, in bytes.

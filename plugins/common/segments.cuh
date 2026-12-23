@@ -1,41 +1,61 @@
+/*
+The segments of a batch buffer in device code.
+
+A batch buffer holds many chunks at ascending offsets that are aligned to 256 bytes. A filter treats each of them, a
+segment, exactly like a buffer of its own, which is what the compressed format records. The filters therefore process
+all segments in one launch: a kernel takes the segment from blockIdx.y and the position in it from blockIdx.x.
+*/
+
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <cuda_runtime.h>
 
-// ##########################################################################
-// Segments (shared by the filter plugins)
-//
-// A batch buffer holds many chunks back to back (at ascending, 256-byte aligned offsets). Every filter treats each
-// chunk - a segment - exactly like a buffer of its own, which is what the compressed format records, so one launch
-// over all the segments of a batch writes the bytes one launch per chunk did. Kernels take the segment from
-// blockIdx.y (+ the slice's first segment) and the position inside it from blockIdx.x; blocks past a segment's own
-// length return at once.
-// ##########################################################################
+#include "common/launch.cuh"
+
 
 namespace plugin
 {
-    /// \brief `count` segments of a buffer: segment s is lengths[s] bytes at byte offsets[s] (device arrays,
-    /// offsets ascending).
+    /// \brief The device view of abi::device_segments.
     struct segments
     {
+        /// The byte offset of each segment in ascending order.
         const size_t* offsets = nullptr;
+        /// The length of each segment in bytes.
         const size_t* lengths = nullptr;
         size_t count = 0;
 
-        __host__ __device__ __forceinline__ size_t offset(const size_t s) const
+        segments() = default;
+
+        explicit segments(const abi::device_segments& table)
+            : offsets(table.offsets)
+            , lengths(table.lengths)
+            , count(table.count)
         {
-            return offsets[s];
         }
 
-        __host__ __device__ __forceinline__ size_t bytes(const size_t s) const
+        /// \brief The first element of segment `s` in `buffer`.
+        template<typename T>
+        __device__ __forceinline__ const T* data(const std::byte* buffer, const size_t s) const
         {
-            return lengths[s];
+            return reinterpret_cast<const T*>(buffer + offsets[s]);
         }
 
-        /// The segment holding byte `position`; bytes between a segment's end and the next offset (padding)
-        /// belong to the segment before them.
+        template<typename T>
+        __device__ __forceinline__ T* data(std::byte* buffer, const size_t s) const
+        {
+            return reinterpret_cast<T*>(buffer + offsets[s]);
+        }
+
+        /// \brief The number of elements of segment `s`.
+        template<typename T>
+        __device__ __forceinline__ size_t size(const size_t s) const
+        {
+            return lengths[s] / sizeof(T);
+        }
+
+        /// \brief The segment holding the byte `position`. The padding after a segment belongs to that segment.
         __host__ __device__ __forceinline__ size_t segment_of(const size_t position) const
         {
             size_t lo = 0;
@@ -56,71 +76,32 @@ namespace plugin
         }
     };
 
-    /// The most segments one launch covers (the grid.y limit).
-    constexpr size_t s_max_grid_y = 65535;
 
-    /// \brief Call `launch(first, n)` for consecutive slices of at most s_max_grid_y segments; stops at the first
-    /// error. `launch` enqueues one kernel with grid.y == n whose segment index is first + blockIdx.y.
-    template<typename Launch>
-    cudaError_t for_each_slice(const size_t count, Launch&& launch)
-    {
-        for (size_t first = 0; first < count; first += s_max_grid_y)
-        {
-            const size_t n = count - first < s_max_grid_y ? count - first : s_max_grid_y;
-            launch(first, static_cast<unsigned int>(n));
-            if (const cudaError_t err = cudaGetLastError(); err != cudaSuccess)
-            {
-                return err;
-            }
-        }
-        return cudaSuccess;
-    }
-
-    /// Blocks of `threads` needed to cover `items`, at least one (a grid dimension of 0 is invalid).
-    inline unsigned int blocks_for(const size_t items, const size_t threads)
-    {
-        const size_t blocks = (items + threads - 1) / threads;
-        return static_cast<unsigned int>(blocks > 0 ? blocks : 1);
-    }
-
-    /// \brief Copy every segment unchanged (a filter whose transform is the identity for this layout).
-    static __global__ void copy_kernel(
-        const uint8_t* __restrict__ input,
-        uint8_t* __restrict__ output,
+    template<typename T>
+    __global__ void copy_kernel(
+        const std::byte* __restrict__ input,
+        std::byte* __restrict__ output,
         const segments segs,
         const size_t first)
     {
         const size_t s = first + blockIdx.y;
-        const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-        if (i < segs.bytes(s))
+        const size_t i = thread_index();
+        if (i < segs.size<T>(s))
         {
-            output[segs.offset(s) + i] = input[segs.offset(s) + i];
+            segs.data<T>(output, s)[i] = segs.data<T>(input, s)[i];
         }
     }
 
-    inline cudaError_t copy_segments(
-        const uint8_t* input,
-        uint8_t* output,
-        const segments& segs,
-        const size_t max_length,
-        cudaStream_t stream)
+    /// \brief Copy every segment, for a filter that does not change them.
+    inline void copy_segments(const abi::filter_batch& batch)
     {
-        constexpr size_t threads = 256;
-        return for_each_slice(
-            segs.count,
-            [&](const size_t first, const unsigned int n)
+        for_each_slice(
+            batch.segments.count,
+            blocks_for(batch.segments.max_length),
+            [&](const dim3& grid, const size_t first)
             {
-                copy_kernel<<<dim3(blocks_for(max_length, threads), n), threads, 0, stream>>>(
-                    input,
-                    output,
-                    segs,
-                    first);
+                copy_kernel<uint8_t>
+                    <<<grid, s_threads, 0, batch.stream>>>(batch.input, batch.output, segments(batch.segments), first);
             });
     }
 } // namespace plugin
-
-#if defined(_WIN32)
-#define PLUGIN_EXPORT __declspec(dllexport)
-#else
-#define PLUGIN_EXPORT __attribute__((visibility("default")))
-#endif

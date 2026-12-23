@@ -126,14 +126,23 @@ TEST_CASE("Every filter writes the pinned bytes and round-trips")
             auto& api = compressed::cuda::cuda_api::instance();
             api.memcpy(a.get(), input.data(), total, cudaMemcpyHostToDevice);
             const compressed::cuda::segment_table table(offsets, lengths);
-            const auto* in = reinterpret_cast<const uint8_t*>(a.get());
-            auto* out = reinterpret_cast<uint8_t*>(b.get());
+            const auto batch = [&](const std::byte* from, std::byte* to)
+            {
+                return compressed::cuda::abi::filter_batch{
+                    .input = from,
+                    .output = to,
+                    .segments = table.device(),
+                    .typesize = typesize,
+                    .row_stride = width,
+                    .stream = cudaStreamPerThread,
+                };
+            };
             const bool ran = compressed::cuda::detail::with_plugin(
                 {info.type},
                 [&](const auto& plugin)
                 {
                     REQUIRE(plugin.available());
-                    plugin.forward_segments(in, out, table.device(), typesize, width, cudaStreamPerThread);
+                    plugin.forward(batch(a.get(), b.get()));
                     api.stream_synchronize(cudaStreamPerThread);
                     const auto forward = download(b.get(), total);
                     uint64_t hash = 0xcbf29ce484222325ull;
@@ -142,13 +151,7 @@ TEST_CASE("Every filter writes the pinned bytes and round-trips")
                         hash = fnv1a(forward.data() + offsets[s], lengths[s], hash);
                     }
                     actual[{info.type, typesize}] = hash;
-                    plugin.backward_segments(
-                        out,
-                        reinterpret_cast<uint8_t*>(a.get()),
-                        table.device(),
-                        typesize,
-                        width,
-                        cudaStreamPerThread);
+                    plugin.backward(batch(b.get(), a.get()));
                     api.stream_synchronize(cudaStreamPerThread);
                     return true;
                 });

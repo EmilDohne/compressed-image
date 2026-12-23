@@ -6,7 +6,6 @@ process-wide mutex (shared by every element type, like the pinned staging slots 
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <exception>
@@ -30,8 +29,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// \brief Serializes the use of one lane (its staging slots and its share of device memory).
             inline std::mutex& lane_mutex(const int device, const size_t lane)
             {
-                static std::array<std::array<std::mutex, 4>, 16> mutexes;
-                return mutexes[static_cast<size_t>(device) % 16][lane % 4];
+                static per_lane<std::mutex> mutexes;
+                return mutexes.at(device, lane);
             }
 
             /// \brief Split `pending` into batches of at most `max_batch_bytes` (by `bytes_of`), never between
@@ -105,9 +104,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 else
                 {
-                    auto& api = cuda_api::instance();
-                    cudaEvent_t ready = api.event_create();
-                    api.event_record(ready, cudaStreamPerThread);
+                    const event ready;
+                    ready.record();
                     std::vector<std::thread> workers;
                     for (size_t lane = 1; lane < lanes; ++lane)
                     {
@@ -117,7 +115,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 try
                                 {
                                     device_guard guard(device);
-                                    cuda_api::instance().stream_wait_event(cudaStreamPerThread, ready);
+                                    ready.wait_on();
                                     work(lane);
                                 }
                                 catch (...)
@@ -131,7 +129,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         worker.join();
                     }
-                    api.event_destroy(ready);
                 }
                 if (error)
                 {

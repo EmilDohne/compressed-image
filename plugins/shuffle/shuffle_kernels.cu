@@ -1,155 +1,97 @@
+/*
+The `shuffle` filter: groups the bytes of a segment by their position within the element, so byte i of element j moves
+to `i * elements + j`.
+*/
+
+#include <cstddef>
 #include <cstdint>
 #include <cuda_runtime.h>
 
+#include "common/launch.cuh"
 #include "common/segments.cuh"
 
-// ##########################################################################
-// shuffle Kernels (compressed_shuffle_plugin)
-//
-// Byte shuffle of each segment (chunk): byte i of element j moves to i * stream_len + j, stream_len = length /
-// typesize, so all i-th bytes of the segment sit together. A pure transpose; it has no notion of rows.
-// ##########################################################################
 
-// A named namespace: nvcc warns (C4211) for non-template kernels in an anonymous one.
-namespace shuffle_detail
+namespace shuffle
 {
-    __global__ void shuffle_forward_kernel(
-        const uint8_t* __restrict__ d_input,
-        uint8_t* __restrict__ d_output,
+    __global__ void shuffle_kernel(
+        const std::byte* __restrict__ d_input,
+        std::byte* __restrict__ d_output,
         const plugin::segments segs,
         const size_t typesize,
         const size_t first)
     {
         const size_t s = first + blockIdx.y;
-        const size_t length = segs.bytes(s);
-        const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-        if (tid < length)
+        const size_t length = segs.lengths[s];
+        const size_t position = plugin::thread_index();
+        if (position < length)
         {
-            // j is the element index, i the byte offset within the element.
-            const size_t stream_len = length / typesize;
-            const size_t j = tid / typesize;
-            const size_t i = tid % typesize;
-            d_output[segs.offset(s) + i * stream_len + j] = d_input[segs.offset(s) + tid];
+            const size_t elements = length / typesize;
+            const size_t element = position / typesize;
+            const size_t byte = position % typesize;
+            d_output[segs.offsets[s] + byte * elements + element] = d_input[segs.offsets[s] + position];
         }
     }
 
-    __global__ void shuffle_backward_kernel(
-        const uint8_t* __restrict__ d_input,
-        uint8_t* __restrict__ d_output,
+    __global__ void unshuffle_kernel(
+        const std::byte* __restrict__ d_input,
+        std::byte* __restrict__ d_output,
         const plugin::segments segs,
         const size_t typesize,
         const size_t first)
     {
         const size_t s = first + blockIdx.y;
-        const size_t length = segs.bytes(s);
-        const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-        if (tid < length)
+        const size_t length = segs.lengths[s];
+        const size_t position = plugin::thread_index();
+        if (position < length)
         {
-            // The input is grouped by byte index: i is the byte offset within the element, j the element index.
-            const size_t stream_len = length / typesize;
-            const size_t i = tid / stream_len;
-            const size_t j = tid % stream_len;
-            d_output[segs.offset(s) + j * typesize + i] = d_input[segs.offset(s) + tid];
+            const size_t elements = length / typesize;
+            const size_t byte = position / elements;
+            const size_t element = position % elements;
+            d_output[segs.offsets[s] + element * typesize + byte] = d_input[segs.offsets[s] + position];
         }
     }
+} // namespace shuffle
 
-    cudaError_t run_shuffle(
-        const uint8_t* d_input,
-        uint8_t* d_output,
-        const plugin::segments& segs,
-        size_t max_length,
-        size_t typesize,
-        bool forward,
-        cudaStream_t stream)
-    {
-        if (typesize == 0)
-        {
-            return cudaErrorInvalidValue;
-        }
-        constexpr size_t threads = 256;
-        const unsigned int blocks = plugin::blocks_for(max_length, threads);
-        return plugin::for_each_slice(
-            segs.count,
-            [&](const size_t first, const unsigned int n)
-            {
-                if (forward)
-                {
-                    shuffle_forward_kernel<<<dim3(blocks, n), threads, 0, stream>>>(
-                        d_input,
-                        d_output,
-                        segs,
-                        typesize,
-                        first);
-                }
-                else
-                {
-                    shuffle_backward_kernel<<<dim3(blocks, n), threads, 0, stream>>>(
-                        d_input,
-                        d_output,
-                        segs,
-                        typesize,
-                        first);
-                }
-            });
-    }
-
-} // namespace shuffle_detail
-
-// ##########################################################################
-// C-/C++-API exports
-// ##########################################################################
-
-using namespace shuffle_detail;
 
 extern "C"
 {
-    /// Every segment of a batch buffer in one launch (see plugin::segments).
-    PLUGIN_EXPORT cudaError_t run_shuffle_forward_segments(
-        const uint8_t* d_input,
-        uint8_t* d_output,
-        const size_t* d_offsets,
-        const size_t* d_lengths,
-        size_t count,
-        size_t max_length,
-        size_t span,
-        size_t type_size,
-        size_t row_stride,
-        cudaStream_t stream)
+    PLUGIN_EXPORT cudaError_t run_shuffle_forward(const plugin::abi::filter_batch& batch)
     {
-        (void)span;
-        (void)row_stride;
-        return run_shuffle(
-            d_input,
-            d_output,
-            plugin::segments{d_offsets, d_lengths, count},
-            max_length,
-            type_size,
-            /*forward=*/true,
-            stream);
+        return plugin::guarded(
+            [&]
+            {
+                plugin::for_each_slice(
+                    batch.segments.count,
+                    plugin::blocks_for(batch.segments.max_length),
+                    [&](const dim3& grid, const size_t first)
+                    {
+                        shuffle::shuffle_kernel<<<grid, plugin::s_threads, 0, batch.stream>>>(
+                            batch.input,
+                            batch.output,
+                            plugin::segments(batch.segments),
+                            batch.typesize,
+                            first);
+                    });
+            });
     }
 
-    PLUGIN_EXPORT cudaError_t run_shuffle_backward_segments(
-        const uint8_t* d_input,
-        uint8_t* d_output,
-        const size_t* d_offsets,
-        const size_t* d_lengths,
-        size_t count,
-        size_t max_length,
-        size_t span,
-        size_t type_size,
-        size_t row_stride,
-        cudaStream_t stream)
+    PLUGIN_EXPORT cudaError_t run_shuffle_backward(const plugin::abi::filter_batch& batch)
     {
-        (void)span;
-        (void)row_stride;
-        return run_shuffle(
-            d_input,
-            d_output,
-            plugin::segments{d_offsets, d_lengths, count},
-            max_length,
-            type_size,
-            /*forward=*/false,
-            stream);
+        return plugin::guarded(
+            [&]
+            {
+                plugin::for_each_slice(
+                    batch.segments.count,
+                    plugin::blocks_for(batch.segments.max_length),
+                    [&](const dim3& grid, const size_t first)
+                    {
+                        shuffle::unshuffle_kernel<<<grid, plugin::s_threads, 0, batch.stream>>>(
+                            batch.input,
+                            batch.output,
+                            plugin::segments(batch.segments),
+                            batch.typesize,
+                            first);
+                    });
+            });
     }
-
-} // extern "C"
+}

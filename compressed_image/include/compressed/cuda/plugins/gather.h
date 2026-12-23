@@ -1,13 +1,17 @@
+/*
+Many copies between device buffers in a single kernel launch.
+*/
+
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cuda_runtime.h>
-#include <optional>
 #include <span>
-#include <string>
-#include <string_view>
 
 #include "compressed/cuda/hooks/cuda_hook.h"
+#include "compressed/cuda/memory.h"
+#include "compressed/cuda/plugins/abi.h"
 #include "compressed/cuda/plugins/plugin.h"
 #include "compressed/macros.h"
 
@@ -16,121 +20,108 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        /// \brief Many device-to-device copies in one kernel launch (the `gather` plugin, cub's batched memcpy).
+        /// \brief The hook of the `gather` plugin.
         ///
-        /// Falls back to one cudaMemcpyAsync per copy when the plugin is missing, so it is always safe to call.
+        /// Without the plugin every copy is enqueued on its own, so the functions can always be called.
         class gather final : public detail::plugin_library
         {
         public:
             static gather& instance()
             {
-                static gather inst;
-                return inst;
+                static gather hook;
+                return hook;
             }
 
-            /// \brief Copy `sizes[i]` bytes from `srcs[i]` to `dsts[i]` (all device memory) on `stream`.
+            /// \brief Copy `sizes[i]` bytes from `srcs[i]` to `dsts[i]`.
             ///
-            /// The pointer and size lists are host vectors; they are uploaded stream-ordered.
+            /// \param dsts   The device pointers to write to.
+            /// \param srcs   The device pointers to read from.
+            /// \param sizes  The number of bytes of each copy.
+            /// \param stream The stream to enqueue the copies on.
             void copy(
                 std::span<std::byte* const> dsts,
                 std::span<const std::byte* const> srcs,
                 std::span<const size_t> sizes,
-                cudaStream_t stream = cudaStreamPerThread) const
+                const cudaStream_t stream = cudaStreamPerThread) const
             {
                 if (dsts.empty())
                 {
                     return;
                 }
-                auto& api = cuda_api::instance();
-                if (!m_gather)
+
+                if (!this->available())
                 {
                     for (size_t i = 0; i < dsts.size(); ++i)
                     {
-                        api.memcpy_async(dsts[i], srcs[i], sizes[i], cudaMemcpyDeviceToDevice, stream);
+                        cuda_api::instance().memcpy_async(dsts[i], srcs[i], sizes[i], cudaMemcpyDeviceToDevice, stream);
                     }
                     return;
                 }
-                // One device allocation for the three lists: [srcs | dsts | sizes].
-                const size_t n = dsts.size();
-                void* lists = nullptr;
-                api.malloc_async(lists, 3 * n * sizeof(size_t), stream);
-                auto* base = static_cast<std::byte*>(lists);
-                auto* d_srcs = reinterpret_cast<const uint8_t**>(base);
-                auto* d_dsts = reinterpret_cast<uint8_t**>(base + n * sizeof(void*));
-                auto* d_sizes = reinterpret_cast<size_t*>(base + 2 * n * sizeof(void*));
-                api.memcpy_async(d_srcs, srcs.data(), n * sizeof(void*), cudaMemcpyHostToDevice, stream);
-                api.memcpy_async(d_dsts, dsts.data(), n * sizeof(void*), cudaMemcpyHostToDevice, stream);
-                api.memcpy_async(d_sizes, sizes.data(), n * sizeof(size_t), cudaMemcpyHostToDevice, stream);
-                const cudaError_t err = m_gather(d_srcs, d_dsts, d_sizes, n, stream);
-                api.free_async(lists, stream);
-                if (err != cudaSuccess)
-                {
-                    throw std::runtime_error(std::string("run_gather failed: ") + api.get_error_string(err));
-                }
+
+                const auto device_srcs = cuda_device_buffer_async<const std::byte*>::from_host(srcs, stream);
+                const auto device_dsts = cuda_device_buffer_async<std::byte*>::from_host(dsts, stream);
+                const auto device_sizes = cuda_device_buffer_async<size_t>::from_host(sizes, stream);
+                plugin_library::call(
+                    m_gather,
+                    device_srcs.get(),
+                    device_dsts.get(),
+                    device_sizes.get(),
+                    dsts.size(),
+                    stream);
             }
 
-            /// \brief Copy rectangles between device buffers in one launch: `items` holds 6 values per rectangle (dst,
-            /// src, dst pitch, src pitch, row bytes, rows; addresses and pitches in bytes).
+            /// \brief Copy rectangles between device buffers.
             ///
-            /// The list is a host vector, uploaded stream-ordered.
-            void copy_2d(std::span<const size_t> items, cudaStream_t stream = cudaStreamPerThread) const
+            /// \param rectangles The rectangles to copy. The list itself lives on the host.
+            /// \param stream     The stream to enqueue the copies on.
+            void copy_2d(
+                std::span<const abi::copy_rectangle> rectangles,
+                const cudaStream_t stream = cudaStreamPerThread) const
             {
-                if (items.empty())
+                if (rectangles.empty())
                 {
                     return;
                 }
-                auto& api = cuda_api::instance();
-                const size_t n = items.size() / 6;
-                if (!m_gather_2d)
+
+                if (!this->available())
                 {
-                    for (size_t i = 0; i < n; ++i)
+                    for (const auto& rectangle : rectangles)
                     {
-                        const size_t* item = items.data() + i * 6;
-                        api.memcpy_2d_async(
-                            reinterpret_cast<void*>(item[0]),
-                            item[2],
-                            reinterpret_cast<const void*>(item[1]),
-                            item[3],
-                            item[4],
-                            item[5],
+                        cuda_api::instance().memcpy_2d_async(
+                            rectangle.dst,
+                            rectangle.dst_pitch,
+                            rectangle.src,
+                            rectangle.src_pitch,
+                            rectangle.row_bytes,
+                            rectangle.rows,
                             cudaMemcpyDeviceToDevice,
                             stream);
                     }
                     return;
                 }
+
                 size_t max_bytes = 0;
-                for (size_t i = 0; i < n; ++i)
+                for (const auto& rectangle : rectangles)
                 {
-                    max_bytes = std::max(max_bytes, items[i * 6 + 4] * items[i * 6 + 5]);
+                    max_bytes = std::max(max_bytes, rectangle.row_bytes * rectangle.rows);
                 }
-                void* list = nullptr;
-                api.malloc_async(list, items.size_bytes(), stream);
-                api.memcpy_async(list, items.data(), items.size_bytes(), cudaMemcpyHostToDevice, stream);
-                const cudaError_t err = m_gather_2d(static_cast<const size_t*>(list), n, max_bytes, stream);
-                api.free_async(list, stream);
-                if (err != cudaSuccess)
-                {
-                    throw std::runtime_error(std::string("run_gather_2d failed: ") + api.get_error_string(err));
-                }
+                const auto device_rectangles =
+                    cuda_device_buffer_async<abi::copy_rectangle>::from_host(rectangles, stream);
+                plugin_library::call(m_gather_2d, device_rectangles.get(), rectangles.size(), max_bytes, stream);
             }
 
         private:
-            using gather_function_t =
-                cudaError_t (*)(const uint8_t* const*, uint8_t* const*, const size_t*, size_t, cudaStream_t);
-            using gather_2d_function_t = cudaError_t (*)(const size_t*, size_t, size_t, cudaStream_t);
-
             gather()
                 : plugin_library("gather")
             {
-                if (available())
-                {
-                    m_gather = symbol<gather_function_t>("run_gather");
-                    m_gather_2d = symbol<gather_2d_function_t>("run_gather_2d");
-                }
             }
 
-            gather_function_t m_gather = nullptr;
-            gather_2d_function_t m_gather_2d = nullptr;
+            proc::dynamic_function<
+                cudaError_t(const std::byte* const*, std::byte* const*, const size_t*, size_t, cudaStream_t)>
+                m_gather{this->library(), "run_gather"};
+            proc::dynamic_function<cudaError_t(const abi::copy_rectangle*, size_t, size_t, cudaStream_t)> m_gather_2d{
+                this->library(),
+                "run_gather_2d"};
         };
     } // namespace cuda
 } // namespace NAMESPACE_COMPRESSED_IMAGE

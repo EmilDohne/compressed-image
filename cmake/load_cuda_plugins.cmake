@@ -1,6 +1,7 @@
 # One CUDA plugin: the shared library compressed_<NAME>_plugin, which the library dlopens by that name
 # (compressed/cuda/plugins/plugin.h). SOURCES default to <NAME>/<NAME>_kernels.cu, relative to the calling directory
-# (plugins/), which is also on the include path for plugins/common. Called from plugins/CMakeLists.txt only.
+# (plugins/). That directory is on the include path for plugins/common, the headers of the library are for
+# compressed/cuda/plugins/abi.h. Called from plugins/CMakeLists.txt only.
 function(compressed_add_cuda_plugin NAME)
    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES")
    if (NOT ARG_SOURCES)
@@ -15,7 +16,11 @@ function(compressed_add_cuda_plugin NAME)
       CUDA_STANDARD_REQUIRED ON
       POSITION_INDEPENDENT_CODE ON
    )
-   target_include_directories(${_target} PRIVATE ${CUDAToolkit_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
+   target_include_directories(${_target} PRIVATE
+      ${CUDAToolkit_INCLUDE_DIRS}
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/../compressed_image/include
+   )
 
    # /Zc:preprocessor is required: from CUDA 13 on, CCCL is pulled into every .cu translation
    # unit and refuses to compile under MSVC's traditional preprocessor.

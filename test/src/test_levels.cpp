@@ -429,21 +429,17 @@ namespace
             CHECK(bit_equal(decoded[c], data[c]));
         }
 
-        auto& api = compressed::cuda::cuda_api::instance();
-        std::vector<void*> buffers(data.size());
+        std::vector<compressed::cuda::cuda_device_buffer<T>> buffers;
         std::vector<compressed::cuda::device_span<const T>> device;
-        for (size_t c = 0; c < data.size(); ++c)
+        for (const auto& channel : data)
         {
-            api.malloc(buffers[c], data[c].size() * sizeof(T));
-            api.memcpy(buffers[c], data[c].data(), data[c].size() * sizeof(T), cudaMemcpyHostToDevice);
-            device.emplace_back(static_cast<const T*>(buffers[c]), data[c].size());
+            auto& buffer = buffers.emplace_back(compressed::cuda::make_device_buffer<T>(channel.size()));
+            compressed::cuda::cuda_api::instance()
+                .memcpy(buffer.get_raw(), channel.data(), buffer.bytes(), cudaMemcpyHostToDevice);
+            device.emplace_back(buffer.get(), channel.size());
         }
         const compressed::image<T> from_device(device, width, height, names, params);
         check_same_levels(from_device, host);
-        for (void* buffer : buffers)
-        {
-            api.free(buffer);
-        }
     }
 
     template<typename T>

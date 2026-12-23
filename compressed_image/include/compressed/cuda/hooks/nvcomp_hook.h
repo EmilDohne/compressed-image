@@ -1,5 +1,16 @@
+/*
+nvcomp, loaded at runtime. `nvcomp_api` resolves the batched functions of every codec the library uses by name, so that
+nothing links against nvcomp.
+
+nvcomp calls the pieces it compresses independently of each other 'chunks'. We call these blocks, as each of our chunks
+is split into several of them.
+*/
+
 #pragma once
 
+#include <cstddef>
+#include <cuda_runtime.h>
+#include <format>
 #include <nvcomp.h>
 #include <nvcomp/cascaded.h>
 #include <nvcomp/deflate.h>
@@ -9,662 +20,389 @@
 #include <nvcomp/version.h>
 #include <nvcomp/zstd.h>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 
 #include "compressed/cuda/hooks/proc_util.h"
 #include "compressed/macros.h"
 
-namespace NAMESPACE_COMPRESSED_IMAGE::cuda
+
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
-    /// \brief Singleton class for dynamically loading nvcomp functions and constants at runtime.
-    class nvcomp_api
+    namespace cuda
     {
-    public:
-        static nvcomp_api& instance()
+        namespace detail
         {
-            static nvcomp_api inst;
-            return inst;
-        }
-
-        bool available() const noexcept
-        {
-            return handle_ != nullptr;
-        }
-
-        /// \brief The library file name we try to load, e.g. "nvcomp64_5.dll".
-        ///
-        /// This is the soname, which is what ships next to our binaries (see
-        /// cmake/fetch_nvcomp.cmake); a toolkit-style install carrying only the unversioned
-        /// libnvcomp.so development symlink is not a supported deployment.
-        static constexpr std::string_view library_name() noexcept
-        {
-#if defined(_WIN32)
-            return "nvcomp64_5.dll";
-#elif defined(__linux__)
-            return "libnvcomp.so.5";
-#else
-            return {};
-#endif
-        }
-
-        /// \brief The full path nvcomp was resolved from, or nullopt if it is not loaded.
-        std::optional<std::string> library_path() const
-        {
-            return proc::module_path(handle_);
-        }
-
-        /// \brief The nvcomp version, as (major, minor, patch).
-        ///
-        /// This comes from the headers we compiled against rather than from the loaded library -
-        /// nvcomp exposes no runtime version symbol - so it describes what this build expects, which
-        /// is what matters when a symbol fails to resolve.
-        static constexpr std::tuple<int, int, int> version() noexcept
-        {
-            return {NVCOMP_VER_MAJOR, NVCOMP_VER_MINOR, NVCOMP_VER_PATCH};
-        }
-
-        // --- LZ4 API ---
-        nvcompStatus_t LZ4CompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedLZ4CompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return lz4_comp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t LZ4DecompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedLZ4DecompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return lz4_decomp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t LZ4CompressGetMaxOutputChunkSize(size_t s, nvcompBatchedLZ4CompressOpts_t o, size_t* m) const
-        {
-            return lz4_max_out_fn_(s, o, m);
-        }
-
-        nvcompStatus_t LZ4CompressAsync(
-            const void* const* u,
-            const size_t* us,
-            size_t ms,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* cp,
-            size_t* cs,
-            nvcompBatchedLZ4CompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return lz4_compress_fn_(u, us, ms, b, tp, tb, cp, cs, o, st, stream);
-        }
-
-        nvcompStatus_t LZ4DecompressAsync(
-            const void* const* cp,
-            const size_t* cs,
-            const size_t* us,
-            size_t* ac,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* up,
-            nvcompBatchedLZ4DecompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return lz4_decompress_fn_(cp, cs, us, ac, b, tp, tb, up, o, st, stream);
-        }
-
-        // --- Cascaded API ---
-        nvcompStatus_t CascadedCompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedCascadedCompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return cascaded_comp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t CascadedDecompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedCascadedDecompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return cascaded_decomp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t CascadedCompressGetMaxOutputChunkSize(size_t s, nvcompBatchedCascadedCompressOpts_t o, size_t* m)
-            const
-        {
-            return cascaded_max_out_fn_(s, o, m);
-        }
-
-        nvcompStatus_t CascadedCompressAsync(
-            const void* const* u,
-            const size_t* us,
-            size_t ms,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* cp,
-            size_t* cs,
-            nvcompBatchedCascadedCompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return cascaded_compress_fn_(u, us, ms, b, tp, tb, cp, cs, o, st, stream);
-        }
-
-        nvcompStatus_t CascadedDecompressAsync(
-            const void* const* cp,
-            const size_t* cs,
-            const size_t* us,
-            size_t* ac,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* up,
-            nvcompBatchedCascadedDecompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return cascaded_decompress_fn_(cp, cs, us, ac, b, tp, tb, up, o, st, stream);
-        }
-
-        // --- Deflate API ---
-        nvcompStatus_t DeflateCompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedDeflateCompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return deflate_comp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t DeflateDecompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedDeflateDecompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return deflate_decomp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t DeflateCompressGetMaxOutputChunkSize(size_t s, nvcompBatchedDeflateCompressOpts_t o, size_t* m)
-            const
-        {
-            return deflate_max_out_fn_(s, o, m);
-        }
-
-        nvcompStatus_t DeflateCompressAsync(
-            const void* const* u,
-            const size_t* us,
-            size_t ms,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* cp,
-            size_t* cs,
-            nvcompBatchedDeflateCompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return deflate_compress_fn_(u, us, ms, b, tp, tb, cp, cs, o, st, stream);
-        }
-
-        nvcompStatus_t DeflateDecompressAsync(
-            const void* const* cp,
-            const size_t* cs,
-            const size_t* us,
-            size_t* ac,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* up,
-            nvcompBatchedDeflateDecompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return deflate_decompress_fn_(cp, cs, us, ac, b, tp, tb, up, o, st, stream);
-        }
-
-        // --- Gdeflate API ---
-        nvcompStatus_t GdeflateCompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedGdeflateCompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return gdeflate_comp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t GdeflateDecompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedGdeflateDecompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return gdeflate_decomp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t GdeflateCompressGetMaxOutputChunkSize(size_t s, nvcompBatchedGdeflateCompressOpts_t o, size_t* m)
-            const
-        {
-            return gdeflate_max_out_fn_(s, o, m);
-        }
-
-        nvcompStatus_t GdeflateCompressAsync(
-            const void* const* u,
-            const size_t* us,
-            size_t ms,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* cp,
-            size_t* cs,
-            nvcompBatchedGdeflateCompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return gdeflate_compress_fn_(u, us, ms, b, tp, tb, cp, cs, o, st, stream);
-        }
-
-        nvcompStatus_t GdeflateDecompressAsync(
-            const void* const* cp,
-            const size_t* cs,
-            const size_t* us,
-            size_t* ac,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* up,
-            nvcompBatchedGdeflateDecompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return gdeflate_decompress_fn_(cp, cs, us, ac, b, tp, tb, up, o, st, stream);
-        }
-
-        // --- Snappy API ---
-        nvcompStatus_t SnappyCompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedSnappyCompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return snappy_comp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t SnappyDecompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedSnappyDecompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return snappy_decomp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t SnappyCompressGetMaxOutputChunkSize(size_t s, nvcompBatchedSnappyCompressOpts_t o, size_t* m)
-            const
-        {
-            return snappy_max_out_fn_(s, o, m);
-        }
-
-        nvcompStatus_t SnappyCompressAsync(
-            const void* const* u,
-            const size_t* us,
-            size_t ms,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* cp,
-            size_t* cs,
-            nvcompBatchedSnappyCompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return snappy_compress_fn_(u, us, ms, b, tp, tb, cp, cs, o, st, stream);
-        }
-
-        nvcompStatus_t SnappyDecompressAsync(
-            const void* const* cp,
-            const size_t* cs,
-            const size_t* us,
-            size_t* ac,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* up,
-            nvcompBatchedSnappyDecompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return snappy_decompress_fn_(cp, cs, us, ac, b, tp, tb, up, o, st, stream);
-        }
-
-        // --- Zstd API ---
-        nvcompStatus_t ZstdCompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedZstdCompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return zstd_comp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t ZstdDecompressGetTempSizeAsync(
-            size_t n,
-            size_t s,
-            nvcompBatchedZstdDecompressOpts_t o,
-            size_t* t,
-            size_t m) const
-        {
-            return zstd_decomp_temp_fn_(n, s, o, t, m);
-        }
-
-        nvcompStatus_t ZstdCompressGetMaxOutputChunkSize(size_t s, nvcompBatchedZstdCompressOpts_t o, size_t* m) const
-        {
-            return zstd_max_out_fn_(s, o, m);
-        }
-
-        nvcompStatus_t ZstdCompressAsync(
-            const void* const* u,
-            const size_t* us,
-            size_t ms,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* cp,
-            size_t* cs,
-            nvcompBatchedZstdCompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return zstd_compress_fn_(u, us, ms, b, tp, tb, cp, cs, o, st, stream);
-        }
-
-        nvcompStatus_t ZstdDecompressAsync(
-            const void* const* cp,
-            const size_t* cs,
-            const size_t* us,
-            size_t* ac,
-            size_t b,
-            void* tp,
-            size_t tb,
-            void* const* up,
-            nvcompBatchedZstdDecompressOpts_t o,
-            nvcompStatus_t* st,
-            cudaStream_t stream) const
-        {
-            return zstd_decompress_fn_(cp, cs, us, ac, b, tp, tb, up, o, st, stream);
-        }
-
-        nvcomp_api(const nvcomp_api&) = delete;
-        nvcomp_api& operator=(const nvcomp_api&) = delete;
-
-    private:
-        nvcomp_api()
-        {
-            const std::string lib_name{library_name()};
-            if (lib_name.empty())
+            /// \brief A human-readable description of an nvcomp status.
+            [[nodiscard]] constexpr std::string_view to_string(const nvcompStatus_t status) noexcept
             {
-                return;
+                switch (status)
+                {
+                case nvcompStatus_t::nvcompSuccess:
+                    return "success";
+                case nvcompStatus_t::nvcompErrorInvalidValue:
+                    return "invalid value";
+                case nvcompStatus_t::nvcompErrorNotSupported:
+                    return "not supported";
+                case nvcompStatus_t::nvcompErrorCannotDecompress:
+                    return "cannot decompress";
+                case nvcompStatus_t::nvcompErrorBadChecksum:
+                    return "bad checksum";
+                case nvcompStatus_t::nvcompErrorCannotVerifyChecksums:
+                    return "cannot verify checksums";
+                case nvcompStatus_t::nvcompErrorOutputBufferTooSmall:
+                    return "output buffer too small";
+                case nvcompStatus_t::nvcompErrorWrongHeaderLength:
+                    return "wrong header length";
+                case nvcompStatus_t::nvcompErrorAlignment:
+                    return "alignment error";
+                case nvcompStatus_t::nvcompErrorChunkSizeTooLarge:
+                    return "chunk size too large";
+                case nvcompStatus_t::nvcompErrorCannotCompress:
+                    return "cannot compress";
+                case nvcompStatus_t::nvcompErrorWrongInputLength:
+                    return "wrong input length";
+                case nvcompStatus_t::nvcompErrorCudaError:
+                    return "CUDA error";
+                case nvcompStatus_t::nvcompErrorInternal:
+                    return "internal error";
+                default:
+                    return "unknown error";
+                }
             }
-            handle_ = proc::load_library(lib_name);
-            if (!handle_)
-                return;
+        } // namespace detail
 
-#define LOAD_FN(fn, member) member = proc::get_symbol<decltype(member)>(handle_, #fn, lib_name)
-#define LOAD_VAR(type, name, member) member = proc::get_symbol<type*>(handle_, #name, lib_name)
 
-            // --- LZ4 ---
-            LOAD_FN(nvcompBatchedLZ4CompressGetTempSizeAsync, lz4_comp_temp_fn_);
-            LOAD_FN(nvcompBatchedLZ4DecompressGetTempSizeAsync, lz4_decomp_temp_fn_);
-            LOAD_FN(nvcompBatchedLZ4CompressGetMaxOutputChunkSize, lz4_max_out_fn_);
-            LOAD_FN(nvcompBatchedLZ4CompressAsync, lz4_compress_fn_);
-            LOAD_FN(nvcompBatchedLZ4DecompressAsync, lz4_decompress_fn_);
+        /// \brief The arguments of a batched nvcomp compression call. All arrays live on the device and hold one entry
+        /// per block.
+        struct nvcomp_compress_batch
+        {
+            size_t num_blocks = 0;
+            /// The size of the largest uncompressed block in bytes.
+            size_t block_size = 0;
+            const void* const* uncompressed_ptrs = nullptr;
+            const size_t* uncompressed_sizes = nullptr;
+            /// Temporary device memory of at least `compress_scratch_bytes` bytes.
+            void* scratch = nullptr;
+            size_t scratch_bytes = 0;
+            /// Where to write each block, with room for `max_compressed_bytes` bytes.
+            void* const* compressed_ptrs = nullptr;
+            /// Written by the call: the compressed size of each block in bytes.
+            size_t* compressed_sizes = nullptr;
+            /// Written by the call.
+            nvcompStatus_t* statuses = nullptr;
+        };
 
-            // --- Cascaded ---
-            LOAD_FN(nvcompBatchedCascadedCompressGetTempSizeAsync, cascaded_comp_temp_fn_);
-            LOAD_FN(nvcompBatchedCascadedDecompressGetTempSizeAsync, cascaded_decomp_temp_fn_);
-            LOAD_FN(nvcompBatchedCascadedCompressGetMaxOutputChunkSize, cascaded_max_out_fn_);
-            LOAD_FN(nvcompBatchedCascadedCompressAsync, cascaded_compress_fn_);
-            LOAD_FN(nvcompBatchedCascadedDecompressAsync, cascaded_decompress_fn_);
 
-            // --- Deflate ---
-            LOAD_FN(nvcompBatchedDeflateCompressGetTempSizeAsync, deflate_comp_temp_fn_);
-            LOAD_FN(nvcompBatchedDeflateDecompressGetTempSizeAsync, deflate_decomp_temp_fn_);
-            LOAD_FN(nvcompBatchedDeflateCompressGetMaxOutputChunkSize, deflate_max_out_fn_);
-            LOAD_FN(nvcompBatchedDeflateCompressAsync, deflate_compress_fn_);
-            LOAD_FN(nvcompBatchedDeflateDecompressAsync, deflate_decompress_fn_);
+        /// \brief The arguments of a batched nvcomp decompression call. All arrays live on the device and hold one
+        /// entry per block.
+        struct nvcomp_decompress_batch
+        {
+            size_t num_blocks = 0;
+            const void* const* compressed_ptrs = nullptr;
+            const size_t* compressed_sizes = nullptr;
+            /// Temporary device memory of at least `decompress_scratch_bytes` bytes.
+            void* scratch = nullptr;
+            size_t scratch_bytes = 0;
+            /// Where to write each block.
+            void* const* uncompressed_ptrs = nullptr;
+            /// The size of each uncompressed block in bytes.
+            const size_t* uncompressed_sizes = nullptr;
+            /// Written by the call: the number of bytes each block decompressed to.
+            size_t* decompressed_sizes = nullptr;
+            /// Written by the call.
+            nvcompStatus_t* statuses = nullptr;
+        };
 
-            // --- Gdeflate ---
-            LOAD_FN(nvcompBatchedGdeflateCompressGetTempSizeAsync, gdeflate_comp_temp_fn_);
-            LOAD_FN(nvcompBatchedGdeflateDecompressGetTempSizeAsync, gdeflate_decomp_temp_fn_);
-            LOAD_FN(nvcompBatchedGdeflateCompressGetMaxOutputChunkSize, gdeflate_max_out_fn_);
-            LOAD_FN(nvcompBatchedGdeflateCompressAsync, gdeflate_compress_fn_);
-            LOAD_FN(nvcompBatchedGdeflateDecompressAsync, gdeflate_decompress_fn_);
 
-            // --- Snappy ---
-            LOAD_FN(nvcompBatchedSnappyCompressGetTempSizeAsync, snappy_comp_temp_fn_);
-            LOAD_FN(nvcompBatchedSnappyDecompressGetTempSizeAsync, snappy_decomp_temp_fn_);
-            LOAD_FN(nvcompBatchedSnappyCompressGetMaxOutputChunkSize, snappy_max_out_fn_);
-            LOAD_FN(nvcompBatchedSnappyCompressAsync, snappy_compress_fn_);
-            LOAD_FN(nvcompBatchedSnappyDecompressAsync, snappy_decompress_fn_);
+        /// \brief The batched functions of one nvcomp codec.
+        ///
+        /// These have the same shape for every codec and only differ in the types of their options. Every function
+        /// throws a std::runtime_error naming the nvcomp function if it fails or if nvcomp is not loaded.
+        template<typename CompressOptions, typename DecompressOptions>
+        class nvcomp_codec
+        {
+        public:
+            using compress_options = CompressOptions;
+            using decompress_options = DecompressOptions;
 
-            // --- Zstd ---
-            LOAD_FN(nvcompBatchedZstdCompressGetTempSizeAsync, zstd_comp_temp_fn_);
-            LOAD_FN(nvcompBatchedZstdDecompressGetTempSizeAsync, zstd_decomp_temp_fn_);
-            LOAD_FN(nvcompBatchedZstdCompressGetMaxOutputChunkSize, zstd_max_out_fn_);
-            LOAD_FN(nvcompBatchedZstdCompressAsync, zstd_compress_fn_);
-            LOAD_FN(nvcompBatchedZstdDecompressAsync, zstd_decompress_fn_);
+            /// \param library The nvcomp library to resolve the functions from.
+            /// \param name    The codec as spelled in nvcomp's function names, e.g. "Zstd".
+            nvcomp_codec(const proc::dynamic_library& library, const std::string_view name)
+                : m_compress_temp_size(library, std::format("nvcompBatched{}CompressGetTempSizeAsync", name))
+                , m_decompress_temp_size(library, std::format("nvcompBatched{}DecompressGetTempSizeAsync", name))
+                , m_max_output_size(library, std::format("nvcompBatched{}CompressGetMaxOutputChunkSize", name))
+                , m_compress(library, std::format("nvcompBatched{}CompressAsync", name))
+                , m_decompress(library, std::format("nvcompBatched{}DecompressAsync", name))
+            {
+            }
 
-#undef LOAD_FN
-#undef LOAD_VAR
-        }
+            /// \brief The temporary device memory needed to compress `num_blocks` blocks of `block_size` bytes.
+            [[nodiscard]] size_t compress_scratch_bytes(
+                const size_t num_blocks,
+                const size_t block_size,
+                const CompressOptions& options) const
+            {
+                size_t bytes = 0;
+                nvcomp_codec::call(
+                    m_compress_temp_size,
+                    num_blocks,
+                    block_size,
+                    options,
+                    &bytes,
+                    num_blocks * block_size);
+                return bytes;
+            }
 
-        proc::library_handle handle_ = nullptr;
+            /// \brief The temporary device memory needed to decompress `num_blocks` blocks of `block_size` bytes.
+            [[nodiscard]] size_t decompress_scratch_bytes(
+                const size_t num_blocks,
+                const size_t block_size,
+                const DecompressOptions& options) const
+            {
+                size_t bytes = 0;
+                nvcomp_codec::call(
+                    m_decompress_temp_size,
+                    num_blocks,
+                    block_size,
+                    options,
+                    &bytes,
+                    num_blocks * block_size);
+                return bytes;
+            }
 
-        // --- Function Pointer Types ---
+            /// \brief The largest size a block of `block_size` bytes may compress to.
+            [[nodiscard]] size_t max_compressed_bytes(const size_t block_size, const CompressOptions& options) const
+            {
+                size_t bytes = 0;
+                nvcomp_codec::call(m_max_output_size, block_size, options, &bytes);
+                return bytes;
+            }
 
-        // Type definitions matching exact function layouts
-        nvcompStatus_t (*lz4_comp_temp_fn_)(size_t, size_t, nvcompBatchedLZ4CompressOpts_t, size_t*, size_t) = nullptr;
-        nvcompStatus_t (*lz4_decomp_temp_fn_)(size_t, size_t, nvcompBatchedLZ4DecompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*lz4_max_out_fn_)(size_t, nvcompBatchedLZ4CompressOpts_t, size_t*) = nullptr;
-        nvcompStatus_t (*lz4_compress_fn_)(
-            const void* const*,
-            const size_t*,
-            size_t,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            size_t*,
-            nvcompBatchedLZ4CompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-        nvcompStatus_t (*lz4_decompress_fn_)(
-            const void* const*,
-            const size_t*,
-            const size_t*,
-            size_t*,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            nvcompBatchedLZ4DecompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
+            /// \brief Enqueue the compression of a batch of blocks on `stream`.
+            void compress(
+                const nvcomp_compress_batch& batch,
+                const CompressOptions& options,
+                const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                nvcomp_codec::call(
+                    m_compress,
+                    batch.uncompressed_ptrs,
+                    batch.uncompressed_sizes,
+                    batch.block_size,
+                    batch.num_blocks,
+                    batch.scratch,
+                    batch.scratch_bytes,
+                    batch.compressed_ptrs,
+                    batch.compressed_sizes,
+                    options,
+                    batch.statuses,
+                    stream);
+            }
 
-        nvcompStatus_t (*cascaded_comp_temp_fn_)(size_t, size_t, nvcompBatchedCascadedCompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (
-            *cascaded_decomp_temp_fn_)(size_t, size_t, nvcompBatchedCascadedDecompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*cascaded_max_out_fn_)(size_t, nvcompBatchedCascadedCompressOpts_t, size_t*) = nullptr;
-        nvcompStatus_t (*cascaded_compress_fn_)(
-            const void* const*,
-            const size_t*,
-            size_t,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            size_t*,
-            nvcompBatchedCascadedCompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-        nvcompStatus_t (*cascaded_decompress_fn_)(
-            const void* const*,
-            const size_t*,
-            const size_t*,
-            size_t*,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            nvcompBatchedCascadedDecompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
+            /// \brief Enqueue the decompression of a batch of blocks on `stream`.
+            void decompress(
+                const nvcomp_decompress_batch& batch,
+                const DecompressOptions& options,
+                const cudaStream_t stream = cudaStreamPerThread) const
+            {
+                nvcomp_codec::call(
+                    m_decompress,
+                    batch.compressed_ptrs,
+                    batch.compressed_sizes,
+                    batch.uncompressed_sizes,
+                    batch.decompressed_sizes,
+                    batch.num_blocks,
+                    batch.scratch,
+                    batch.scratch_bytes,
+                    batch.uncompressed_ptrs,
+                    options,
+                    batch.statuses,
+                    stream);
+            }
 
-        nvcompStatus_t (*deflate_comp_temp_fn_)(size_t, size_t, nvcompBatchedDeflateCompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (
-            *deflate_decomp_temp_fn_)(size_t, size_t, nvcompBatchedDeflateDecompressOpts_t, size_t*, size_t) = nullptr;
-        nvcompStatus_t (*deflate_max_out_fn_)(size_t, nvcompBatchedDeflateCompressOpts_t, size_t*) = nullptr;
-        nvcompStatus_t (*deflate_compress_fn_)(
-            const void* const*,
-            const size_t*,
-            size_t,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            size_t*,
-            nvcompBatchedDeflateCompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-        nvcompStatus_t (*deflate_decompress_fn_)(
-            const void* const*,
-            const size_t*,
-            const size_t*,
-            size_t*,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            nvcompBatchedDeflateDecompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
+            /// \brief Whether the functions of the nvcomp headers have the signatures this class calls them with.
+            template<
+                typename CompressTempSize,
+                typename DecompressTempSize,
+                typename MaxOutputSize,
+                typename Compress,
+                typename Decompress>
+            [[nodiscard]] static consteval bool matches() noexcept
+            {
+                return std::is_same_v<CompressTempSize, compress_temp_size_signature> &&
+                       std::is_same_v<DecompressTempSize, decompress_temp_size_signature> &&
+                       std::is_same_v<MaxOutputSize, max_output_size_signature> &&
+                       std::is_same_v<Compress, compress_signature> && std::is_same_v<Decompress, decompress_signature>;
+            }
 
-        nvcompStatus_t (*gdeflate_comp_temp_fn_)(size_t, size_t, nvcompBatchedGdeflateCompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (
-            *gdeflate_decomp_temp_fn_)(size_t, size_t, nvcompBatchedGdeflateDecompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*gdeflate_max_out_fn_)(size_t, nvcompBatchedGdeflateCompressOpts_t, size_t*) = nullptr;
-        nvcompStatus_t (*gdeflate_compress_fn_)(
-            const void* const*,
-            const size_t*,
-            size_t,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            size_t*,
-            nvcompBatchedGdeflateCompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-        nvcompStatus_t (*gdeflate_decompress_fn_)(
-            const void* const*,
-            const size_t*,
-            const size_t*,
-            size_t*,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            nvcompBatchedGdeflateDecompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
+        private:
+            using compress_temp_size_signature = nvcompStatus_t(size_t, size_t, CompressOptions, size_t*, size_t);
+            using decompress_temp_size_signature = nvcompStatus_t(size_t, size_t, DecompressOptions, size_t*, size_t);
+            using max_output_size_signature = nvcompStatus_t(size_t, CompressOptions, size_t*);
+            using compress_signature = nvcompStatus_t(
+                const void* const*,
+                const size_t*,
+                size_t,
+                size_t,
+                void*,
+                size_t,
+                void* const*,
+                size_t*,
+                CompressOptions,
+                nvcompStatus_t*,
+                cudaStream_t);
+            using decompress_signature = nvcompStatus_t(
+                const void* const*,
+                const size_t*,
+                const size_t*,
+                size_t*,
+                size_t,
+                void*,
+                size_t,
+                void* const*,
+                DecompressOptions,
+                nvcompStatus_t*,
+                cudaStream_t);
 
-        nvcompStatus_t (*snappy_comp_temp_fn_)(size_t, size_t, nvcompBatchedSnappyCompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*snappy_decomp_temp_fn_)(size_t, size_t, nvcompBatchedSnappyDecompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*snappy_max_out_fn_)(size_t, nvcompBatchedSnappyCompressOpts_t, size_t*) = nullptr;
-        nvcompStatus_t (*snappy_compress_fn_)(
-            const void* const*,
-            const size_t*,
-            size_t,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            size_t*,
-            nvcompBatchedSnappyCompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-        nvcompStatus_t (*snappy_decompress_fn_)(
-            const void* const*,
-            const size_t*,
-            const size_t*,
-            size_t*,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            nvcompBatchedSnappyDecompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
+            template<typename Signature, typename... Args>
+            static void call(const proc::dynamic_function<Signature>& function, Args&&... args)
+            {
+                if (const nvcompStatus_t status = function(std::forward<Args>(args)...);
+                    status != nvcompStatus_t::nvcompSuccess)
+                {
+                    throw std::runtime_error(std::format("{} failed: {}", function.name(), detail::to_string(status)));
+                }
+            }
 
-        nvcompStatus_t (*zstd_comp_temp_fn_)(size_t, size_t, nvcompBatchedZstdCompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*zstd_decomp_temp_fn_)(size_t, size_t, nvcompBatchedZstdDecompressOpts_t, size_t*, size_t) =
-            nullptr;
-        nvcompStatus_t (*zstd_max_out_fn_)(size_t, nvcompBatchedZstdCompressOpts_t, size_t*) = nullptr;
-        nvcompStatus_t (*zstd_compress_fn_)(
-            const void* const*,
-            const size_t*,
-            size_t,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            size_t*,
-            nvcompBatchedZstdCompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-        nvcompStatus_t (*zstd_decompress_fn_)(
-            const void* const*,
-            const size_t*,
-            const size_t*,
-            size_t*,
-            size_t,
-            void*,
-            size_t,
-            void* const*,
-            nvcompBatchedZstdDecompressOpts_t,
-            nvcompStatus_t*,
-            cudaStream_t) = nullptr;
-    };
-} // namespace NAMESPACE_COMPRESSED_IMAGE::cuda
+            proc::dynamic_function<compress_temp_size_signature> m_compress_temp_size;
+            proc::dynamic_function<decompress_temp_size_signature> m_decompress_temp_size;
+            proc::dynamic_function<max_output_size_signature> m_max_output_size;
+            proc::dynamic_function<compress_signature> m_compress;
+            proc::dynamic_function<decompress_signature> m_decompress;
+        };
+
+        using nvcomp_lz4 = nvcomp_codec<nvcompBatchedLZ4CompressOpts_t, nvcompBatchedLZ4DecompressOpts_t>;
+        using nvcomp_cascaded =
+            nvcomp_codec<nvcompBatchedCascadedCompressOpts_t, nvcompBatchedCascadedDecompressOpts_t>;
+        using nvcomp_deflate = nvcomp_codec<nvcompBatchedDeflateCompressOpts_t, nvcompBatchedDeflateDecompressOpts_t>;
+        using nvcomp_gdeflate =
+            nvcomp_codec<nvcompBatchedGdeflateCompressOpts_t, nvcompBatchedGdeflateDecompressOpts_t>;
+        using nvcomp_snappy = nvcomp_codec<nvcompBatchedSnappyCompressOpts_t, nvcompBatchedSnappyDecompressOpts_t>;
+        using nvcomp_zstd = nvcomp_codec<nvcompBatchedZstdCompressOpts_t, nvcompBatchedZstdDecompressOpts_t>;
+
+#define COMPRESSED_CHECK_NVCOMP_CODEC(codec, name)                                                                     \
+    static_assert(                                                                                                     \
+        codec::matches<                                                                                                \
+            decltype(nvcompBatched##name##CompressGetTempSizeAsync),                                                   \
+            decltype(nvcompBatched##name##DecompressGetTempSizeAsync),                                                 \
+            decltype(nvcompBatched##name##CompressGetMaxOutputChunkSize),                                              \
+            decltype(nvcompBatched##name##CompressAsync),                                                              \
+            decltype(nvcompBatched##name##DecompressAsync)>(),                                                         \
+        "nvcomp changed the functions of the " #name " codec")
+
+        COMPRESSED_CHECK_NVCOMP_CODEC(nvcomp_lz4, LZ4);
+        COMPRESSED_CHECK_NVCOMP_CODEC(nvcomp_cascaded, Cascaded);
+        COMPRESSED_CHECK_NVCOMP_CODEC(nvcomp_deflate, Deflate);
+        COMPRESSED_CHECK_NVCOMP_CODEC(nvcomp_gdeflate, Gdeflate);
+        COMPRESSED_CHECK_NVCOMP_CODEC(nvcomp_snappy, Snappy);
+        COMPRESSED_CHECK_NVCOMP_CODEC(nvcomp_zstd, Zstd);
+
+#undef COMPRESSED_CHECK_NVCOMP_CODEC
+
+
+        /// \brief The codecs of the nvcomp library, a process-wide singleton.
+        class nvcomp_api
+        {
+        public:
+            static nvcomp_api& instance()
+            {
+                static nvcomp_api api;
+                return api;
+            }
+
+            nvcomp_api(const nvcomp_api&) = delete;
+            nvcomp_api& operator=(const nvcomp_api&) = delete;
+            nvcomp_api(nvcomp_api&&) = delete;
+            nvcomp_api& operator=(nvcomp_api&&) = delete;
+
+            [[nodiscard]] bool available() const noexcept
+            {
+                return m_library.loaded();
+            }
+
+            /// \brief The file name of the nvcomp library, e.g. "nvcomp64_5.dll". Empty on unsupported platforms.
+            [[nodiscard]] static constexpr std::string_view library_name() noexcept
+            {
+#if defined(_WIN32)
+                return "nvcomp64_5.dll";
+#elif defined(__linux__)
+                return "libnvcomp.so.5";
+#else
+                return {};
+#endif
+            }
+
+            /// \brief The file nvcomp was loaded from, or nullopt if it is not loaded.
+            [[nodiscard]] std::optional<std::string> library_path() const
+            {
+                return m_library.path();
+            }
+
+            /// \brief The nvcomp version of the headers this was compiled against, as (major, minor, patch).
+            ///
+            /// nvcomp has no function to query the version of the loaded library.
+            [[nodiscard]] static constexpr std::tuple<int, int, int> version() noexcept
+            {
+                return {NVCOMP_VER_MAJOR, NVCOMP_VER_MINOR, NVCOMP_VER_PATCH};
+            }
+
+            [[nodiscard]] const nvcomp_lz4& lz4() const noexcept
+            {
+                return m_lz4;
+            }
+
+            [[nodiscard]] const nvcomp_cascaded& cascaded() const noexcept
+            {
+                return m_cascaded;
+            }
+
+            [[nodiscard]] const nvcomp_deflate& deflate() const noexcept
+            {
+                return m_deflate;
+            }
+
+            [[nodiscard]] const nvcomp_gdeflate& gdeflate() const noexcept
+            {
+                return m_gdeflate;
+            }
+
+            [[nodiscard]] const nvcomp_snappy& snappy() const noexcept
+            {
+                return m_snappy;
+            }
+
+            [[nodiscard]] const nvcomp_zstd& zstd() const noexcept
+            {
+                return m_zstd;
+            }
+
+        private:
+            nvcomp_api() = default;
+
+            // The library has to be declared before the codecs as these are resolved from it on construction.
+            proc::dynamic_library m_library{std::string(nvcomp_api::library_name())};
+
+            nvcomp_lz4 m_lz4{m_library, "LZ4"};
+            nvcomp_cascaded m_cascaded{m_library, "Cascaded"};
+            nvcomp_deflate m_deflate{m_library, "Deflate"};
+            nvcomp_gdeflate m_gdeflate{m_library, "Gdeflate"};
+            nvcomp_snappy m_snappy{m_library, "Snappy"};
+            nvcomp_zstd m_zstd{m_library, "Zstd"};
+        };
+    } // namespace cuda
+} // namespace NAMESPACE_COMPRESSED_IMAGE
