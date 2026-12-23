@@ -10,28 +10,26 @@ only holds chunks (schunk_mixin.h, context.h); the compressors are in base.h.
 #include <cstdint>
 #include <memory>
 #include <numeric>
+#include <nvcomp/cascaded.h>
+#include <nvcomp/deflate.h>
+#include <nvcomp/gdeflate.h>
+#include <nvcomp/gzip.h>
+#include <nvcomp/lz4.h>
+#include <nvcomp/snappy.h>
+#include <nvcomp/zstd.h>
 #include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
 
-#include <nvcomp/lz4.h>
-#include <nvcomp/cascaded.h>
-#include <nvcomp/deflate.h>
-#include <nvcomp/gdeflate.h>
-#include <nvcomp/gzip.h>
-#include <nvcomp/snappy.h>
-#include <nvcomp/zstd.h>
-
-#include "compressed/macros.h"
 #include "compressed/constants.h"
-#include "compressed/enums.h"
 #include "compressed/cuda/memory.h"
 #include "compressed/cuda/plugins/filters.h"
+#include "compressed/enums.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -43,8 +41,7 @@ NAMESPACE_COMPRESSED_IMAGE
             nvcompBatchedGdeflateCompressOpts_t,
             nvcompBatchedGzipCompressOpts_t,
             nvcompBatchedSnappyCompressOpts_t,
-            nvcompBatchedZstdCompressOpts_t
-        >;
+            nvcompBatchedZstdCompressOpts_t>;
 
         /// \brief decompression options for the various nvcomp compressors.
         using decompression_options = std::variant<
@@ -54,8 +51,7 @@ NAMESPACE_COMPRESSED_IMAGE
             nvcompBatchedGdeflateDecompressOpts_t,
             nvcompBatchedGzipDecompressOpts_t,
             nvcompBatchedSnappyDecompressOpts_t,
-            nvcompBatchedZstdDecompressOpts_t
-        >;
+            nvcompBatchedZstdDecompressOpts_t>;
 
         /// \brief Compression context for nvcomp/cuda based compression and decompression.
         ///
@@ -94,7 +90,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// .. note::
         ///		The block sizes of the chunk will always be equal to `max_block_size` except for the last block which
         ///		may be smaller.
-        template <typename T>
+        template<typename T>
         struct compressed_chunk
         {
             /// \brief The compressed data, on the device. Shared (never modified once compressed) so that the chunks
@@ -145,14 +141,14 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::vector<gpu_filter> _filters,
                 std::optional<T> _chunk_constant,
                 size_t _unpacked_bytes = 0)
-                :
-                compressed_data(std::make_shared<const cuda_device_buffer_async<std::byte>>(std::move(_compressed_data))),
-                compressed_block_sizes(std::move(_comp_sizes)),
-                uncompressed_block_sizes(std::move(_uncomp_sizes)),
-                context(std::move(ctx)),
-                filters(std::move(_filters)),
-                constant_value(_chunk_constant),
-                unpacked_bytes(_unpacked_bytes)
+                : compressed_data(
+                      std::make_shared<const cuda_device_buffer_async<std::byte>>(std::move(_compressed_data)))
+                , compressed_block_sizes(std::move(_comp_sizes))
+                , uncompressed_block_sizes(std::move(_uncomp_sizes))
+                , context(std::move(ctx))
+                , filters(std::move(_filters))
+                , constant_value(_chunk_constant)
+                , unpacked_bytes(_unpacked_bytes)
             {
             }
 
@@ -175,8 +171,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     this->context,
                     this->filters,
                     this->constant_value,
-                    this->unpacked_bytes
-                );
+                    this->unpacked_bytes);
                 out.parent = this->parent;
                 out.cross_group = this->cross_group;
                 out.reference = this->reference;
@@ -236,14 +231,15 @@ NAMESPACE_COMPRESSED_IMAGE
         };
 
 
-        /// \brief The chunks of one colour group in a `compress_batch` call: chunk k of e.g. the R, G and B channels of a
-        /// layer (indices into the inputs). Each member is then stored raw or predicted from a sibling (see
+        /// \brief The chunks of one colour group in a `compress_batch` call: chunk k of e.g. the R, G and B channels of
+        /// a layer (indices into the inputs). Each member is then stored raw or predicted from a sibling (see
         /// `compressed_chunk::parent`), chosen per group on the device.
         struct chunk_group
         {
             std::array<size_t, 3> chunks{};
             /// Forces the parents (-1 raw, else the member 0..2 predicted from; must be acyclic), e.g. for tests, or
-            /// `cross::s_auto` x3 to let the device choose among all 16 modes. Unset: the star modes (`cross::s_auto_star`).
+            /// `cross::s_auto` x3 to let the device choose among all 16 modes. Unset: the star modes
+            /// (`cross::s_auto_star`).
             std::optional<std::array<int8_t, 3>> parents{};
             /// Cross-layer prediction (`params::predict_layers`): the index, in the same span, of the beauty's group at
             /// this chunk index, which each member may then be predicted from (see `compressed_chunk::reference`).

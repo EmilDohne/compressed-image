@@ -1,7 +1,7 @@
-#include "doctest.h"
-#include "util.h"
-
+#include <OpenImageIO/half.h>
 #include <array>
+#include <compressed/cuda/compression.h>
+#include <compressed/image.h>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -11,10 +11,8 @@
 #include <string>
 #include <vector>
 
-#include <OpenImageIO/half.h>
-
-#include <compressed/image.h>
-#include <compressed/cuda/compression.h>
+#include "doctest.h"
+#include "util.h"
 
 // Downsampled levels are derived data: building them must leave the channel's own bytes alone, and a read at any
 // scale must return the same bits whether its level is stored or reduced on the fly. The host reduce must match the
@@ -26,7 +24,7 @@ namespace
     using compressed::enums::reduction;
 
     /// Smooth ramp plus noise plus raw bit patterns (NaN payloads, -0, +-Inf, denormals for floats).
-    template <typename T>
+    template<typename T>
     std::vector<T> make_levels_pattern(const size_t width, const size_t height, const uint32_t seed)
     {
         std::mt19937 rng(seed);
@@ -38,7 +36,8 @@ namespace
             const size_t y = i / width;
             if constexpr (std::is_same_v<T, float>)
             {
-                const std::array<uint32_t, 6> special = {0x7FC00000u + (r & 0xFF), 0x80000000u, 0x7F800000u, 0xFF800000u, 0x00000003u, 0x7F7FFFFFu};
+                const std::array<uint32_t, 6> special =
+                    {0x7FC00000u + (r & 0xFF), 0x80000000u, 0x7F800000u, 0xFF800000u, 0x00000003u, 0x7F7FFFFFu};
                 float value = static_cast<float>(x + y) * 0.01f + static_cast<float>(r & 0xFF) * 1e-4f;
                 if (r % 41 == 0)
                 {
@@ -48,8 +47,10 @@ namespace
             }
             else if constexpr (std::is_same_v<T, half>)
             {
-                const std::array<uint16_t, 5> special = {static_cast<uint16_t>(0x7E00 + (r & 0x1F)), 0x8000, 0x7C00, 0x0003, 0x7BFF};
-                half value = static_cast<half>(static_cast<float>(x + y) * 0.01f + static_cast<float>(r & 0xFF) * 1e-3f);
+                const std::array<uint16_t, 5> special =
+                    {static_cast<uint16_t>(0x7E00 + (r & 0x1F)), 0x8000, 0x7C00, 0x0003, 0x7BFF};
+                half value =
+                    static_cast<half>(static_cast<float>(x + y) * 0.01f + static_cast<float>(r & 0xFF) * 1e-3f);
                 if (r % 41 == 0)
                 {
                     std::memcpy(static_cast<void*>(&value), &special[(r >> 8) % special.size()], sizeof(half));
@@ -70,7 +71,7 @@ namespace
 
     using test_util::bit_equal;
 
-    template <typename T>
+    template<typename T>
     std::vector<T> scaled_read(const compressed::channel<T>& channel, const region& area, const size_t shift)
     {
         std::vector<T> out(channel.scaled_region(area, shift).size());
@@ -78,7 +79,7 @@ namespace
         return out;
     }
 
-    template <typename T>
+    template<typename T>
     void check_levels(const compressed::enums::codec codec, const size_t width, const size_t height)
     {
         const auto data = make_levels_pattern<T>(width, height, static_cast<uint32_t>(width * 31 + height));
@@ -125,7 +126,7 @@ namespace
         }
     }
 
-    template <typename T>
+    template<typename T>
     void check_levels_all_codecs()
     {
         std::vector<compressed::enums::codec> codecs = {compressed::enums::codec::lz4};
@@ -142,10 +143,16 @@ namespace
         }
     }
 
-    template <typename T>
-    int check_oracle_file(const std::filesystem::path& dir, const std::string& type, const std::string& method_name, const size_t width, const size_t height)
+    template<typename T>
+    int check_oracle_file(
+        const std::filesystem::path& dir,
+        const std::string& type,
+        const std::string& method_name,
+        const size_t width,
+        const size_t height)
     {
-        const auto path = dir / (type + "_" + method_name + "_" + std::to_string(width) + "x" + std::to_string(height) + ".bin");
+        const auto path =
+            dir / (type + "_" + method_name + "_" + std::to_string(width) + "x" + std::to_string(height) + ".bin");
         std::ifstream file(path, std::ios::binary);
         const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
         const size_t out_count = ((width + 1) / 2) * ((height + 1) / 2);
@@ -155,7 +162,12 @@ namespace
         std::vector<T> got(out_count);
         std::memcpy(input.data(), bytes.data(), input.size() * sizeof(T));
         std::memcpy(expected.data(), bytes.data() + input.size() * sizeof(T), expected.size() * sizeof(T));
-        compressed::detail::reduce2x<T>(input, width, height, got, method_name == "box" ? reduction::box : reduction::nearest);
+        compressed::detail::reduce2x<T>(
+            input,
+            width,
+            height,
+            got,
+            method_name == "box" ? reduction::box : reduction::nearest);
         int differ = 0;
         for (size_t i = 0; i < out_count; ++i)
         {
@@ -165,7 +177,7 @@ namespace
         CHECK(differ == 0);
         return differ;
     }
-}
+} // namespace
 
 
 TEST_CASE("Level geometry is OpenEXR ROUND_UP and covers every pixel once")
@@ -218,11 +230,38 @@ TEST_CASE("reduce2x matches the numpy oracle bit for bit")
 
 TEST_CASE("Level reductions are chosen from cryptomatte metadata and standard names")
 {
-    compressed::json_ordered meta = {{"cryptomatte/abc1234/name", "Matte"}, {"cryptomatte/abc1234/conversion", "uint32_to_float32"}};
-    const std::vector<std::string> names = {"R", "Z", "objectid", "Matte.R", "Matte00.R", "Matte00.A", "Matte02.B", "N.X", "N.Z", "P.Z", "depth.R", "materialId0", "crypto_object00.R"};
+    compressed::json_ordered meta = {
+        {"cryptomatte/abc1234/name", "Matte"},
+        {"cryptomatte/abc1234/conversion", "uint32_to_float32"}};
+    const std::vector<std::string> names = {
+        "R",
+        "Z",
+        "objectid",
+        "Matte.R",
+        "Matte00.R",
+        "Matte00.A",
+        "Matte02.B",
+        "N.X",
+        "N.Z",
+        "P.Z",
+        "depth.R",
+        "materialId0",
+        "crypto_object00.R"};
     const auto got = compressed::detail::classify_reductions(names, meta, names.size());
-    const std::vector<reduction> want = {reduction::box, reduction::nearest, reduction::nearest, reduction::box, reduction::nearest, reduction::nearest,
-        reduction::nearest, reduction::box, reduction::box, reduction::box, reduction::nearest, reduction::nearest, reduction::box};
+    const std::vector<reduction> want = {
+        reduction::box,
+        reduction::nearest,
+        reduction::nearest,
+        reduction::box,
+        reduction::nearest,
+        reduction::nearest,
+        reduction::nearest,
+        reduction::box,
+        reduction::box,
+        reduction::box,
+        reduction::nearest,
+        reduction::nearest,
+        reduction::box};
     for (size_t idx = 0; idx < names.size(); ++idx)
     {
         INFO(names[idx]);
@@ -242,7 +281,8 @@ TEST_CASE("Level reductions are chosen from cryptomatte metadata and standard na
             continue;
         }
         const auto image = compressed::image<half>::read(entry.path());
-        const auto methods = compressed::detail::classify_reductions(image.channel_names(), image.metadata(), image.num_channels());
+        const auto methods =
+            compressed::detail::classify_reductions(image.channel_names(), image.metadata(), image.num_channels());
         size_t nearest = 0;
         for (size_t idx = 0; idx < methods.size(); ++idx)
         {
@@ -274,7 +314,12 @@ TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel o
         {
             spans.emplace_back(d);
         }
-        compressed::image<half> image(spans, width, height, {"R", "G", "B", "Matte00.R", "Matte00.G"}, compressed::params{.codec = codec, .block_bytes = 16384, .chunk_bytes = 65536});
+        compressed::image<half> image(
+            spans,
+            width,
+            height,
+            {"R", "G", "B", "Matte00.R", "Matte00.G"},
+            compressed::params{.codec = codec, .block_bytes = 16384, .chunk_bytes = 65536});
         image.metadata()["cryptomatte/abc1234/name"] = "Matte";
         image.build_levels(compressed::enums::levels::sparse);
         CHECK(image.channels()[3].reduction() == reduction::nearest);
@@ -289,7 +334,11 @@ TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel o
             image.get_decompressed(all, shift, std::span<const std::span<half>>(outputs));
             for (size_t c = 0; c < image.num_channels(); ++c)
             {
-                compressed::channel<half> plain(std::span<const half>(data[c]), width, height, compressed::params{.codec = codec, .block_bytes = 16384, .chunk_bytes = 65536});
+                compressed::channel<half> plain(
+                    std::span<const half>(data[c]),
+                    width,
+                    height,
+                    compressed::params{.codec = codec, .block_bytes = 16384, .chunk_bytes = 65536});
                 plain.build_levels({}, image.channels()[c].reduction());
                 CHECK(bit_equal(got[c], scaled_read(plain, all, shift)));
             }
@@ -304,8 +353,11 @@ TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel o
 namespace
 {
     /// `expect_levels`: fail if there is nothing to compare (an image too small for a stored level).
-    template <typename T>
-    void check_same_levels(const compressed::image<T>& eager, const compressed::image<T>& host, const bool expect_levels = true)
+    template<typename T>
+    void check_same_levels(
+        const compressed::image<T>& eager,
+        const compressed::image<T>& host,
+        const bool expect_levels = true)
     {
         REQUIRE(eager.num_channels() == host.num_channels());
         REQUIRE(host.num_channels() > 0);
@@ -330,11 +382,21 @@ namespace
 
     /// Four channels (box and nearest reductions, IEEE specials, a constant top half so that whole chunks are
     /// constant) compressed with gpu levels from host and from device memory, against the host build_levels.
-    template <typename T>
+    template<typename T>
     void check_gpu_levels(const size_t width, const size_t height, compressed::params params)
     {
-        INFO(typeid(T).name(), " ", width, "x", height, " ", compressed::enums::to_string(*params.codec), " tile ",
-             params.tile_width.value_or(0), "x", params.tile_height.value_or(0));
+        INFO(
+            typeid(T).name(),
+            " ",
+            width,
+            "x",
+            height,
+            " ",
+            compressed::enums::to_string(*params.codec),
+            " tile ",
+            params.tile_width.value_or(0),
+            "x",
+            params.tile_height.value_or(0));
         const std::vector<std::string> names = {"R", "objectid", "G", "Z"};
         std::vector<std::vector<T>> data;
         for (uint32_t c = 0; c < names.size(); ++c)
@@ -384,7 +446,7 @@ namespace
         }
     }
 
-    template <typename T>
+    template<typename T>
     void check_gpu_levels_shapes()
     {
         for (const auto codec : {compressed::enums::codec::zstd_gpu, compressed::enums::codec::lz4_gpu})
@@ -397,7 +459,7 @@ namespace
         // Past the 64x level (from the 64x planes at the end).
         check_gpu_levels<T>(33000, 5, {.codec = compressed::enums::codec::zstd_gpu});
     }
-}
+} // namespace
 
 TEST_CASE("Gpu levels equal host build_levels bit for bit (every type, bands, tiles, constant chunks, device input)")
 {
@@ -500,7 +562,9 @@ TEST_CASE("Gpu levels of corpus reads equal host build_levels")
         INFO(entry.path().filename().string());
         const auto check = [&]<typename T>(T)
         {
-            const compressed::params params{.codec = compressed::enums::codec::zstd_gpu, .levels = compressed::enums::levels::sparse};
+            const compressed::params params{
+                .codec = compressed::enums::codec::zstd_gpu,
+                .levels = compressed::enums::levels::sparse};
             const auto eager = compressed::image<T>::read(entry.path(), {}, params);
             auto host = compressed::image<T>::read(entry.path(), {}, {.codec = compressed::enums::codec::zstd_gpu});
             host.build_levels(compressed::enums::levels::sparse);

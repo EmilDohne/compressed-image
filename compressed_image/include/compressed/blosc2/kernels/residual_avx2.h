@@ -9,11 +9,10 @@ The AVX2 bit-plane kernels of `residual` (x86-64 only, chosen at runtime by `pla
 #include <cstdint>
 #include <cstring>
 
-#include "compressed/macros.h"
 #include "compressed/blosc2/kernels/residual.h"
+#include "compressed/macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
@@ -29,8 +28,9 @@ NAMESPACE_COMPRESSED_IMAGE
             // AVX2 kernels (x86-64, chosen at runtime): residuals and bit planes fused into one pass per 32-element
             // group, byte for byte the scalar format. Groups run in tiles of 16 (64 bytes of every plane row) through a
             // small local buffer: the rows of a 64 KB block are 4 KB apart, so touching every row per group evicted
-            // them from L1 (they share one cache set) and cost 1.5-3.6x. Backward reads a tile's 64 bytes of every row in
-            // place and turns 8 rows at a time into byte planes with register bit transposes (`byte_plane_from_bits`).
+            // them from L1 (they share one cache set) and cost 1.5-3.6x. Backward reads a tile's 64 bytes of every row
+            // in place and turns 8 rows at a time into byte planes with register bit transposes
+            // (`byte_plane_from_bits`).
             // ##########################################################################
 
             constexpr size_t s_plane_tile = 16;
@@ -52,20 +52,44 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// AVX2 lane ops for 16- and 32-bit elements (16 / 8 per vector).
-            template <typename U>
+            template<typename U>
             struct avx2_lanes;
 
-            template <>
+            template<>
             struct avx2_lanes<uint16_t>
             {
-                COMPRESSED_AVX2_TARGET static __m256i add(__m256i a, __m256i b) { return _mm256_add_epi16(a, b); }
-                COMPRESSED_AVX2_TARGET static __m256i sub(__m256i a, __m256i b) { return _mm256_sub_epi16(a, b); }
-                COMPRESSED_AVX2_TARGET static __m256i srl_top(__m256i a) { return _mm256_srli_epi16(a, 15); }
-                COMPRESSED_AVX2_TARGET static __m256i srl1(__m256i a) { return _mm256_srli_epi16(a, 1); }
-                COMPRESSED_AVX2_TARGET static __m256i sra_sign(__m256i a) { return _mm256_srai_epi16(a, 15); }
-                COMPRESSED_AVX2_TARGET static __m256i sll1(__m256i a) { return _mm256_slli_epi16(a, 1); }
-                COMPRESSED_AVX2_TARGET static __m256i eq(__m256i a, __m256i b) { return _mm256_cmpeq_epi16(a, b); }
-                COMPRESSED_AVX2_TARGET static __m256i set1(uint16_t v) { return _mm256_set1_epi16(static_cast<short>(v)); }
+                COMPRESSED_AVX2_TARGET static __m256i add(__m256i a, __m256i b)
+                {
+                    return _mm256_add_epi16(a, b);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i sub(__m256i a, __m256i b)
+                {
+                    return _mm256_sub_epi16(a, b);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i srl_top(__m256i a)
+                {
+                    return _mm256_srli_epi16(a, 15);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i srl1(__m256i a)
+                {
+                    return _mm256_srli_epi16(a, 1);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i sra_sign(__m256i a)
+                {
+                    return _mm256_srai_epi16(a, 15);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i sll1(__m256i a)
+                {
+                    return _mm256_slli_epi16(a, 1);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i eq(__m256i a, __m256i b)
+                {
+                    return _mm256_cmpeq_epi16(a, b);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i set1(uint16_t v)
+                {
+                    return _mm256_set1_epi16(static_cast<short>(v));
+                }
                 /// Inclusive prefix sum over the 16 lanes.
                 COMPRESSED_AVX2_TARGET static __m256i scan(__m256i r)
                 {
@@ -84,17 +108,41 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            template <>
+            template<>
             struct avx2_lanes<uint32_t>
             {
-                COMPRESSED_AVX2_TARGET static __m256i add(__m256i a, __m256i b) { return _mm256_add_epi32(a, b); }
-                COMPRESSED_AVX2_TARGET static __m256i sub(__m256i a, __m256i b) { return _mm256_sub_epi32(a, b); }
-                COMPRESSED_AVX2_TARGET static __m256i srl_top(__m256i a) { return _mm256_srli_epi32(a, 31); }
-                COMPRESSED_AVX2_TARGET static __m256i srl1(__m256i a) { return _mm256_srli_epi32(a, 1); }
-                COMPRESSED_AVX2_TARGET static __m256i sra_sign(__m256i a) { return _mm256_srai_epi32(a, 31); }
-                COMPRESSED_AVX2_TARGET static __m256i sll1(__m256i a) { return _mm256_slli_epi32(a, 1); }
-                COMPRESSED_AVX2_TARGET static __m256i eq(__m256i a, __m256i b) { return _mm256_cmpeq_epi32(a, b); }
-                COMPRESSED_AVX2_TARGET static __m256i set1(uint32_t v) { return _mm256_set1_epi32(static_cast<int>(v)); }
+                COMPRESSED_AVX2_TARGET static __m256i add(__m256i a, __m256i b)
+                {
+                    return _mm256_add_epi32(a, b);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i sub(__m256i a, __m256i b)
+                {
+                    return _mm256_sub_epi32(a, b);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i srl_top(__m256i a)
+                {
+                    return _mm256_srli_epi32(a, 31);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i srl1(__m256i a)
+                {
+                    return _mm256_srli_epi32(a, 1);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i sra_sign(__m256i a)
+                {
+                    return _mm256_srai_epi32(a, 31);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i sll1(__m256i a)
+                {
+                    return _mm256_slli_epi32(a, 1);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i eq(__m256i a, __m256i b)
+                {
+                    return _mm256_cmpeq_epi32(a, b);
+                }
+                COMPRESSED_AVX2_TARGET static __m256i set1(uint32_t v)
+                {
+                    return _mm256_set1_epi32(static_cast<int>(v));
+                }
                 COMPRESSED_AVX2_TARGET static __m256i scan(__m256i r)
                 {
                     r = _mm256_add_epi32(r, _mm256_slli_si256(r, 4));
@@ -109,7 +157,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// The vector versions of fmap / fold / unfold, bit for bit.
-            template <typename U, bool Fmap, bool Signmag>
+            template<typename U, bool Fmap, bool Signmag>
             struct avx2_residual
             {
                 using L = avx2_lanes<U>;
@@ -172,8 +220,10 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// 32 elements (sizeof(U) vectors in element order) as sizeof(U) byte vectors in element order (vector j:
             /// byte j of every element).
-            template <typename U>
-            COMPRESSED_AVX2_TARGET void to_byte_planes(const std::array<__m256i, sizeof(U)>& e, std::array<__m256i, sizeof(U)>& p)
+            template<typename U>
+            COMPRESSED_AVX2_TARGET void to_byte_planes(
+                const std::array<__m256i, sizeof(U)>& e,
+                std::array<__m256i, sizeof(U)>& p)
             {
                 if constexpr (sizeof(U) == 1)
                 {
@@ -181,8 +231,39 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 else if constexpr (sizeof(U) == 2)
                 {
-                    const __m256i split = _mm256_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
-                                                           0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+                    const __m256i split = _mm256_setr_epi8(
+                        0,
+                        2,
+                        4,
+                        6,
+                        8,
+                        10,
+                        12,
+                        14,
+                        1,
+                        3,
+                        5,
+                        7,
+                        9,
+                        11,
+                        13,
+                        15,
+                        0,
+                        2,
+                        4,
+                        6,
+                        8,
+                        10,
+                        12,
+                        14,
+                        1,
+                        3,
+                        5,
+                        7,
+                        9,
+                        11,
+                        13,
+                        15);
                     const __m256i a0 = _mm256_shuffle_epi8(e[0], split);
                     const __m256i a1 = _mm256_shuffle_epi8(e[1], split);
                     p[0] = _mm256_permute4x64_epi64(_mm256_unpacklo_epi64(a0, a1), 0xD8);
@@ -190,8 +271,39 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 else
                 {
-                    const __m256i split = _mm256_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
-                                                           0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+                    const __m256i split = _mm256_setr_epi8(
+                        0,
+                        4,
+                        8,
+                        12,
+                        1,
+                        5,
+                        9,
+                        13,
+                        2,
+                        6,
+                        10,
+                        14,
+                        3,
+                        7,
+                        11,
+                        15,
+                        0,
+                        4,
+                        8,
+                        12,
+                        1,
+                        5,
+                        9,
+                        13,
+                        2,
+                        6,
+                        10,
+                        14,
+                        3,
+                        7,
+                        11,
+                        15);
                     const __m256i order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
                     const __m256i a0 = _mm256_shuffle_epi8(e[0], split);
                     const __m256i a1 = _mm256_shuffle_epi8(e[1], split);
@@ -210,7 +322,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// The residual codes of the 32 elements from `g` (without `Delta` the elements themselves), as sizeof(U)
             /// vectors in element order.
-            template <typename U, bool Fmap, bool Signmag, bool Delta>
+            template<typename U, bool Fmap, bool Signmag, bool Delta>
             COMPRESSED_AVX2_TARGET void group_residuals(const U* in, const size_t g, std::array<__m256i, sizeof(U)>& e)
             {
                 if constexpr (!Delta)
@@ -256,7 +368,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            template <typename U, bool Fmap, bool Signmag, bool Delta>
+            template<typename U, bool Fmap, bool Signmag, bool Delta>
             COMPRESSED_AVX2_TARGET void planes_forward_avx2(const uint8_t* src, uint8_t* dest, const size_t length)
             {
                 constexpr size_t bits = sizeof(U) * 8;
@@ -281,7 +393,10 @@ NAMESPACE_COMPRESSED_IMAGE
                             for (size_t s = 0; s < 8; ++s)
                             {
                                 const auto word = static_cast<uint32_t>(_mm256_movemask_epi8(v));
-                                std::memcpy(local.data() + (8 * j + 7 - s) * s_plane_tile * 4 + q * 4, &word, sizeof(word));
+                                std::memcpy(
+                                    local.data() + (8 * j + 7 - s) * s_plane_tile * 4 + q * 4,
+                                    &word,
+                                    sizeof(word));
                                 v = _mm256_add_epi8(v, v);
                             }
                         }
@@ -309,7 +424,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// One 8x8 bit-matrix transpose step over registers: swaps bits [s, 2s) of every byte in `a` with bits
             /// [0, s) of the same byte in `b` (`mask` = the low s bits of each 2s-bit field).
-            template <int S>
+            template<int S>
             COMPRESSED_AVX2_INLINE void swap_bits(__m256i& a, __m256i& b, const __m256i mask)
             {
                 // 16-bit shifts are fine: the mask drops the bits that crossed a byte.
@@ -319,12 +434,16 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// Byte j of 256 elements from their 8 plane rows (`rows` + k * `stride` = plane 8j + k, 32 bytes): 8x8 bit
-            /// transposes across the registers (r<b> byte i = byte j of element 8i + b), then a byte interleave, written
-            /// as 8 vectors of 32 elements to `out` + m * `out_stride` in the layout `from_byte_planes<U>` reads: element
-            /// order, for 16-bit elements runs of 8 (lane 0: elements 0-7, 16-23) and for 32-bit ones runs of 4 (lane 0:
-            /// elements 0-3, 8-11, 16-19, 24-27; lane 1 the others).
-            template <typename U>
-            COMPRESSED_AVX2_INLINE void byte_plane_from_bits(const uint8_t* rows, const size_t stride, uint8_t* out, const size_t out_stride)
+            /// transposes across the registers (r<b> byte i = byte j of element 8i + b), then a byte interleave,
+            /// written as 8 vectors of 32 elements to `out` + m * `out_stride` in the layout `from_byte_planes<U>`
+            /// reads: element order, for 16-bit elements runs of 8 (lane 0: elements 0-7, 16-23) and for 32-bit ones
+            /// runs of 4 (lane 0: elements 0-3, 8-11, 16-19, 24-27; lane 1 the others).
+            template<typename U>
+            COMPRESSED_AVX2_INLINE void byte_plane_from_bits(
+                const uint8_t* rows,
+                const size_t stride,
+                uint8_t* out,
+                const size_t out_stride)
             {
                 __m256i r0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rows));
                 __m256i r1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rows + stride));
@@ -369,14 +488,30 @@ NAMESPACE_COMPRESSED_IMAGE
                 const __m256i b7 = _mm256_unpackhi_epi16(a5, a7);
                 if constexpr (sizeof(U) == 4)
                 {
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 0 * out_stride), _mm256_permute2x128_si256(b0, b4, 0x20));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 1 * out_stride), _mm256_permute2x128_si256(b1, b5, 0x20));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 2 * out_stride), _mm256_permute2x128_si256(b2, b6, 0x20));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 3 * out_stride), _mm256_permute2x128_si256(b3, b7, 0x20));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 4 * out_stride), _mm256_permute2x128_si256(b0, b4, 0x31));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 5 * out_stride), _mm256_permute2x128_si256(b1, b5, 0x31));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 6 * out_stride), _mm256_permute2x128_si256(b2, b6, 0x31));
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 7 * out_stride), _mm256_permute2x128_si256(b3, b7, 0x31));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 0 * out_stride),
+                        _mm256_permute2x128_si256(b0, b4, 0x20));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 1 * out_stride),
+                        _mm256_permute2x128_si256(b1, b5, 0x20));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 2 * out_stride),
+                        _mm256_permute2x128_si256(b2, b6, 0x20));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 3 * out_stride),
+                        _mm256_permute2x128_si256(b3, b7, 0x20));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 4 * out_stride),
+                        _mm256_permute2x128_si256(b0, b4, 0x31));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 5 * out_stride),
+                        _mm256_permute2x128_si256(b1, b5, 0x31));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 6 * out_stride),
+                        _mm256_permute2x128_si256(b2, b6, 0x31));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i*>(out + 7 * out_stride),
+                        _mm256_permute2x128_si256(b3, b7, 0x31));
                 }
                 else
                 {
@@ -400,33 +535,67 @@ NAMESPACE_COMPRESSED_IMAGE
                         const __m256i d5 = _mm256_unpackhi_epi64(c4, c5);
                         const __m256i d6 = _mm256_unpacklo_epi64(c6, c7);
                         const __m256i d7 = _mm256_unpackhi_epi64(c6, c7);
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 0 * out_stride), _mm256_permute2x128_si256(d0, d1, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 1 * out_stride), _mm256_permute2x128_si256(d2, d3, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 2 * out_stride), _mm256_permute2x128_si256(d4, d5, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 3 * out_stride), _mm256_permute2x128_si256(d6, d7, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 4 * out_stride), _mm256_permute2x128_si256(d0, d1, 0x31));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 5 * out_stride), _mm256_permute2x128_si256(d2, d3, 0x31));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 6 * out_stride), _mm256_permute2x128_si256(d4, d5, 0x31));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 7 * out_stride), _mm256_permute2x128_si256(d6, d7, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 0 * out_stride),
+                            _mm256_permute2x128_si256(d0, d1, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 1 * out_stride),
+                            _mm256_permute2x128_si256(d2, d3, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 2 * out_stride),
+                            _mm256_permute2x128_si256(d4, d5, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 3 * out_stride),
+                            _mm256_permute2x128_si256(d6, d7, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 4 * out_stride),
+                            _mm256_permute2x128_si256(d0, d1, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 5 * out_stride),
+                            _mm256_permute2x128_si256(d2, d3, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 6 * out_stride),
+                            _mm256_permute2x128_si256(d4, d5, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 7 * out_stride),
+                            _mm256_permute2x128_si256(d6, d7, 0x31));
                     }
                     else
                     {
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 0 * out_stride), _mm256_permute2x128_si256(c0, c1, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 1 * out_stride), _mm256_permute2x128_si256(c2, c3, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 2 * out_stride), _mm256_permute2x128_si256(c4, c5, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 3 * out_stride), _mm256_permute2x128_si256(c6, c7, 0x20));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 4 * out_stride), _mm256_permute2x128_si256(c0, c1, 0x31));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 5 * out_stride), _mm256_permute2x128_si256(c2, c3, 0x31));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 6 * out_stride), _mm256_permute2x128_si256(c4, c5, 0x31));
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 7 * out_stride), _mm256_permute2x128_si256(c6, c7, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 0 * out_stride),
+                            _mm256_permute2x128_si256(c0, c1, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 1 * out_stride),
+                            _mm256_permute2x128_si256(c2, c3, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 2 * out_stride),
+                            _mm256_permute2x128_si256(c4, c5, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 3 * out_stride),
+                            _mm256_permute2x128_si256(c6, c7, 0x20));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 4 * out_stride),
+                            _mm256_permute2x128_si256(c0, c1, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 5 * out_stride),
+                            _mm256_permute2x128_si256(c2, c3, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 6 * out_stride),
+                            _mm256_permute2x128_si256(c4, c5, 0x31));
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i*>(out + 7 * out_stride),
+                            _mm256_permute2x128_si256(c6, c7, 0x31));
                     }
                 }
             }
 
             /// 32 elements (sizeof(U) vectors in element order) from their byte planes as `byte_plane_from_bits<U>`
             /// writes them.
-            template <typename U>
-            COMPRESSED_AVX2_TARGET void from_byte_planes(const std::array<__m256i, sizeof(U)>& p, std::array<__m256i, sizeof(U)>& e)
+            template<typename U>
+            COMPRESSED_AVX2_TARGET void from_byte_planes(
+                const std::array<__m256i, sizeof(U)>& p,
+                std::array<__m256i, sizeof(U)>& e)
             {
                 if constexpr (sizeof(U) == 1)
                 {
@@ -452,7 +621,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            template <typename U, bool Fmap, bool Signmag, bool Delta>
+            template<typename U, bool Fmap, bool Signmag, bool Delta>
             COMPRESSED_AVX2_TARGET void planes_backward_avx2(const uint8_t* src, uint8_t* dest, const size_t length)
             {
                 constexpr size_t bits = sizeof(U) * 8;
@@ -488,8 +657,11 @@ NAMESPACE_COMPRESSED_IMAGE
                         for (size_t k = 0; k < 8; ++k)
                         {
                             const uint8_t* line = rows + (8 * j + k) * stride;
-                            any = _mm256_or_si256(any, _mm256_or_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(line)),
-                                                                       _mm256_loadu_si256(reinterpret_cast<const __m256i*>(line + 32))));
+                            any = _mm256_or_si256(
+                                any,
+                                _mm256_or_si256(
+                                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(line)),
+                                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(line + 32))));
                         }
                         for (size_t h = 0; h < 2; ++h)
                         {
@@ -498,7 +670,9 @@ NAMESPACE_COMPRESSED_IMAGE
                             {
                                 for (size_t m = 0; m < 8; ++m)
                                 {
-                                    _mm256_store_si256(reinterpret_cast<__m256i*>(dst + m * sizeof(U) * 32), _mm256_setzero_si256());
+                                    _mm256_store_si256(
+                                        reinterpret_cast<__m256i*>(dst + m * sizeof(U) * 32),
+                                        _mm256_setzero_si256());
                                 }
                             }
                             else
@@ -512,7 +686,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::array<__m256i, sizeof(U)> p{};
                         for (size_t j = 0; j < sizeof(U); ++j)
                         {
-                            p[j] = _mm256_load_si256(reinterpret_cast<const __m256i*>(bp.data() + (q * sizeof(U) + j) * 32));
+                            p[j] = _mm256_load_si256(
+                                reinterpret_cast<const __m256i*>(bp.data() + (q * sizeof(U) + j) * 32));
                         }
                         std::array<__m256i, sizeof(U)> e{};
                         from_byte_planes<U>(p, e);
@@ -578,4 +753,4 @@ NAMESPACE_COMPRESSED_IMAGE
 #endif
         } // namespace detail
     } // namespace blosc2
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

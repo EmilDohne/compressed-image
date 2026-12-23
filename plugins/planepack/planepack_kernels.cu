@@ -1,7 +1,7 @@
-#include <cuda_runtime.h>
+#include <cstdint>
 #include <cub/cub.cuh>
 #include <cuda/std/array>
-#include <cstdint>
+#include <cuda_runtime.h>
 
 #include "common/segments.cuh"
 
@@ -44,19 +44,20 @@ namespace
     constexpr int s_warps = s_threads / 32;
 
     /// Bytes / groups of one segment of `length` bytes.
-    template <typename T>
+    template<typename T>
     struct shape
     {
         size_t groups;
-        size_t body;  // bytes in full groups
+        size_t body; // bytes in full groups
 
         __device__ explicit shape(const size_t length)
-            : groups(length / sizeof(T) / s_group), body(groups * s_group * sizeof(T))
+            : groups(length / sizeof(T) / s_group)
+            , body(groups * s_group * sizeof(T))
         {
         }
     };
 
-    template <typename T>
+    template<typename T>
     __device__ __forceinline__ int bit_length(const T v)
     {
         if constexpr (sizeof(T) == 8)
@@ -70,14 +71,14 @@ namespace
     }
 
     /// Index of counts[s][k][b] in the plane-major count array.
-    __device__ __forceinline__ size_t count_index(const size_t s, const int k, const size_t b, const int bits,
-                                                  const size_t max_blocks)
+    __device__ __forceinline__ size_t
+    count_index(const size_t s, const int k, const size_t b, const int bits, const size_t max_blocks)
     {
         return (s * bits + k) * max_blocks + b;
     }
 
     /// Copy bytes [b * span, (b + 1) * span) of the body plus, from block 0, everything past the body.
-    template <typename T>
+    template<typename T>
     __device__ void copy_block(const uint8_t* in, uint8_t* out, const size_t length, const shape<T>& sh)
     {
         constexpr size_t span = static_cast<size_t>(s_threads) * s_group * sizeof(T);
@@ -102,14 +103,15 @@ namespace
 
     /// Class histogram of block b of segment s -> counts[s][k][b]. Forward computes the classes from the elements and
     /// writes them to the head of the output; backward reads them from the head of the packed input.
-    template <typename T, bool Forward>
-    __global__ void count_kernel(const uint8_t* __restrict__ d_input,
-                                 uint8_t* __restrict__ d_output,
-                                 const plugin::segments segs,
-                                 const size_t first,
-                                 const size_t* __restrict__ packed_lengths,
-                                 unsigned long long* __restrict__ counts,
-                                 const size_t max_blocks)
+    template<typename T, bool Forward>
+    __global__ void count_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first,
+        const size_t* __restrict__ packed_lengths,
+        unsigned long long* __restrict__ counts,
+        const size_t max_blocks)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ cuda::std::array<unsigned int, bits + 1> histogram;
@@ -170,7 +172,7 @@ namespace
     }
 
     /// Bytes of plane data of segment s, and where block b's bytes of plane k start inside the planes.
-    template <int Bits>
+    template<int Bits>
     struct plane_offsets
     {
         const unsigned long long* scan;
@@ -195,10 +197,10 @@ namespace
 
     /// Per-warp counts of the groups with cls > k, for every plane: the block-local rank of a group is the counts of
     /// the warps before it plus its rank inside its warp ballot.
-    template <int Bits>
+    template<int Bits>
     using warp_counts = cuda::std::array<cuda::std::array<unsigned int, s_warps>, Bits>;
 
-    template <int Bits>
+    template<int Bits>
     __device__ void count_warps(warp_counts<Bits>& counts, const int cls)
     {
         const int warp = static_cast<int>(threadIdx.x) / 32;
@@ -218,11 +220,12 @@ namespace
     /// After count_warps: turn the per-warp counts into exclusive prefixes over the warps and store where each plane's
     /// bytes of this block start (`plane_base[k]`, from the start of the segment's packed data), so the per-plane loop
     /// below is one ballot and shared memory reads instead of a loop over the warps and two global loads.
-    template <int Bits>
-    __device__ void prepare_planes(warp_counts<Bits>& counts,
-                                   cuda::std::array<unsigned long long, Bits>& plane_base,
-                                   const plane_offsets<Bits>& planes,
-                                   const size_t groups)
+    template<int Bits>
+    __device__ void prepare_planes(
+        warp_counts<Bits>& counts,
+        cuda::std::array<unsigned long long, Bits>& plane_base,
+        const plane_offsets<Bits>& planes,
+        const size_t groups)
     {
         if (threadIdx.x < Bits)
         {
@@ -240,7 +243,7 @@ namespace
     }
 
     /// The rank of this thread's group among the block's groups with cls > k (needs prepare_planes).
-    template <int Bits>
+    template<int Bits>
     __device__ __forceinline__ unsigned int block_rank(const warp_counts<Bits>& prefix, const int k, const int cls)
     {
         const int warp = static_cast<int>(threadIdx.x) / 32;
@@ -249,14 +252,15 @@ namespace
         return static_cast<unsigned int>(__popc(mask & ((1u << lane) - 1u))) + prefix[k][warp];
     }
 
-    template <typename T>
-    __global__ void scatter_kernel(const uint8_t* __restrict__ d_input,
-                                   uint8_t* __restrict__ d_output,
-                                   const plugin::segments segs,
-                                   const size_t first,
-                                   const unsigned long long* __restrict__ scan,
-                                   const size_t max_blocks,
-                                   size_t* __restrict__ packed_lengths)
+    template<typename T>
+    __global__ void scatter_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first,
+        const unsigned long long* __restrict__ scan,
+        const size_t max_blocks,
+        size_t* __restrict__ packed_lengths)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ warp_counts<bits> counts;
@@ -332,13 +336,14 @@ namespace
     }
 
     /// The codec blocks of segment s (one thread per segment): block j of the segment is entry first_block[s] + j.
-    __global__ void split_kernel(uint8_t* __restrict__ d_output,
-                                 const plugin::segments segs,
-                                 const size_t* __restrict__ packed_lengths,
-                                 const size_t block_size,
-                                 const size_t* __restrict__ first_block,
-                                 void** __restrict__ block_ptrs,
-                                 size_t* __restrict__ block_bytes)
+    __global__ void split_kernel(
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t* __restrict__ packed_lengths,
+        const size_t block_size,
+        const size_t* __restrict__ first_block,
+        void** __restrict__ block_ptrs,
+        size_t* __restrict__ block_bytes)
     {
         const size_t s = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
         if (s >= segs.count)
@@ -364,14 +369,15 @@ namespace
         }
     }
 
-    template <typename T>
-    __global__ void gather_kernel(const uint8_t* __restrict__ d_input,
-                                  uint8_t* __restrict__ d_output,
-                                  const plugin::segments segs,
-                                  const size_t first,
-                                  const unsigned long long* __restrict__ scan,
-                                  const size_t max_blocks,
-                                  const size_t* __restrict__ packed_lengths)
+    template<typename T>
+    __global__ void gather_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first,
+        const unsigned long long* __restrict__ scan,
+        const size_t max_blocks,
+        const size_t* __restrict__ packed_lengths)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ warp_counts<bits> counts;
@@ -460,15 +466,16 @@ namespace
         size_t* bytes = nullptr;
     };
 
-    template <typename T>
-    cudaError_t launch_planepack(const uint8_t* d_input,
-                                 uint8_t* d_output,
-                                 const plugin::segments& segs,
-                                 const size_t max_length,
-                                 const bool forward,
-                                 size_t* packed_lengths,
-                                 const block_layout& layout,
-                                 cudaStream_t stream)
+    template<typename T>
+    cudaError_t launch_planepack(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        const size_t max_length,
+        const bool forward,
+        size_t* packed_lengths,
+        const block_layout& layout,
+        cudaStream_t stream)
     {
         constexpr int bits = sizeof(T) * 8;
         const size_t max_blocks = plugin::blocks_for(max_length / sizeof(T) / s_group, s_threads);
@@ -477,8 +484,12 @@ namespace
 
         size_t scan_bytes = 0;
         cudaError_t err = cub::DeviceScan::ExclusiveSum(
-            nullptr, scan_bytes, static_cast<unsigned long long*>(nullptr), static_cast<unsigned long long*>(nullptr),
-            entries, stream);
+            nullptr,
+            scan_bytes,
+            static_cast<unsigned long long*>(nullptr),
+            static_cast<unsigned long long*>(nullptr),
+            entries,
+            stream);
         if (err != cudaSuccess)
         {
             return err;
@@ -498,19 +509,33 @@ namespace
         err = cudaMemsetAsync(counts, 0, array_bytes, stream);
         if (err == cudaSuccess)
         {
-            err = plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-            {
-                if (forward)
+            err = plugin::for_each_slice(
+                segs.count,
+                [&](const size_t first, const unsigned int n)
                 {
-                    count_kernel<T, true><<<dim3(blocks, n), s_threads, 0, stream>>>(
-                        d_input, d_output, segs, first, packed_lengths, counts, max_blocks);
-                }
-                else
-                {
-                    count_kernel<T, false><<<dim3(blocks, n), s_threads, 0, stream>>>(
-                        d_input, d_output, segs, first, packed_lengths, counts, max_blocks);
-                }
-            });
+                    if (forward)
+                    {
+                        count_kernel<T, true><<<dim3(blocks, n), s_threads, 0, stream>>>(
+                            d_input,
+                            d_output,
+                            segs,
+                            first,
+                            packed_lengths,
+                            counts,
+                            max_blocks);
+                    }
+                    else
+                    {
+                        count_kernel<T, false><<<dim3(blocks, n), s_threads, 0, stream>>>(
+                            d_input,
+                            d_output,
+                            segs,
+                            first,
+                            packed_lengths,
+                            counts,
+                            max_blocks);
+                    }
+                });
         }
         if (err == cudaSuccess)
         {
@@ -518,25 +543,45 @@ namespace
         }
         if (err == cudaSuccess)
         {
-            err = plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-            {
-                if (forward)
+            err = plugin::for_each_slice(
+                segs.count,
+                [&](const size_t first, const unsigned int n)
                 {
-                    scatter_kernel<T><<<dim3(blocks, n), s_threads, 0, stream>>>(
-                        d_input, d_output, segs, first, scan, max_blocks, packed_lengths);
-                }
-                else
-                {
-                    gather_kernel<T><<<dim3(blocks, n), s_threads, 0, stream>>>(
-                        d_input, d_output, segs, first, scan, max_blocks, packed_lengths);
-                }
-            });
+                    if (forward)
+                    {
+                        scatter_kernel<T><<<dim3(blocks, n), s_threads, 0, stream>>>(
+                            d_input,
+                            d_output,
+                            segs,
+                            first,
+                            scan,
+                            max_blocks,
+                            packed_lengths);
+                    }
+                    else
+                    {
+                        gather_kernel<T><<<dim3(blocks, n), s_threads, 0, stream>>>(
+                            d_input,
+                            d_output,
+                            segs,
+                            first,
+                            scan,
+                            max_blocks,
+                            packed_lengths);
+                    }
+                });
         }
         if (err == cudaSuccess && forward && layout.ptrs != nullptr)
         {
             const auto grid = static_cast<unsigned int>(plugin::blocks_for(segs.count, s_threads));
-            split_kernel<<<grid, s_threads, 0, stream>>>(d_output, segs, packed_lengths, layout.block_size,
-                                                         layout.first_block, layout.ptrs, layout.bytes);
+            split_kernel<<<grid, s_threads, 0, stream>>>(
+                d_output,
+                segs,
+                packed_lengths,
+                layout.block_size,
+                layout.first_block,
+                layout.ptrs,
+                layout.bytes);
             err = cudaGetLastError();
         }
         const cudaError_t free_err = cudaFreeAsync(temp, stream);
@@ -547,17 +592,18 @@ namespace
         return free_err;
     }
 
-    cudaError_t run_planepack(const uint8_t* d_input,
-                              uint8_t* d_output,
-                              const size_t* d_offsets,
-                              const size_t* d_lengths,
-                              const size_t count,
-                              const size_t max_length,
-                              const size_t type_size,
-                              const bool forward,
-                              size_t* packed_lengths,
-                              const block_layout& layout,
-                              cudaStream_t stream)
+    cudaError_t run_planepack(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        const size_t count,
+        const size_t max_length,
+        const size_t type_size,
+        const bool forward,
+        size_t* packed_lengths,
+        const block_layout& layout,
+        cudaStream_t stream)
     {
         if (count == 0)
         {
@@ -567,8 +613,8 @@ namespace
         {
             return cudaErrorInvalidValue;
         }
-        if (layout.ptrs != nullptr
-            && (layout.block_size == 0 || layout.first_block == nullptr || layout.bytes == nullptr))
+        if (layout.ptrs != nullptr &&
+            (layout.block_size == 0 || layout.first_block == nullptr || layout.bytes == nullptr))
         {
             return cudaErrorInvalidValue;
         }
@@ -576,17 +622,50 @@ namespace
         switch (type_size)
         {
         case 1:
-            return launch_planepack<uint8_t>(d_input, d_output, segs, max_length, forward, packed_lengths, layout, stream);
+            return launch_planepack<uint8_t>(
+                d_input,
+                d_output,
+                segs,
+                max_length,
+                forward,
+                packed_lengths,
+                layout,
+                stream);
         case 2:
-            return launch_planepack<uint16_t>(d_input, d_output, segs, max_length, forward, packed_lengths, layout, stream);
+            return launch_planepack<uint16_t>(
+                d_input,
+                d_output,
+                segs,
+                max_length,
+                forward,
+                packed_lengths,
+                layout,
+                stream);
         case 4:
-            return launch_planepack<uint32_t>(d_input, d_output, segs, max_length, forward, packed_lengths, layout, stream);
+            return launch_planepack<uint32_t>(
+                d_input,
+                d_output,
+                segs,
+                max_length,
+                forward,
+                packed_lengths,
+                layout,
+                stream);
         case 8:
-            return launch_planepack<uint64_t>(d_input, d_output, segs, max_length, forward, packed_lengths, layout, stream);
-        default: return cudaErrorInvalidValue;
+            return launch_planepack<uint64_t>(
+                d_input,
+                d_output,
+                segs,
+                max_length,
+                forward,
+                packed_lengths,
+                layout,
+                stream);
+        default:
+            return cudaErrorInvalidValue;
         }
     }
-}
+} // namespace
 
 // ##########################################################################
 // C-/C++-API exports
@@ -598,41 +677,60 @@ namespace
 // ceil(d_lengths[s] / block_size) entries from d_first_block[s] of d_block_ptrs (into d_output) / d_block_bytes.
 // ##########################################################################
 
-extern "C" {
-
-PLUGIN_EXPORT cudaError_t run_planepack_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t type_size,
-    size_t* d_packed_lengths,
-    size_t block_size,
-    const size_t* d_first_block,
-    void** d_block_ptrs,
-    size_t* d_block_bytes,
-    cudaStream_t stream)
+extern "C"
 {
-    return run_planepack(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, /*forward=*/true,
-                         d_packed_lengths, block_layout{block_size, d_first_block, d_block_ptrs, d_block_bytes},
-                         stream);
-}
+    PLUGIN_EXPORT cudaError_t run_planepack_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t type_size,
+        size_t* d_packed_lengths,
+        size_t block_size,
+        const size_t* d_first_block,
+        void** d_block_ptrs,
+        size_t* d_block_bytes,
+        cudaStream_t stream)
+    {
+        return run_planepack(
+            d_input,
+            d_output,
+            d_offsets,
+            d_lengths,
+            count,
+            max_length,
+            type_size,
+            /*forward=*/true,
+            d_packed_lengths,
+            block_layout{block_size, d_first_block, d_block_ptrs, d_block_bytes},
+            stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_planepack_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t type_size,
-    const size_t* d_packed_lengths,
-    cudaStream_t stream)
-{
-    return run_planepack(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, /*forward=*/false,
-                         const_cast<size_t*>(d_packed_lengths), block_layout{}, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_planepack_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t type_size,
+        const size_t* d_packed_lengths,
+        cudaStream_t stream)
+    {
+        return run_planepack(
+            d_input,
+            d_output,
+            d_offsets,
+            d_lengths,
+            count,
+            max_length,
+            type_size,
+            /*forward=*/false,
+            const_cast<size_t*>(d_packed_lengths),
+            block_layout{},
+            stream);
+    }
 
 } // extern "C"

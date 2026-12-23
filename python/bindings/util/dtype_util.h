@@ -1,8 +1,7 @@
 #pragma once
 
-#include <OpenImageIO/imageio.h>
 #include <Imath/half.h>
-
+#include <OpenImageIO/imageio.h>
 #include <pybind11/numpy.h>
 
 
@@ -49,13 +48,11 @@ namespace compressed_py
         {
             return py::dtype::of<double>();
         }
-        
+
         throw std::runtime_error(
             std::format(
                 "Unhandled OpenImageIO typedesc '{}' encountered while converting to python dtype",
-                desc.c_str()
-            )
-        );
+                desc.c_str()));
     }
 
-} // compressed_py
+} // namespace compressed_py

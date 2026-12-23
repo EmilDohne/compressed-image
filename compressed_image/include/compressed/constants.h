@@ -4,11 +4,10 @@
 #include <cstdint>
 #include <optional>
 
-#include "macros.h"
 #include "enums.h"
+#include "macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     /// Fallback chunk size (4MB) for internal placeholders and codecs without a tuned entry. The public API defaults
     /// come from `get_codec_defaults`.
@@ -35,21 +34,28 @@ NAMESPACE_COMPRESSED_IMAGE
         constexpr size_t MB = 1024 * KB;
         switch (codec)
         {
-        // zstd_gpu 32 KB since planepack (Dec 2026): -24% compress / -27% decode on 1024 mosaics, neutral on full frames,
-        // -0.4% ratio, -17% compress VRAM.
-        case enums::codec::zstd_gpu: return {32 * KB, 1 * MB, 9};
+        // zstd_gpu 32 KB since planepack (Dec 2026): -24% compress / -27% decode on 1024 mosaics, neutral on full
+        // frames, -0.4% ratio, -17% compress VRAM.
+        case enums::codec::zstd_gpu:
+            return {32 * KB, 1 * MB, 9};
         // lz4_gpu 16 KB since planepack (Dec 2026): nvcomp's lz4 runs one warp per block, ~3x slower per byte on the
         // literal-heavy packed planes of noisy data, so small images were latency bound. 1024 mosaics -27% compress /
         // -23% decode, full frames -15% / -16%, bytes +0.1%.
-        case enums::codec::lz4_gpu: return {16 * KB, 1 * MB, 9};
+        case enums::codec::lz4_gpu:
+            return {16 * KB, 1 * MB, 9};
         case enums::codec::snappy_gpu:
         case enums::codec::deflate_gpu:
-        case enums::codec::gdeflate_gpu: return {32 * KB, 1 * MB, 9};
-        case enums::codec::cascaded_gpu: return {128 * KB, 4 * MB, 9};
-        case enums::codec::zstd: return {32 * KB, 16 * MB, 4};
-        case enums::codec::lz4: return {64 * KB, 16 * MB, 9};
+        case enums::codec::gdeflate_gpu:
+            return {32 * KB, 1 * MB, 9};
+        case enums::codec::cascaded_gpu:
+            return {128 * KB, 4 * MB, 9};
+        case enums::codec::zstd:
+            return {32 * KB, 16 * MB, 4};
+        case enums::codec::lz4:
+            return {64 * KB, 16 * MB, 9};
         case enums::codec::lz4hc:
-        case enums::codec::blosclz: return {32 * KB, 16 * MB, 9};
+        case enums::codec::blosclz:
+            return {32 * KB, 16 * MB, 9};
         }
         return {s_default_block_bytes, s_default_chunk_bytes, 9};
     }
@@ -58,7 +64,8 @@ NAMESPACE_COMPRESSED_IMAGE
     ///
     /// Example:
     /// \code{.cpp}
-    /// auto image = compressed::image<float>(channels, width, height, {"R", "G", "B"}, {.codec = compressed::enums::codec::zstd});
+    /// auto image = compressed::image<float>(channels, width, height, {"R", "G", "B"}, {.codec =
+    /// compressed::enums::codec::zstd});
     /// \endcode
     struct params
     {
@@ -109,7 +116,8 @@ NAMESPACE_COMPRESSED_IMAGE
     /// Example:
     /// \code{.cpp}
     /// // The 256 x 128 pixels whose top-left corner is (512, 64).
-    /// std::vector<float> pixels = channel.get_decompressed(compressed::region{.x = 512, .y = 64, .width = 256, .height = 128});
+    /// std::vector<float> pixels = channel.get_decompressed(compressed::region{.x = 512, .y = 64, .width = 256, .height
+    /// = 128});
     /// \endcode
     struct region
     {
@@ -124,4 +132,4 @@ NAMESPACE_COMPRESSED_IMAGE
             return width * height;
         }
     };
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

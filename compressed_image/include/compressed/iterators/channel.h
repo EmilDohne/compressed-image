@@ -27,8 +27,7 @@
 #include "compressed/macros.h"
 #include "compressed/util.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
@@ -39,14 +38,14 @@ NAMESPACE_COMPRESSED_IMAGE
         inline constexpr size_t s_iterator_window_bytes = size_t{32} << 20;
 
         /// The compressed gpu chunk at `index`, nullptr for cpu chunks.
-        template <typename T>
+        template<typename T>
         const cuda::compressed_chunk<T>* compressed_gpu_chunk(const schunk<T>& _schunk, const size_t index)
         {
             return _schunk.gpu_chunk_at(index);
         }
 
         /// The compressed gpu chunk at `index`, nullptr for cpu chunks and lazy (single value) ones.
-        template <typename T>
+        template<typename T>
         const cuda::compressed_chunk<T>* compressed_gpu_chunk(const lazy_schunk<T>& _schunk, const size_t index)
         {
             const auto* chunk = _schunk.gpu_chunk_at(index);
@@ -55,8 +54,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Serializes reading a sibling channel's chunks with replacing chunks: iterating a colour group's channels
         /// together (zip) writes them back concurrently.
-        /// \note This is a global lock rather than a per-group lock for simplicity. If it ever turns out that compressing
-        /// multiple groups in parallel is a common access pattern this may need revisiting.
+        /// \note This is a global lock rather than a per-group lock for simplicity. If it ever turns out that
+        /// compressing multiple groups in parallel is a common access pattern this may need revisiting.
         inline std::mutex& sibling_chunks_mutex()
         {
             static std::mutex mutex;
@@ -68,15 +67,14 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Only chunks whose group was predicted at that index (`compressed_chunk::cross_group`) are tried: the others
         /// did not pay at construction, and trying costs a decode of the siblings' chunks.
         /// ponytail: misses an edit that makes an unpredicted group correlate; try every chunk if that ever matters.
-        template <typename T>
+        template<typename T>
         void store_gpu_chunks(
             schunk_var<T>& schunk,
             std::span<const std::weak_ptr<schunk_var<T>>> siblings,
             std::span<const size_t> indices,
             std::span<const std::span<const T>> inputs,
             const cuda::nvcomp_context& context,
-            const enums::codec codec
-        )
+            const enums::codec codec)
         {
             std::vector<std::array<std::shared_ptr<const cuda::compressed_chunk<T>>, 2>> candidates(indices.size());
             std::vector<char> took_part(indices.size(), 0);
@@ -92,8 +90,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             took_part[k] = old[k] && old[k]->cross_group;
                         }
                     },
-                    schunk
-                );
+                    schunk);
                 for (size_t s = 0; s < std::min<size_t>(2, siblings.size()); ++s)
                 {
                     const auto sibling = siblings[s].lock();
@@ -112,8 +109,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 }
                             }
                         },
-                        *sibling
-                    );
+                        *sibling);
                 }
                 for (size_t k = 0; k < indices.size(); ++k)
                 {
@@ -133,11 +129,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     chunks = _compressor.compress_batch_against(
                         inputs,
                         std::span<const std::array<std::shared_ptr<const cuda::compressed_chunk<T>>, 2>>(candidates),
-                        context
-                    );
+                        context);
                 },
-                compressor
-            );
+                compressor);
             const std::lock_guard lock(sibling_chunks_mutex());
             std::visit(
                 [&](auto& _schunk)
@@ -148,10 +142,9 @@ NAMESPACE_COMPRESSED_IMAGE
                         _schunk.set_chunk(std::move(chunks[k]), indices[k]);
                     }
                 },
-                schunk
-            );
+                schunk);
         }
-    }
+    } // namespace detail
 
     /// Single-pass (input) iterator over the decompressed chunks of a channel. Copies share one decompression state,
     /// so advancing any copy advances all of them.
@@ -159,9 +152,9 @@ NAMESPACE_COMPRESSED_IMAGE
     /// Chunks are decompressed a window at a time: `detail::s_iterator_window_bytes` of gpu chunks in one batched
     /// call, or one cpu chunk. While the caller works on one window the next one is already decompressed in the
     /// background, and the modified chunks of the previous one are compressed back in the background: up to three
-    /// windows are held at once. The mutable iterator stores its modifications once the iteration moves past the last chunk or the
-    /// iterator (with all its copies) is destroyed, earlier ones may still be in flight until then.
-    template <typename T>
+    /// windows are held at once. The mutable iterator stores its modifications once the iteration moves past the last
+    /// chunk or the iterator (with all its copies) is destroyed, earlier ones may still be in flight until then.
+    template<typename T>
     struct channel_iterator
     {
         using storage_type = std::remove_const_t<T>;
@@ -188,26 +181,23 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t chunk_size,
             size_t tile_width = 0,
             size_t tile_height = 0,
-            std::vector<std::weak_ptr<schunk_var<storage_type>>> siblings = {}
-        )
+            std::vector<std::weak_ptr<schunk_var<storage_type>>> siblings = {})
             : m_state(
-                std::make_shared<state>(
-                    std::move(schunk),
-                    detail::scratch_pool_registry::get_or_create_for_channel(),
-                    chunk_index,
-                    num_chunks,
-                    width,
-                    height,
-                    codec,
-                    compression_level,
-                    num_threads,
-                    block_size,
-                    chunk_size,
-                    tile_width,
-                    tile_height,
-                    std::move(siblings)
-                )
-            )
+                  std::make_shared<state>(
+                      std::move(schunk),
+                      detail::scratch_pool_registry::get_or_create_for_channel(),
+                      chunk_index,
+                      num_chunks,
+                      width,
+                      height,
+                      codec,
+                      compression_level,
+                      num_threads,
+                      block_size,
+                      chunk_size,
+                      tile_width,
+                      tile_height,
+                      std::move(siblings)))
         {
         }
 
@@ -284,28 +274,27 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t chunk_size_,
                 size_t tile_width_,
                 size_t tile_height_,
-                std::vector<std::weak_ptr<schunk_var<storage_type>>> siblings_
-            )
-                : schunk(std::move(schunk_)),
-                  siblings(std::move(siblings_)),
-                  scratch_pool(std::move(scratch_pool_)),
-                  chunk_index(chunk_index_),
-                  num_chunks(num_chunks_),
-                  width(width_),
-                  height(height_),
-                  codec(codec_),
-                  compression_level(compression_level_),
-                  num_threads(num_threads_),
-                  block_size(block_size_),
-                  chunk_size(chunk_size_),
-                  tile_width(tile_width_),
-                  tile_height(tile_height_),
-                  // Cpu chunks are one blosc2 call on all threads each: a window of several only costs memory.
-                  window_chunks(
-                      enums::is_gpu_codec(codec_)
-                          ? std::max<size_t>(1, detail::s_iterator_window_bytes / std::max<size_t>(1, chunk_size_))
-                          : 1
-                  )
+                std::vector<std::weak_ptr<schunk_var<storage_type>>> siblings_)
+                : schunk(std::move(schunk_))
+                , siblings(std::move(siblings_))
+                , scratch_pool(std::move(scratch_pool_))
+                , chunk_index(chunk_index_)
+                , num_chunks(num_chunks_)
+                , width(width_)
+                , height(height_)
+                , codec(codec_)
+                , compression_level(compression_level_)
+                , num_threads(num_threads_)
+                , block_size(block_size_)
+                , chunk_size(chunk_size_)
+                , tile_width(tile_width_)
+                , tile_height(tile_height_)
+                ,
+                // Cpu chunks are one blosc2 call on all threads each: a window of several only costs memory.
+                window_chunks(
+                    enums::is_gpu_codec(codec_)
+                        ? std::max<size_t>(1, detail::s_iterator_window_bytes / std::max<size_t>(1, chunk_size_))
+                        : 1)
             {
             }
 
@@ -321,11 +310,14 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 catch (const std::exception& e)
                 {
-                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->error("compressed::channel_iterator: storing the modified chunks failed: {}", e.what());
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(
+                        "compressed::channel_iterator: storing the modified chunks failed: {}",
+                        e.what());
                 }
                 catch (...)
                 {
-                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->error("compressed::channel_iterator: storing the modified chunks failed.");
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(
+                        "compressed::channel_iterator: storing the modified chunks failed.");
                 }
             }
 
@@ -349,9 +341,9 @@ NAMESPACE_COMPRESSED_IMAGE
             std::optional<compression_context_var> context{};
 
             window current{};
-            window spare{};                   ///< Buffers of a finished window, reused by the next read.
-            std::future<window> prefetch{};   ///< The window after `current`, being decompressed.
-            std::future<window> writeback{};  ///< The window before `current`, being compressed back.
+            window spare{};                  ///< Buffers of a finished window, reused by the next read.
+            std::future<window> prefetch{};  ///< The window after `current`, being decompressed.
+            std::future<window> writeback{}; ///< The window before `current`, being compressed back.
 
             /// The chunk at `index`, decompressed; the mutable iterator marks it modified.
             value_type load(const size_t index)
@@ -374,8 +366,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     index,
                     chunk_size / sizeof(storage_type),
                     tile_width,
-                    tile_height
-                );
+                    tile_height);
             }
 
             /// Wait for the background work, then store the modified chunks of the current window.
@@ -409,11 +400,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     writeback = std::async(
                         std::launch::async,
-                        [this, w = std::move(current)]() mutable
-                        {
-                            return store(std::move(w));
-                        }
-                    );
+                        [this, w = std::move(current)]() mutable { return store(std::move(w)); });
                 }
                 else
                 {
@@ -443,10 +430,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     prefetch = std::async(
                         std::launch::async,
                         [this, begin = current.end, buffers = std::exchange(spare.buffers, {})]() mutable
-                        {
-                            return read(begin, std::move(buffers));
-                        }
-                    );
+                        { return read(begin, std::move(buffers)); });
                 }
             }
 
@@ -497,8 +481,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     },
-                    *schunk
-                );
+                    *schunk);
 
                 if (!gpu_chunks.empty())
                 {
@@ -509,11 +492,9 @@ NAMESPACE_COMPRESSED_IMAGE
                         {
                             _compressor.decompress_batch(
                                 std::span<const cuda::compressed_chunk<storage_type>* const>(gpu_chunks),
-                                std::span<const std::span<storage_type>>(gpu_outputs)
-                            );
+                                std::span<const std::span<storage_type>>(gpu_outputs));
                         },
-                        compressor
-                    );
+                        compressor);
                 }
                 w.buffers = std::move(buffers);
                 return w;
@@ -560,12 +541,10 @@ NAMESPACE_COMPRESSED_IMAGE
                                     compression_ctx,
                                     std::span<storage_type>(w.buffers[slot]),
                                     w.begin + slot,
-                                    false
-                                );
+                                    false);
                             }
                         },
-                        *schunk
-                    );
+                        *schunk);
                 }
                 std::ranges::fill(w.dirty, uint8_t{0});
                 return w;
@@ -593,9 +572,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             codec,
                             cuda::current_device(),
                             block_size,
-                            tile_width ? tile_width : width
-                        )
-                    };
+                            tile_width ? tile_width : width)};
                     return;
                 }
 
@@ -605,11 +582,9 @@ NAMESPACE_COMPRESSED_IMAGE
                         codec,
                         compression_level,
                         block_size,
-                        tile_width ? tile_width : width
-                    ),
+                        tile_width ? tile_width : width),
                     .decompression_ctx = blosc2::create_decompression_context(num_threads),
-                    .nthreads = num_threads
-                };
+                    .nthreads = num_threads};
             }
         };
 
@@ -633,4 +608,4 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         }
     };
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

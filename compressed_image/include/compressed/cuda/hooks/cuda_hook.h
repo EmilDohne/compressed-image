@@ -1,5 +1,5 @@
 /*
-Dynamic function hook for cuda that loads the library at runtime and hooks various functions such as 
+Dynamic function hook for cuda that loads the library at runtime and hooks various functions such as
 cudaMalloc, cudaFree, etc.
 
 Unfortunately, it doesn't seem as though there's an open source library so we do the minimal hooking here.
@@ -11,23 +11,21 @@ Note: This header should only ever be included on a machine that also has the cu
 
 #include <array>
 #include <cstddef>
+#include <cuda_runtime.h>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <limits>
 
-#include <cuda_runtime.h>
-
+#include "compressed/cuda/hooks/proc_util.h"
+#include "compressed/detail/scoped_timer.h"
 #include "compressed/logger.h"
 #include "compressed/macros.h"
-#include "compressed/detail/scoped_timer.h"
-#include "compressed/cuda/hooks/proc_util.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -42,18 +40,27 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 constexpr cudart_library_name(const char* prefix, const int major, const char* suffix)
                 {
-                    for (const char* c = prefix; *c; ++c) data_[size_++] = *c;
+                    for (const char* c = prefix; *c; ++c)
+                        data_[size_++] = *c;
                     // The major is at most two digits for any release this compiles against.
-                    if (major >= 10) data_[size_++] = static_cast<char>('0' + major / 10);
+                    if (major >= 10)
+                        data_[size_++] = static_cast<char>('0' + major / 10);
                     data_[size_++] = static_cast<char>('0' + major % 10);
-                    for (const char* c = suffix; *c; ++c) data_[size_++] = *c;
+                    for (const char* c = suffix; *c; ++c)
+                        data_[size_++] = *c;
                     data_[size_] = '\0';
                 }
 
-                constexpr std::string_view view() const noexcept { return {data_, size_}; }
+                constexpr std::string_view view() const noexcept
+                {
+                    return {data_, size_};
+                }
             };
 
-            inline constexpr cudart_library_name cudart_library_name_windows{"cudart64_", CUDART_VERSION / 1000, ".dll"};
+            inline constexpr cudart_library_name cudart_library_name_windows{
+                "cudart64_",
+                CUDART_VERSION / 1000,
+                ".dll"};
             inline constexpr cudart_library_name cudart_library_name_linux{"libcudart.so.", CUDART_VERSION / 1000, ""};
         } // namespace detail
 
@@ -81,11 +88,20 @@ NAMESPACE_COMPRESSED_IMAGE
             using free_callback_t = std::function<void(void* ptr)>;
 
             // --- Callback Registration ---
-            void set_alloc_callback(alloc_callback_t cb) { alloc_cb_ = std::move(cb); }
-            void set_free_callback(free_callback_t cb) { free_cb_ = std::move(cb); }
+            void set_alloc_callback(alloc_callback_t cb)
+            {
+                alloc_cb_ = std::move(cb);
+            }
+            void set_free_callback(free_callback_t cb)
+            {
+                free_cb_ = std::move(cb);
+            }
 
             // --- Runtime queries ---
-            bool available() const noexcept { return handle_ != nullptr; }
+            bool available() const noexcept
+            {
+                return handle_ != nullptr;
+            }
             std::string get_error_string(const cudaError_t error) const;
             int device_count() const;
             int current_device() const;
@@ -99,7 +115,10 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief The CUDA major this translation unit's headers belong to (e.g. 13).
             ///
             /// The runtime is only ever loaded at this major, see \ref library_candidates.
-            static constexpr int header_major() noexcept { return CUDART_VERSION / 1000; }
+            static constexpr int header_major() noexcept
+            {
+                return CUDART_VERSION / 1000;
+            }
 
             /// \brief The library file names probed at load time, in order.
             ///
@@ -130,10 +149,16 @@ NAMESPACE_COMPRESSED_IMAGE
             ///
             /// Empty when the runtime could not be loaded. The name matters because the candidates are
             /// probed newest-first, so it identifies which toolkit major is actually in the process.
-            const std::string& library_name() const noexcept { return library_name_; }
+            const std::string& library_name() const noexcept
+            {
+                return library_name_;
+            }
 
             /// \brief The full path the cuda runtime was resolved from, or nullopt if unavailable.
-            std::optional<std::string> library_path() const { return proc::module_path(handle_); }
+            std::optional<std::string> library_path() const
+            {
+                return proc::module_path(handle_);
+            }
 
             /// \brief The cuda runtime version the loaded library reports, as (major, minor).
             std::pair<int, int> runtime_version() const;
@@ -167,8 +192,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 const void* src,
                 size_t count,
                 cudaMemcpyKind kind,
-                cudaStream_t stream = cudaStreamPerThread
-            );
+                cudaStream_t stream = cudaStreamPerThread);
             /// `height` rows of `width_bytes` each, from rows `src_pitch` bytes apart to rows `dst_pitch` bytes apart.
             void memcpy_2d_async(
                 void* dst,
@@ -178,8 +202,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t width_bytes,
                 size_t height,
                 cudaMemcpyKind kind,
-                cudaStream_t stream = cudaStreamPerThread
-            );
+                cudaStream_t stream = cudaStreamPerThread);
 
             void memset_async(void* ptr, int value, size_t count, cudaStream_t stream = cudaStreamPerThread);
 
@@ -224,7 +247,7 @@ NAMESPACE_COMPRESSED_IMAGE
             // Private constructor
             cuda_api();
 
-            template <typename Func, typename... Args>
+            template<typename Func, typename... Args>
             static void cuda_call(Func func, std::string_view func_name, Args&&... args);
 
             // CUDA library handle
@@ -233,17 +256,18 @@ NAMESPACE_COMPRESSED_IMAGE
             std::string library_name_;
 
             // --- Function pointer typedefs ---
-            using cuda_malloc_t = cudaError_t(*)(void**, size_t);
-            using cuda_malloc_async_t = cudaError_t(*)(void**, size_t, cudaStream_t);
+            using cuda_malloc_t = cudaError_t (*)(void**, size_t);
+            using cuda_malloc_async_t = cudaError_t (*)(void**, size_t, cudaStream_t);
             using cuda_free_t = decltype(&cudaFree);
             using cuda_free_async_t = decltype(&cudaFreeAsync);
-            using cuda_malloc_host_t = cudaError_t(*)(void**, size_t);
+            using cuda_malloc_host_t = cudaError_t (*)(void**, size_t);
             using cuda_free_host_t = decltype(&cudaFreeHost);
 
             using cuda_mem_get_info_t = decltype(&cudaMemGetInfo);
 
             using cuda_host_register_t = decltype(&cudaHostRegister);
-            using cuda_host_unregister_t = decltype(&cudaHostUnregister);;
+            using cuda_host_unregister_t = decltype(&cudaHostUnregister);
+            ;
 
             using cuda_memcpy_t = decltype(&cudaMemcpy);
             // Spelled out rather than deduced with decltype: as of CUDA 13 cuda_runtime.h adds a
@@ -251,8 +275,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // overload set and `&cudaMemcpyAsync` has no unique type to deduce from.
             using cuda_memcpy_async_t =
                 cudaError_t(CUDARTAPI*)(void*, const void*, size_t, enum cudaMemcpyKind, cudaStream_t);
-            using cuda_memcpy_2d_async_t =
-                cudaError_t(CUDARTAPI*)(void*, size_t, const void*, size_t, size_t, size_t, enum cudaMemcpyKind, cudaStream_t);
+            using cuda_memcpy_2d_async_t = cudaError_t(
+                CUDARTAPI*)(void*, size_t, const void*, size_t, size_t, size_t, enum cudaMemcpyKind, cudaStream_t);
             using cuda_stream_sync_t = decltype(&cudaStreamSynchronize);
             // Spelled out: several of these gain C++ overloads or per-thread-stream variants in cuda_runtime.h.
             using cuda_memset_async_t = cudaError_t(CUDARTAPI*)(void*, int, size_t, cudaStream_t);
@@ -329,8 +353,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!get_error_str_fn_)
             {
                 throw std::runtime_error(
-                    "CUDA function 'cudaGetErrorString' is unavailable (library or entrypoint not loaded)."
-                );
+                    "CUDA function 'cudaGetErrorString' is unavailable (library or entrypoint not loaded).");
             }
 
             try
@@ -341,8 +364,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return std::format(
                     "unknown error or missing driver string table. Cuda code {}",
-                    static_cast<int>(error)
-                );
+                    static_cast<int>(error));
             }
         }
 
@@ -371,7 +393,8 @@ NAMESPACE_COMPRESSED_IMAGE
         inline bool cuda_api::has_device() const
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            if (!available()) return false;
+            if (!available())
+                return false;
 
             try
             {
@@ -380,11 +403,7 @@ NAMESPACE_COMPRESSED_IMAGE
             catch (const std::exception& e)
             {
                 NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
-                    std::format(
-                        "Unhandled exception while trying to retrieve the cuda device count: {}",
-                        e.what()
-                    )
-                );
+                    std::format("Unhandled exception while trying to retrieve the cuda device count: {}", e.what()));
             }
 
             return false;
@@ -418,7 +437,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return {packed / 1000, (packed % 1000) / 10};
             }
-        }
+        } // namespace detail
 
         inline std::pair<int, int> cuda_api::runtime_version() const
         {
@@ -547,8 +566,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 width_bytes,
                 height,
                 kind,
-                stream
-            );
+                stream);
         }
 
         inline cudaEvent_t cuda_api::event_create()
@@ -643,27 +661,17 @@ NAMESPACE_COMPRESSED_IMAGE
             _COMPRESSED_PROFILE_FUNCTION();
             cudaMemPool_t mempool{};
             cuda_call(get_mempool_fn_, "cudaDeviceGetDefaultMemPool", &mempool, device);
-            cuda_call(
-                set_mempool_fn_,
-                "cudaMemPoolSetAttribute",
-                mempool,
-                cudaMemPoolAttrReleaseThreshold,
-                &threshold
-            );
+            cuda_call(set_mempool_fn_, "cudaMemPoolSetAttribute", mempool, cudaMemPoolAttrReleaseThreshold, &threshold);
         }
 
         // --- private helpers ---
-        template <typename Func, typename... Args>
+        template<typename Func, typename... Args>
         void cuda_api::cuda_call(Func func, std::string_view func_name, Args&&... args)
         {
             if (!func)
             {
                 throw std::runtime_error(
-                    std::format(
-                        "CUDA function '{}' is unavailable (library or entrypoint not loaded).",
-                        func_name
-                    )
-                );
+                    std::format("CUDA function '{}' is unavailable (library or entrypoint not loaded).", func_name));
             }
 
             const cudaError_t err = func(std::forward<Args>(args)...);
@@ -671,10 +679,8 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 auto& inst = instance();
                 const char* raw_msg = inst.get_error_str_fn_ ? inst.get_error_str_fn_(err) : nullptr;
-                std::string invalid_msg = std::format(
-                    "unknown error or missing driver string table. Cuda code {}",
-                    static_cast<int>(err)
-                );
+                std::string invalid_msg =
+                    std::format("unknown error or missing driver string table. Cuda code {}", static_cast<int>(err));
 
                 std::string_view msg = raw_msg ? std::string_view(raw_msg) : invalid_msg;
 
@@ -701,8 +707,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!handle_)
             {
                 NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
-                    "Failed to load the cuda runtime library; gpu compression will be unavailable."
-                );
+                    "Failed to load the cuda runtime library; gpu compression will be unavailable.");
                 return;
             }
 
@@ -711,7 +716,8 @@ NAMESPACE_COMPRESSED_IMAGE
 // layout. `#fn` alone would stringify the unexpanded name.
 #define COMPRESSED_CUDA_SYMBOL_NAME_IMPL(fn) #fn
 #define COMPRESSED_CUDA_SYMBOL_NAME(fn) COMPRESSED_CUDA_SYMBOL_NAME_IMPL(fn)
-#define LOAD(fn, member) member = proc::get_symbol<decltype(member)>(handle_, COMPRESSED_CUDA_SYMBOL_NAME(fn), cuda_name)
+#define LOAD(fn, member)                                                                                               \
+    member = proc::get_symbol<decltype(member)>(handle_, COMPRESSED_CUDA_SYMBOL_NAME(fn), cuda_name)
 
             LOAD(cudaMalloc, malloc_fn_);
             LOAD(cudaMallocHost, malloc_host_fn_);

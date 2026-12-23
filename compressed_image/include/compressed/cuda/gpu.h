@@ -17,15 +17,14 @@ TODO: add an overview of functions like in memory.h
 #include <utility>
 #include <vector>
 
-#include "compressed/macros.h"
-#include "compressed/enums.h"
-
 #include "compressed/cuda/hooks/cuda_hook.h"
 #include "compressed/cuda/hooks/nvcomp_hook.h"
-#include "compressed/cuda/plugins/filters.h"
 #include "compressed/cuda/plugins/cross.h"
+#include "compressed/cuda/plugins/filters.h"
 #include "compressed/cuda/plugins/gather.h"
 #include "compressed/cuda/plugins/reduce.h"
+#include "compressed/enums.h"
+#include "compressed/macros.h"
 
 // Set by the build (cmake/setup_cuda.cmake) to "cpu", "cu12" or "cu13". A build that
 // somehow bypasses cmake is treated as a gpu build of whatever major its headers are.
@@ -34,8 +33,7 @@ TODO: add an overview of functions like in memory.h
 #endif
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -72,9 +70,8 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             try
             {
-                return cuda_api::instance().available() &&
-                    nvcomp_api::instance().available() &&
-                    cuda_api::instance().has_device();
+                return cuda_api::instance().available() && nvcomp_api::instance().available() &&
+                       cuda_api::instance().has_device();
             }
             catch (...)
             {
@@ -146,7 +143,10 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief Destructor restores the previous device.
             ~device_guard()
             {
-                try { set_device(m_prev_device); }
+                try
+                {
+                    set_device(m_prev_device);
+                }
                 catch (...)
                 {
                 }
@@ -265,8 +265,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return std::string(
                     "this is the cpu-only build of compressed-image. Install the compressed-image-cu12 or "
-                    "compressed-image-cu13 package (matching your nvidia driver) for gpu support"
-                );
+                    "compressed-image-cu13 package (matching your nvidia driver) for gpu support");
             }
             // A library that loads but lacks an expected symbol throws from its loader: report that, don't throw it.
             try
@@ -297,8 +296,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         drv_major,
                         drv_minor,
                         cuda_api::header_major(),
-                        drv_major
-                    );
+                        drv_major);
                 }
                 if (!cuda_api::instance().has_device())
                 {
@@ -354,7 +352,10 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
         /// \brief The nvcomp version this build compiled against, as (major, minor, patch).
-        inline std::tuple<int, int, int> nvcomp_version() { return nvcomp_api::version(); }
+        inline std::tuple<int, int, int> nvcomp_version()
+        {
+            return nvcomp_api::version();
+        }
 
         namespace detail
         {
@@ -362,7 +363,7 @@ NAMESPACE_COMPRESSED_IMAGE
             inline constexpr std::array<std::string_view, 3> s_helper_plugins{"gather", "reduce", "cross"};
 
             /// \brief Call `fn(name, plugin)` for every plugin hook, loading it: the filters, then the helpers.
-            template <typename Fn>
+            template<typename Fn>
             void for_each_plugin(Fn&& fn)
             {
                 for_each_filter_plugin(fn);
@@ -372,7 +373,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// \brief Call `fn(name)` for every plugin for_each_plugin visits, without loading any.
-            template <typename Fn>
+            template<typename Fn>
             void for_each_plugin_name(Fn&& fn)
             {
                 for (const auto& info : enums::s_filters)
@@ -384,7 +385,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     fn(name);
                 }
             }
-        }
+        } // namespace detail
 
         /// \brief Which filter plugins (and the helper plugins gather, reduce and cross) were successfully loaded.
         ///
@@ -403,9 +404,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (build_has_gpu_support())
             {
                 detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
-                {
-                    out[std::string(name)] = plugin.available();
-                });
+                                        { out[std::string(name)] = plugin.available(); });
             }
             return out;
         }
@@ -426,9 +425,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 out["cudart"] = cuda_api::instance().library_path();
                 out["nvcomp"] = nvcomp_api::instance().library_path();
                 detail::for_each_plugin([&](const std::string_view name, const auto& plugin)
-                {
-                    out[std::string(name)] = plugin.library_path();
-                });
+                                        { out[std::string(name)] = plugin.library_path(); });
             }
             return out;
         }
@@ -473,8 +470,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     info.compute_capability.second,
                     info.multiprocessor_count,
                     static_cast<double>(info.total_memory) / (1024.0 * 1024.0 * 1024.0),
-                    info.pci_bus_id
-                );
+                    info.pci_bus_id);
             }
 
             out += "\nplugins\n-------\n";

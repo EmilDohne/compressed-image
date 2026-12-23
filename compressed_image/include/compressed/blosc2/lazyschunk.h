@@ -1,35 +1,35 @@
 #pragma once
 
-#include <span>
-#include <vector>
 #include <cstddef>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <variant>
+#include <vector>
 
-#include "compressed/macros.h"
+#include "compressed/blosc2/detail/schunk_mixin.h"
 #include "compressed/blosc2/detail/util.h"
+#include "compressed/cuda/compression.h"
+#include "compressed/detail/scoped_timer.h"
+#include "compressed/macros.h"
 #include "compressed/util.h"
 #include "wrapper.h"
-#include "compressed/blosc2/detail/schunk_mixin.h"
-#include "compressed/cuda/compression.h"
 
-#include "compressed/detail/scoped_timer.h"
-
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
         /// Wrapper representing a lazy chunk holding either an initialized (and compressed) chunk
         /// in the form of a byte array or just a single T representing a lazy state
-        template <typename T, typename _storage_type>
+        template<typename T, typename _storage_type>
         struct lazy_chunk
         {
             std::variant<_storage_type, T> value;
             size_t num_elements = 0;
 
             lazy_chunk(std::variant<_storage_type, T> v, size_t n) noexcept
-                : value(std::move(v)), num_elements(n)
+                : value(std::move(v))
+                , num_elements(n)
             {
             }
 
@@ -52,58 +52,46 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return lazy_chunk(
                     std::visit(
-                        [](const auto& held) -> std::variant<_storage_type, T>
-                        {
-                            return clone_value(held);
-                        },
-                        this->value
-                    ),
-                    this->num_elements
-                );
+                        [](const auto& held) -> std::variant<_storage_type, T> { return clone_value(held); },
+                        this->value),
+                    this->num_elements);
             }
         };
 
 
-        template <typename T>
-        struct lazy_schunk final :
-            public detail::schunk_mixin<
-                T, /* element type */
-                detail::lazy_chunk<T, detail::gpu_chunk<T>>, /* gpu storage type */
-                detail::lazy_chunk<T, detail::cpu_chunk> /* cpu storage type */
-            >
+        template<typename T>
+        struct lazy_schunk final : public detail::schunk_mixin<
+                                       T,                                           /* element type */
+                                       detail::lazy_chunk<T, detail::gpu_chunk<T>>, /* gpu storage type */
+                                       detail::lazy_chunk<T, detail::cpu_chunk>     /* cpu storage type */
+                                       >
         {
             /// Bring the gpu_container and cpu_container using declarations into this struct
             using typename detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
-                detail::lazy_chunk<T, detail::cpu_chunk>
-            >::gpu_container;
+                detail::lazy_chunk<T, detail::cpu_chunk>>::gpu_container;
             using typename detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
-                detail::lazy_chunk<T, detail::cpu_chunk>
-            >::cpu_container;
+                detail::lazy_chunk<T, detail::cpu_chunk>>::cpu_container;
 
             using detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
-                detail::lazy_chunk<T, detail::cpu_chunk>
-            >::chunk;
+                detail::lazy_chunk<T, detail::cpu_chunk>>::chunk;
             using detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
-                detail::lazy_chunk<T, detail::cpu_chunk>
-            >::chunk_bytes;
+                detail::lazy_chunk<T, detail::cpu_chunk>>::chunk_bytes;
             using detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
-                detail::lazy_chunk<T, detail::cpu_chunk>
-            >::is_gpu_chunk;
+                detail::lazy_chunk<T, detail::cpu_chunk>>::is_gpu_chunk;
             using detail::schunk_mixin<
                 T,
                 detail::lazy_chunk<T, detail::gpu_chunk<T>>,
-                detail::lazy_chunk<T, detail::cpu_chunk>
-            >::to_uncompressed;
+                detail::lazy_chunk<T, detail::cpu_chunk>>::to_uncompressed;
 
             lazy_schunk() = default;
 
@@ -180,20 +168,14 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 this->validate_chunk_index(index);
                 return std::visit(
-                    [&](const auto& chunk)
-                    {
-                        return chunk.num_elements * sizeof(T);
-                    },
-                    this->m_chunks[index]
-                );
+                    [&](const auto& chunk) { return chunk.num_elements * sizeof(T); },
+                    this->m_chunks[index]);
             }
 
             /// Generate an uncompressed vector from the chunks, using the decompression context
             /// to perform the decompression.
-            std::vector<T> to_uncompressed(
-                cpu_compression_context& cpu_ctx,
-                gpu_compression_context gpu_ctx
-            ) const override
+            std::vector<T> to_uncompressed(cpu_compression_context& cpu_ctx, gpu_compression_context gpu_ctx)
+                const override
             {
                 std::vector<T> uncompressed(this->size(), this->lazy_chunk_value());
 
@@ -217,11 +199,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         auto compressor = cuda::make_compressor<T>(gpu_ctx.ctx.codec);
                         std::visit(
                             [&](auto& _compressor)
-                            {
-                                _compressor.decompress(std::get<gpu_chunk<T>>(_chunk_val.value), subspan);
-                            },
-                            compressor
-                        );
+                            { _compressor.decompress(std::get<gpu_chunk<T>>(_chunk_val.value), subspan); },
+                            compressor);
 
                         offset += _chunk_val.num_elements;
                     }
@@ -241,8 +220,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         detail::decompress_chunk(
                             cpu_ctx.decompression_ctx.get(),
                             subspan,
-                            std::get<detail::cpu_chunk>(_chunk_val.value)
-                        );
+                            std::get<detail::cpu_chunk>(_chunk_val.value));
                         offset += _chunk_val.num_elements;
                     }
                 }
@@ -271,25 +249,19 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     throw std::runtime_error(
                         "Invalid function overload called for lazy_schunk::chunk. The given chunk is not a cpu"
-                        " chunk but a gpu chunk."
-                    );
+                        " chunk but a gpu chunk.");
                 }
 
                 // Either decompress from the compressed data or fill with the lazy chunks value
-                if (const auto& chunk_val = std::get<cpu_container>(this->m_chunks.at(index)); std::holds_alternative<
-                    cpu_chunk>(chunk_val.value))
+                if (const auto& chunk_val = std::get<cpu_container>(this->m_chunks.at(index));
+                    std::holds_alternative<cpu_chunk>(chunk_val.value))
                 {
                     const auto& compressed = std::get<cpu_chunk>(chunk_val.value);
                     detail::decompress_chunk(decompression_ctx, buffer, compressed);
                 }
                 else
                 {
-                    std::fill(
-                        std::execution::par_unseq,
-                        buffer.begin(),
-                        buffer.end(),
-                        std::get<T>(chunk_val.value)
-                    );
+                    std::fill(std::execution::par_unseq, buffer.begin(), buffer.end(), std::get<T>(chunk_val.value));
                 }
             }
 
@@ -300,48 +272,36 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     throw std::runtime_error(
                         "Invalid function overload called for lazy_schunk::chunk. The given chunk is not a gpu"
-                        " chunk but a cpu chunk."
-                    );
+                        " chunk but a cpu chunk.");
                 }
 
                 // Either decompress from the compressed data or fill with the lazy chunks value
-                if (const auto& chunk_val = std::get<gpu_container>(this->m_chunks.at(index)); std::holds_alternative<
-                    gpu_chunk<T>>(chunk_val.value))
+                if (const auto& chunk_val = std::get<gpu_container>(this->m_chunks.at(index));
+                    std::holds_alternative<gpu_chunk<T>>(chunk_val.value))
                 {
                     const auto& chunk_container = std::get<gpu_chunk<T>>(chunk_val.value);
                     auto compressor = cuda::make_compressor<T>(chunk_container);
                     std::visit(
-                        [&](auto& _compressor)
-                        {
-                            _compressor.decompress(chunk_container, std::span<T>(buffer));
-                        },
-                        compressor
-                    );
+                        [&](auto& _compressor) { _compressor.decompress(chunk_container, std::span<T>(buffer)); },
+                        compressor);
                 }
                 else
                 {
-                    std::fill(
-                        std::execution::par_unseq,
-                        buffer.begin(),
-                        buffer.end(),
-                        std::get<T>(chunk_val.value)
-                    );
+                    std::fill(std::execution::par_unseq, buffer.begin(), buffer.end(), std::get<T>(chunk_val.value));
                 }
             }
 
-            void set_chunk(blosc2::context_ptr& compression_ctx,
-                           std::span<const T> uncompressed,
-                           size_t index,
-                           bool validate_chunk_sizes = true) override
+            void set_chunk(
+                blosc2::context_ptr& compression_ctx,
+                std::span<const T> uncompressed,
+                size_t index,
+                bool validate_chunk_sizes = true) override
             {
                 this->validate_chunk_index(index);
 
                 auto compressed = blosc2::compress_to_chunk<T>(compression_ctx, uncompressed);
 
-                auto chunk = detail::lazy_chunk<T, cpu_chunk>{
-                    std::move(compressed),
-                    uncompressed.size()
-                };
+                auto chunk = detail::lazy_chunk<T, cpu_chunk>{std::move(compressed), uncompressed.size()};
                 this->m_chunks[index] = std::move(chunk);
                 if (validate_chunk_sizes)
                 {
@@ -349,26 +309,20 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            void set_chunk(cuda::nvcomp_context compression_ctx,
-                           std::span<const T> uncompressed,
-                           size_t index,
-                           bool validate_chunk_sizes = true) override
+            void set_chunk(
+                cuda::nvcomp_context compression_ctx,
+                std::span<const T> uncompressed,
+                size_t index,
+                bool validate_chunk_sizes = true) override
             {
                 this->validate_chunk_index(index);
 
                 auto compressor = cuda::make_compressor<T>(compression_ctx.codec);
                 cuda::compressed_chunk<T> _chunk{};
                 std::visit(
-                    [&](auto& _compressor)
-                    {
-                        _chunk = _compressor.compress(uncompressed, compression_ctx);
-                    },
-                    compressor
-                );
-                auto chunk = detail::lazy_chunk<T, gpu_chunk<T>>{
-                    std::move(_chunk),
-                    uncompressed.size()
-                };
+                    [&](auto& _compressor) { _chunk = _compressor.compress(uncompressed, compression_ctx); },
+                    compressor);
+                auto chunk = detail::lazy_chunk<T, gpu_chunk<T>>{std::move(_chunk), uncompressed.size()};
                 this->m_chunks[index] = std::move(chunk);
                 if (validate_chunk_sizes)
                 {
@@ -384,44 +338,35 @@ NAMESPACE_COMPRESSED_IMAGE
                 this->m_chunks[index] = detail::lazy_chunk<T, detail::gpu_chunk<T>>{std::move(chunk), num_elements};
             }
 
-            void set_chunk(compression_context_var compression_ctx,
-                           std::span<const T> uncompressed,
-                           size_t index,
-                           bool validate_chunk_sizes = true) override
+            void set_chunk(
+                compression_context_var compression_ctx,
+                std::span<const T> uncompressed,
+                size_t index,
+                bool validate_chunk_sizes = true) override
             {
                 if (std::holds_alternative<cpu_compression_context>(compression_ctx))
                 {
                     auto compressed = blosc2::compress_to_chunk<T>(
                         std::get<cpu_compression_context>(compression_ctx).compression_ctx,
-                        uncompressed
-                    );
-                    auto chunk = detail::lazy_chunk<T, cpu_chunk>{
-                        std::move(compressed),
-                        uncompressed.size()
-                    };
+                        uncompressed);
+                    auto chunk = detail::lazy_chunk<T, cpu_chunk>{std::move(compressed), uncompressed.size()};
                     this->m_chunks[index] = std::move(chunk);
                 }
                 else
                 {
-                    auto compressor = cuda::make_compressor<T>(
-                        std::get<gpu_compression_context>(compression_ctx).ctx.codec
-                    );
+                    auto compressor =
+                        cuda::make_compressor<T>(std::get<gpu_compression_context>(compression_ctx).ctx.codec);
                     cuda::compressed_chunk<T> gpu_chunk{};
                     std::visit(
                         [&](auto& _compressor)
                         {
                             gpu_chunk = _compressor.compress(
                                 uncompressed,
-                                std::get<gpu_compression_context>(compression_ctx).ctx
-                            );
+                                std::get<gpu_compression_context>(compression_ctx).ctx);
                         },
-                        compressor
-                    );
+                        compressor);
 
-                    auto chunk = detail::lazy_chunk<T, detail::gpu_chunk<T>>{
-                        std::move(gpu_chunk),
-                        uncompressed.size()
-                    };
+                    auto chunk = detail::lazy_chunk<T, detail::gpu_chunk<T>>{std::move(gpu_chunk), uncompressed.size()};
                     this->m_chunks[index] = std::move(chunk);
                 }
 
@@ -431,24 +376,18 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            void append_chunk(cuda::nvcomp_context compression_ctx,
-                              std::span<const T> uncompressed,
-                              bool validate_chunk_sizes = true) override
+            void append_chunk(
+                cuda::nvcomp_context compression_ctx,
+                std::span<const T> uncompressed,
+                bool validate_chunk_sizes = true) override
             {
                 auto compressor = cuda::make_compressor<T>(compression_ctx.codec);
                 cuda::compressed_chunk<T> _chunk{};
                 std::visit(
-                    [&](auto& _compressor) -> void
-                    {
-                        _chunk = _compressor.compress(uncompressed, compression_ctx);
-                    },
-                    compressor
-                );
+                    [&](auto& _compressor) -> void { _chunk = _compressor.compress(uncompressed, compression_ctx); },
+                    compressor);
 
-                auto chunk = detail::lazy_chunk<T, gpu_chunk<T>>{
-                    std::move(_chunk),
-                    uncompressed.size()
-                };
+                auto chunk = detail::lazy_chunk<T, gpu_chunk<T>>{std::move(_chunk), uncompressed.size()};
                 this->m_chunks.push_back(std::move(chunk));
                 if (validate_chunk_sizes)
                 {
@@ -456,16 +395,16 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            void append_chunk(blosc2::context_ptr& compression_ctx,
-                              std::span<const T> uncompressed,
-                              std::span<std::byte> compression_buff,
-                              bool validate_chunk_sizes = true) override
+            void append_chunk(
+                blosc2::context_ptr& compression_ctx,
+                std::span<const T> uncompressed,
+                std::span<std::byte> compression_buff,
+                bool validate_chunk_sizes = true) override
             {
                 auto csize = blosc2::compress<T>(compression_ctx, uncompressed, compression_buff);
                 auto chunk = detail::lazy_chunk<T, cpu_chunk>{
                     cpu_chunk(compression_buff.begin(), compression_buff.begin() + csize),
-                    uncompressed.size()
-                };
+                    uncompressed.size()};
                 this->m_chunks.push_back(std::move(chunk));
                 if (validate_chunk_sizes)
                 {
@@ -473,43 +412,34 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            void append_chunk(compression_context_var compression_ctx,
-                              std::span<const T> uncompressed,
-                              bool validate_chunk_sizes = true) override
+            void append_chunk(
+                compression_context_var compression_ctx,
+                std::span<const T> uncompressed,
+                bool validate_chunk_sizes = true) override
             {
                 if (std::holds_alternative<cpu_compression_context>(compression_ctx))
                 {
                     auto compressed = blosc2::compress_to_chunk<T>(
                         std::get<cpu_compression_context>(compression_ctx).compression_ctx,
-                        uncompressed
-                    );
-                    auto chunk = detail::lazy_chunk<T, cpu_chunk>{
-                        std::move(compressed),
-                        uncompressed.size()
-                    };
+                        uncompressed);
+                    auto chunk = detail::lazy_chunk<T, cpu_chunk>{std::move(compressed), uncompressed.size()};
                     this->m_chunks.push_back(std::move(chunk));
                 }
                 else
                 {
-                    auto compressor = cuda::make_compressor<T>(
-                        std::get<gpu_compression_context>(compression_ctx).ctx.codec
-                    );
+                    auto compressor =
+                        cuda::make_compressor<T>(std::get<gpu_compression_context>(compression_ctx).ctx.codec);
                     cuda::compressed_chunk<T> gpu_chunk{};
                     std::visit(
                         [&](auto& _compressor)
                         {
                             gpu_chunk = _compressor.compress(
                                 uncompressed,
-                                std::get<gpu_compression_context>(compression_ctx).ctx
-                            );
+                                std::get<gpu_compression_context>(compression_ctx).ctx);
                         },
-                        compressor
-                    );
+                        compressor);
 
-                    auto chunk = detail::lazy_chunk<T, detail::gpu_chunk<T>>{
-                        std::move(gpu_chunk),
-                        uncompressed.size()
-                    };
+                    auto chunk = detail::lazy_chunk<T, detail::gpu_chunk<T>>{std::move(gpu_chunk), uncompressed.size()};
                     this->m_chunks.push_back(std::move(chunk));
                 }
 
@@ -562,13 +492,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t _size = 0;
                 for (const auto& chunk : this->m_chunks)
                 {
-                    std::visit(
-                        [&](const auto& _chunk) -> void
-                        {
-                            _size += _chunk.num_elements;
-                        },
-                        chunk
-                    );
+                    std::visit([&](const auto& _chunk) -> void { _size += _chunk.num_elements; }, chunk);
                 }
                 return _size;
             }
@@ -592,8 +516,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             }
                             return std::nullopt;
                         },
-                        chunk
-                    );
+                        chunk);
                     if (value)
                     {
                         return *value;
@@ -602,5 +525,5 @@ NAMESPACE_COMPRESSED_IMAGE
                 return {};
             }
         };
-    } // detail
-} // NAMESPACE_COMPRESSED_IMAGE
+    } // namespace detail
+} // namespace NAMESPACE_COMPRESSED_IMAGE

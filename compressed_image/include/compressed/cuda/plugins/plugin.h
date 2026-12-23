@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cuda_runtime.h>
 #include <format>
 #include <optional>
 #include <stdexcept>
@@ -7,15 +8,12 @@
 #include <string_view>
 #include <utility>
 
-#include <cuda_runtime.h>
-
-#include "compressed/macros.h"
-#include "compressed/cuda/hooks/proc_util.h"
 #include "compressed/cuda/hooks/cuda_hook.h"
+#include "compressed/cuda/hooks/proc_util.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda::detail
     {
@@ -63,33 +61,33 @@ NAMESPACE_COMPRESSED_IMAGE
 
         protected:
             explicit plugin_library(const std::string_view name)
-                : m_file(plugin_file_name(name)), m_handle(proc::load_library(m_file))
+                : m_file(plugin_file_name(name))
+                , m_handle(proc::load_library(m_file))
             {
             }
 
             ~plugin_library() = default;
 
             /// \brief The entry point `name` of the loaded plugin; throws if it is missing. Only call when available().
-            template <typename Fn>
+            template<typename Fn>
             Fn symbol(const std::string& name)
             {
                 return proc::get_symbol<Fn>(m_handle, name, m_file);
             }
 
             /// \brief Call the entry point `fn` (named `name` in errors) and throw if it is not loaded or fails.
-            template <typename Fn, typename... Args>
+            template<typename Fn, typename... Args>
             void call(const Fn fn, const std::string_view name, Args&&... args) const
             {
                 if (!fn)
                 {
-                    throw std::runtime_error(std::format(
-                        "Plugin function '{}' is unavailable (plugin '{}' not loaded).",
-                        name, m_file));
+                    throw std::runtime_error(
+                        std::format("Plugin function '{}' is unavailable (plugin '{}' not loaded).", name, m_file));
                 }
                 if (const cudaError_t err = fn(std::forward<Args>(args)...); err != cudaSuccess)
                 {
-                    throw std::runtime_error(std::format("{} failed: {}", name,
-                                                         cuda_api::instance().get_error_string(err)));
+                    throw std::runtime_error(
+                        std::format("{} failed: {}", name, cuda_api::instance().get_error_string(err)));
                 }
             }
 
@@ -97,5 +95,5 @@ NAMESPACE_COMPRESSED_IMAGE
             std::string m_file;
             proc::library_handle m_handle;
         };
-    }
-}
+    } // namespace cuda::detail
+} // namespace NAMESPACE_COMPRESSED_IMAGE

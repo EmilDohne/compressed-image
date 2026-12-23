@@ -1,7 +1,7 @@
-#include "doctest.h"
-
+#include <OpenImageIO/half.h>
 #include <array>
 #include <bit>
+#include <compressed/image.h>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -11,21 +11,18 @@
 #include <thread>
 #include <vector>
 
-#include <OpenImageIO/half.h>
-
-#include <compressed/image.h>
-
+#include "doctest.h"
 #include "util.h"
 
 
 namespace
 {
-    template <typename T>
+    template<typename T>
     using bits_t = compressed::blosc2::detail::colour_bits<T>;
 
     /// A smooth parent channel, a child that follows it plus small noise (so colour prediction pays), with the
     /// float IEEE edge patterns sprinkled into both.
-    template <typename T>
+    template<typename T>
     std::array<std::vector<T>, 3> colour_channels(const size_t width, const size_t height, const bool constant_parent)
     {
         std::mt19937 rng(1234);
@@ -41,10 +38,14 @@ namespace
             {
                 const size_t i = y * width + x;
                 // The parent is noisy, the children are the parent plus a little noise of their own.
-                const double base = constant_parent ? 40.0 : 40.0 + 30.0 * std::sin(0.01 * static_cast<double>(x + 2 * y)) + 4 * noise(rng);
+                const double base =
+                    constant_parent ? 40.0
+                                    : 40.0 + 30.0 * std::sin(0.01 * static_cast<double>(x + 2 * y)) + 4 * noise(rng);
                 for (size_t c = 0; c < 3; ++c)
                 {
-                    const double value = c == 1 ? base : base + 5.0 * static_cast<double>(c) + (noise(rng) / 2) * (constant_parent ? 8 : 1);
+                    const double value =
+                        c == 1 ? base
+                               : base + 5.0 * static_cast<double>(c) + (noise(rng) / 2) * (constant_parent ? 8 : 1);
                     if constexpr (std::is_integral_v<T>)
                     {
                         out[c][i] = static_cast<T>(static_cast<int64_t>(value));
@@ -59,13 +60,18 @@ namespace
         if constexpr (!std::is_integral_v<T>)
         {
             // NaN payloads, +-Inf, -0.0, denormals, in the children and the parent.
-            const std::array<bits_t<T>, 8> patterns = sizeof(T) == 2
-                ? std::array<bits_t<T>, 8>{0x7C01, 0xFE37, 0x7C00, 0xFC00, 0x8000, 0x0001, 0x83FF, 0x7FFF}
-                : std::array<bits_t<T>, 8>{
-                      static_cast<bits_t<T>>(0x7F800001u), static_cast<bits_t<T>>(0xFFC12345u),
-                      static_cast<bits_t<T>>(0x7F800000u), static_cast<bits_t<T>>(0xFF800000u),
-                      static_cast<bits_t<T>>(0x80000000u), static_cast<bits_t<T>>(0x00000001u),
-                      static_cast<bits_t<T>>(0x807FFFFFu), static_cast<bits_t<T>>(0x7FFFFFFFu)};
+            const std::array<bits_t<T>, 8> patterns =
+                sizeof(T) == 2
+                    ? std::array<bits_t<T>, 8>{0x7C01, 0xFE37, 0x7C00, 0xFC00, 0x8000, 0x0001, 0x83FF, 0x7FFF}
+                    : std::array<bits_t<T>, 8>{
+                          static_cast<bits_t<T>>(0x7F800001u),
+                          static_cast<bits_t<T>>(0xFFC12345u),
+                          static_cast<bits_t<T>>(0x7F800000u),
+                          static_cast<bits_t<T>>(0xFF800000u),
+                          static_cast<bits_t<T>>(0x80000000u),
+                          static_cast<bits_t<T>>(0x00000001u),
+                          static_cast<bits_t<T>>(0x807FFFFFu),
+                          static_cast<bits_t<T>>(0x7FFFFFFFu)};
             for (size_t k = 0; k < 64; ++k)
             {
                 const size_t i = (k * 7919) % (width * height);
@@ -76,7 +82,7 @@ namespace
     }
 
     using test_util::bit_equal;
-}
+} // namespace
 
 
 // -----------------------------------------------------------------------------------
@@ -86,8 +92,11 @@ TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated 
     test_util::parametrize<uint8_t, uint16_t, uint32_t, Imath::half, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            for (const auto codec : {compressed::enums::codec::zstd, compressed::enums::codec::lz4,
-                                     compressed::enums::codec::lz4hc, compressed::enums::codec::blosclz})
+            for (const auto codec :
+                 {compressed::enums::codec::zstd,
+                  compressed::enums::codec::lz4,
+                  compressed::enums::codec::lz4hc,
+                  compressed::enums::codec::blosclz})
             {
                 // Odd width and height, several chunks and a short last one.
                 for (const bool constant_parent : {false, true})
@@ -124,8 +133,7 @@ TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated 
                     }
                 }
             }
-        }
-    );
+        });
 }
 
 
@@ -138,7 +146,12 @@ TEST_CASE("Cpu colour chunks are marked and refuse to decode without their paren
     const size_t height = 13;
     const auto data = colour_channels<T>(width, height, false);
     auto context = compressed::detail::create_compression_context<T>(
-        compressed::enums::codec::zstd, std::thread::hardware_concurrency(), 5, 64 * 1024, 0, width);
+        compressed::enums::codec::zstd,
+        std::thread::hardware_concurrency(),
+        5,
+        64 * 1024,
+        0,
+        width);
     auto& cctx = std::get<compressed::cpu_compression_context>(context).compression_ctx;
     const size_t bytes = width * height * sizeof(T);
     compressed::detail::schunk<T> parent(64 * 1024, bytes);
@@ -150,8 +163,9 @@ TEST_CASE("Cpu colour chunks are marked and refuse to decode without their paren
     const auto* chunk = child.cpu_chunk_at(0);
     REQUIRE(chunk->parent);
     CHECK(compressed::blosc2::detail::chunk_colour(std::span<const std::byte>(chunk->data(), chunk->size())));
-    CHECK_FALSE(compressed::blosc2::detail::chunk_colour(
-        std::span<const std::byte>(parent.cpu_chunk_at(0)->data(), parent.cpu_chunk_at(0)->size())));
+    CHECK_FALSE(
+        compressed::blosc2::detail::chunk_colour(
+            std::span<const std::byte>(parent.cpu_chunk_at(0)->data(), parent.cpu_chunk_at(0)->size())));
 
     auto dctx = compressed::blosc2::create_decompression_context(1);
     std::vector<T> out(width * height);

@@ -1,13 +1,11 @@
-#include "doctest.h"
-
+#include <algorithm>
+#include <compressed/containers/chunk_span.h>
 #include <ranges>
 #include <span>
-#include <vector>
-#include <algorithm>
 #include <string>
+#include <vector>
 
-#include <compressed/containers/chunk_span.h>
-
+#include "doctest.h"
 #include "util.h"
 
 
@@ -16,13 +14,7 @@
 TEST_CASE("Get coordinates in base-chunk")
 {
     std::vector<uint8_t> data(50);
-    auto span_container = compressed::container::chunk_span<uint8_t>(
-        std::span<uint8_t>(data),
-        10,
-        5,
-        0,
-        data.size()
-    );
+    auto span_container = compressed::container::chunk_span<uint8_t>(std::span<uint8_t>(data), 10, 5, 0, data.size());
 
     CHECK(span_container.x(9) == 9);
     CHECK(span_container.y(5) == 0);
@@ -51,13 +43,7 @@ TEST_CASE("Get coordinates in non-base chunk")
 TEST_CASE("Iter over chunk")
 {
     std::vector<uint8_t> data(50, 5);
-    auto span_container = compressed::container::chunk_span<uint8_t>(
-        std::span<uint8_t>(data),
-        50,
-        1,
-        0,
-        data.size()
-    );
+    auto span_container = compressed::container::chunk_span<uint8_t>(std::span<uint8_t>(data), 50, 1, 0, data.size());
 
     size_t count = 0;
     for (const auto& pixel : span_container)

@@ -1,22 +1,20 @@
 #pragma once
 
 #include <algorithm>
-#include <optional>
 #include <cstdint>
+#include <cuda_runtime.h>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
-#include <cuda_runtime.h>
-
-#include "compressed/macros.h"
 #include "compressed/cuda/hooks/cuda_hook.h"
 #include "compressed/cuda/plugins/plugin.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -91,7 +89,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 // A pageable upload returns once the list is staged, so `segments` may go away after this call.
                 api.memcpy_async(table, segments.data(), segments.size_bytes(), cudaMemcpyHostToDevice, stream);
                 const cudaError_t err = m_reduce(
-                    static_cast<const reduce_segment*>(table), segments.size(), max_pixels, static_cast<int>(kind), typesize, stream);
+                    static_cast<const reduce_segment*>(table),
+                    segments.size(),
+                    max_pixels,
+                    static_cast<int>(kind),
+                    typesize,
+                    stream);
                 api.free_async(table, stream);
                 if (err != cudaSuccess)
                 {
@@ -100,7 +103,8 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
         private:
-            using reduce_function_t = cudaError_t(*)(const reduce_segment*, size_t, uint32_t, int, size_t, cudaStream_t);
+            using reduce_function_t =
+                cudaError_t (*)(const reduce_segment*, size_t, uint32_t, int, size_t, cudaStream_t);
 
             reduce()
                 : plugin_library("reduce")
@@ -114,4 +118,4 @@ NAMESPACE_COMPRESSED_IMAGE
             reduce_function_t m_reduce = nullptr;
         };
     } // namespace cuda
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

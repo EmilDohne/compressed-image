@@ -3,21 +3,19 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cuda_runtime.h>
 #include <format>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include <cuda_runtime.h>
-
+#include "compressed/cuda/plugins/plugin.h"
+#include "compressed/detail/scoped_timer.h"
 #include "compressed/logger.h"
 #include "compressed/macros.h"
-#include "compressed/detail/scoped_timer.h"
-#include "compressed/cuda/plugins/plugin.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -47,8 +45,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 q65535,
             };
 
-            /// \brief A filter's name (also the prefix of its plugin entry points, `run_<name>_*`) and the plugin library
-            /// exporting it (`compressed_<library>_plugin`).
+            /// \brief A filter's name (also the prefix of its plugin entry points, `run_<name>_*`) and the plugin
+            /// library exporting it (`compressed_<library>_plugin`).
             struct filter_info
             {
                 filter type;
@@ -94,17 +92,19 @@ NAMESPACE_COMPRESSED_IMAGE
                 filter_info{filter::q65535, "q65535", "quant"},
             };
 
-            static_assert([]
-            {
-                for (size_t i = 0; i < s_filters.size(); ++i)
+            static_assert(
+                []
                 {
-                    if (static_cast<size_t>(s_filters[i].type) != i)
+                    for (size_t i = 0; i < s_filters.size(); ++i)
                     {
-                        return false;
+                        if (static_cast<size_t>(s_filters[i].type) != i)
+                        {
+                            return false;
+                        }
                     }
-                }
-                return true;
-            }(), "s_filters must list every filter in enum order");
+                    return true;
+                }(),
+                "s_filters must list every filter in enum order");
 
             constexpr std::string_view to_string(const filter _filter)
             {
@@ -125,9 +125,9 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief Signature of the segmented entry points (`run_<name>_{forward,backward}_segments`).
             ///
             /// One launch filters every segment (chunk) of a batch buffer: segment s is lengths[s] bytes at byte
-            /// offsets[s] of both buffers (a whole number of elements) and is filtered exactly like a buffer of its own.
-            /// See plugins/common/segments.cuh.
-            using segmented_filter_function_t = cudaError_t(*)(
+            /// offsets[s] of both buffers (a whole number of elements) and is filtered exactly like a buffer of its
+            /// own. See plugins/common/segments.cuh.
+            using segmented_filter_function_t = cudaError_t (*)(
                 const uint8_t* /* device_input_ptr */,
                 uint8_t* /* device_output_ptr */,
                 const size_t* /* device offsets (bytes, ascending) */,
@@ -149,7 +149,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 size_t max_length = 0;
                 size_t span = 0;
             };
-        }
+        } // namespace detail
 
 
         // ##########################################################################
@@ -160,7 +160,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             /// \brief The plugin hook of filter `F`: its entry points `run_<name>_{forward,backward}_segments`
             /// from plugin `compressed_<library>_plugin` (see enums::s_filters), plus med's per-chunk predictor choice.
-            template <enums::filter F>
+            template<enums::filter F>
             class plugin_filter final : public detail::plugin_library
             {
             public:
@@ -177,57 +177,103 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 /// \brief Run the filter over every segment of a batch buffer in one launch (see
                 /// detail::segmented_filter_function_t).
-                void forward_segments(const uint8_t* d_input,
-                                      uint8_t* d_output,
-                                      const detail::device_segments& segments,
-                                      const size_t typesize,
-                                      const size_t row_stride,
-                                      const cudaStream_t stream) const
+                void forward_segments(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    const size_t typesize,
+                    const size_t row_stride,
+                    const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(m_forward_segments, entry("forward_segments"), d_input, d_output, segments.offsets,
-                         segments.lengths, segments.count, segments.max_length, segments.span, typesize, row_stride,
-                         stream);
+                    this->call(
+                        m_forward_segments,
+                        entry("forward_segments"),
+                        d_input,
+                        d_output,
+                        segments.offsets,
+                        segments.lengths,
+                        segments.count,
+                        segments.max_length,
+                        segments.span,
+                        typesize,
+                        row_stride,
+                        stream);
                 }
 
                 /// \brief The backward filter over every segment of a batch buffer, see forward_segments.
-                void backward_segments(const uint8_t* d_input,
-                                       uint8_t* d_output,
-                                       const detail::device_segments& segments,
-                                       const size_t typesize,
-                                       const size_t row_stride,
-                                       const cudaStream_t stream) const
+                void backward_segments(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    const size_t typesize,
+                    const size_t row_stride,
+                    const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(m_backward_segments, entry("backward_segments"), d_input, d_output, segments.offsets,
-                         segments.lengths, segments.count, segments.max_length, segments.span, typesize, row_stride,
-                         stream);
+                    this->call(
+                        m_backward_segments,
+                        entry("backward_segments"),
+                        d_input,
+                        d_output,
+                        segments.offsets,
+                        segments.lengths,
+                        segments.count,
+                        segments.max_length,
+                        segments.span,
+                        typesize,
+                        row_stride,
+                        stream);
                 }
 
                 /// \brief med's per-chunk predictor choice in one launch (run_med_select_forward_segments): estimates
-                /// med / none / med2 for every segment into `sums` (3 per segment), writes the choice to `modes` and the
-                /// length the sign fold after it runs over to `fold_lengths` (0 for none), and runs the chosen forward.
-                void select_forward(const uint8_t* d_input,
-                                    uint8_t* d_output,
-                                    const detail::device_segments& segments,
-                                    const size_t typesize,
-                                    const size_t row_stride,
-                                    unsigned long long* sums,
-                                    int8_t* modes,
-                                    size_t* fold_lengths,
-                                    const cudaStream_t stream) const
-                    requires (F == enums::filter::med)
+                /// med / none / med2 for every segment into `sums` (3 per segment), writes the choice to `modes` and
+                /// the length the sign fold after it runs over to `fold_lengths` (0 for none), and runs the chosen
+                /// forward.
+                void select_forward(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    const size_t typesize,
+                    const size_t row_stride,
+                    unsigned long long* sums,
+                    int8_t* modes,
+                    size_t* fold_lengths,
+                    const cudaStream_t stream) const
+                    requires(F == enums::filter::med)
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(m_select, "run_med_select_forward_segments", d_input, d_output, segments.offsets,
-                         segments.lengths, segments.count, segments.max_length, typesize, row_stride, sums, modes,
-                         fold_lengths, stream);
+                    this->call(
+                        m_select,
+                        "run_med_select_forward_segments",
+                        d_input,
+                        d_output,
+                        segments.offsets,
+                        segments.lengths,
+                        segments.count,
+                        segments.max_length,
+                        typesize,
+                        row_stride,
+                        sums,
+                        modes,
+                        fold_lengths,
+                        stream);
                 }
 
             private:
-                using select_function_t = cudaError_t(*)(const uint8_t*, uint8_t*, const size_t*, const size_t*, size_t,
-                                                         size_t, size_t, size_t, unsigned long long*, int8_t*, size_t*,
-                                                         cudaStream_t);
+                using select_function_t = cudaError_t (*)(
+                    const uint8_t*,
+                    uint8_t*,
+                    const size_t*,
+                    const size_t*,
+                    size_t,
+                    size_t,
+                    size_t,
+                    size_t,
+                    unsigned long long*,
+                    int8_t*,
+                    size_t*,
+                    cudaStream_t);
 
                 plugin_filter()
                     : plugin_library(enums::s_filters[static_cast<size_t>(F)].library)
@@ -253,7 +299,6 @@ NAMESPACE_COMPRESSED_IMAGE
                 detail::segmented_filter_function_t m_backward_segments = nullptr;
                 select_function_t m_select = nullptr;
             };
-
 
 
             // ##########################################################################
@@ -297,42 +342,86 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 /// \brief Pack every segment into `d_output` (same offsets) and lay out its codec blocks: writes the
                 /// packed lengths and, from `first_block[s]` on, the block pointers and sizes of each segment.
-                void pack(const uint8_t* d_input,
-                          uint8_t* d_output,
-                          const detail::device_segments& segments,
-                          const size_t typesize,
-                          size_t* packed_lengths,
-                          const size_t block_size,
-                          const size_t* first_block,
-                          void** block_ptrs,
-                          size_t* block_bytes,
-                          const cudaStream_t stream) const
+                void pack(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    const size_t typesize,
+                    size_t* packed_lengths,
+                    const size_t block_size,
+                    const size_t* first_block,
+                    void** block_ptrs,
+                    size_t* block_bytes,
+                    const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(m_pack, "run_planepack_forward_segments", d_input, d_output, segments.offsets,
-                         segments.lengths, segments.count, segments.max_length, typesize, packed_lengths, block_size,
-                         first_block, block_ptrs, block_bytes, stream);
+                    this->call(
+                        m_pack,
+                        "run_planepack_forward_segments",
+                        d_input,
+                        d_output,
+                        segments.offsets,
+                        segments.lengths,
+                        segments.count,
+                        segments.max_length,
+                        typesize,
+                        packed_lengths,
+                        block_size,
+                        first_block,
+                        block_ptrs,
+                        block_bytes,
+                        stream);
                 }
 
                 /// \brief The inverse of pack; `segments` holds the unpacked lengths.
-                void unpack(const uint8_t* d_input,
-                            uint8_t* d_output,
-                            const detail::device_segments& segments,
-                            const size_t typesize,
-                            const size_t* packed_lengths,
-                            const cudaStream_t stream) const
+                void unpack(
+                    const uint8_t* d_input,
+                    uint8_t* d_output,
+                    const detail::device_segments& segments,
+                    const size_t typesize,
+                    const size_t* packed_lengths,
+                    const cudaStream_t stream) const
                 {
                     _COMPRESSED_PROFILE_FUNCTION();
-                    this->call(m_unpack, "run_planepack_backward_segments", d_input, d_output, segments.offsets,
-                         segments.lengths, segments.count, segments.max_length, typesize, packed_lengths, stream);
+                    this->call(
+                        m_unpack,
+                        "run_planepack_backward_segments",
+                        d_input,
+                        d_output,
+                        segments.offsets,
+                        segments.lengths,
+                        segments.count,
+                        segments.max_length,
+                        typesize,
+                        packed_lengths,
+                        stream);
                 }
 
             private:
-                using pack_function_t = cudaError_t(*)(const uint8_t*, uint8_t*, const size_t*, const size_t*, size_t,
-                                                       size_t, size_t, size_t*, size_t, const size_t*, void**, size_t*,
-                                                       cudaStream_t);
-                using unpack_function_t = cudaError_t(*)(const uint8_t*, uint8_t*, const size_t*, const size_t*, size_t,
-                                                         size_t, size_t, const size_t*, cudaStream_t);
+                using pack_function_t = cudaError_t (*)(
+                    const uint8_t*,
+                    uint8_t*,
+                    const size_t*,
+                    const size_t*,
+                    size_t,
+                    size_t,
+                    size_t,
+                    size_t*,
+                    size_t,
+                    const size_t*,
+                    void**,
+                    size_t*,
+                    cudaStream_t);
+                using unpack_function_t = cudaError_t (*)(
+                    const uint8_t*,
+                    uint8_t*,
+                    const size_t*,
+                    const size_t*,
+                    size_t,
+                    size_t,
+                    size_t,
+                    const size_t*,
+                    cudaStream_t);
 
                 planepack()
                     : plugin_library("planepack")
@@ -352,13 +441,14 @@ NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
-            template <enums::filter F, typename Fn>
+            template<enums::filter F, typename Fn>
             bool call_with_plugin(Fn& fn)
             {
                 if constexpr (F == enums::filter::planepack)
                 {
                     // Not a length-preserving filter: the compressor runs it (pack_forward / unpack_backward).
-                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical("planepack must be the last filter and is applied by the compressor");
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(
+                        "planepack must be the last filter and is applied by the compressor");
                     return false;
                 }
                 else
@@ -368,42 +458,47 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// \brief Call `fn(plugin_instance)` for the plugin implementing `filter` and return its result.
-            template <typename Fn>
+            template<typename Fn>
             [[nodiscard]] bool with_plugin(const gpu_filter& filter, Fn&& fn)
             {
                 bool result = false;
                 const bool known = [&]<size_t... I>(std::index_sequence<I...>)
                 {
-                    return ((filter.type == static_cast<enums::filter>(I)
-                             && (result = call_with_plugin<static_cast<enums::filter>(I)>(fn), true)) || ...);
+                    return (
+                        (filter.type == static_cast<enums::filter>(I) &&
+                         (result = call_with_plugin<static_cast<enums::filter>(I)>(fn), true)) ||
+                        ...);
                 }(std::make_index_sequence<enums::s_filters.size()>{});
                 if (!known)
                 {
-                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(std::format("Unknown filter type: {}", static_cast<int>(filter.type)));
+                    NAMESPACE_COMPRESSED_IMAGE::get_logger()->critical(
+                        std::format("Unknown filter type: {}", static_cast<int>(filter.type)));
                 }
                 return result;
             }
 
             /// \brief Call `fn(name, plugin)` for every plugin hook: the filters in registry order, then planepack.
-            template <typename Fn>
+            template<typename Fn>
             void for_each_filter_plugin(Fn&& fn)
             {
                 [&]<size_t... I>(std::index_sequence<I...>)
                 {
-                    (([&]
-                    {
-                        constexpr auto type = static_cast<enums::filter>(I);
-                        if constexpr (type == enums::filter::planepack)
-                        {
-                            fn(enums::to_string(type), filter::planepack::instance());
-                        }
-                        else
-                        {
-                            fn(enums::to_string(type), filter::plugin_filter<type>::instance());
-                        }
-                    }()), ...);
+                    ((
+                         [&]
+                         {
+                             constexpr auto type = static_cast<enums::filter>(I);
+                             if constexpr (type == enums::filter::planepack)
+                             {
+                                 fn(enums::to_string(type), filter::planepack::instance());
+                             }
+                             else
+                             {
+                                 fn(enums::to_string(type), filter::plugin_filter<type>::instance());
+                             }
+                         }()),
+                     ...);
                 }(std::make_index_sequence<enums::s_filters.size()>{});
             }
-        }
+        } // namespace detail
     } // namespace cuda
 } // namespace NAMESPACE_COMPRESSED_IMAGE

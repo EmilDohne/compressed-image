@@ -1,20 +1,20 @@
 #pragma once
 
-#include <span>
-#include <vector>
 #include <cstddef>
 #include <memory>
+#include <ranges>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
-#include "compressed/macros.h"
 #include "compressed/blosc2/wrapper.h"
 #include "compressed/constants.h"
 #include "compressed/context.h"
 #include "compressed/cuda/compressors/chunk.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
@@ -22,7 +22,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \note this chunk may not live on the gpu, this just indicates it was generated
         ///		  on the gpu.
-        template <typename T>
+        template<typename T>
         using gpu_chunk = cuda::compressed_chunk<T>;
 
         /// \brief The default storage class for a cpu compressed chunk: immutable blosc2 chunk bytes, shared by copies.
@@ -41,7 +41,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {
             }
 
-            template <typename It>
+            template<typename It>
             cpu_chunk(It first, It last)
                 : cpu_chunk(bytes_type(first, last))
             {
@@ -49,7 +49,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// A chunk storing differences to `parent_chunk`.
             cpu_chunk(bytes_type bytes, const cpu_chunk& parent_chunk)
-                : parent(parent_chunk.m_bytes), m_bytes(std::make_shared<const bytes_type>(std::move(bytes)))
+                : parent(parent_chunk.m_bytes)
+                , m_bytes(std::make_shared<const bytes_type>(std::move(bytes)))
             {
             }
 
@@ -97,7 +98,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief Decompress cpu `chunk` into `buffer`, adding back its decoded parent if it is colour-predicted.
         ///
         /// \throws std::runtime_error if blosc2 fails or the chunk's colour marker and parent link disagree.
-        template <typename T>
+        template<typename T>
         void decompress_chunk(blosc2::context_raw_ptr context, std::span<T> buffer, const cpu_chunk& chunk)
         {
             const auto bytes = std::span<const std::byte>(chunk.data(), chunk.size());
@@ -105,7 +106,8 @@ NAMESPACE_COMPRESSED_IMAGE
             const bool colour = blosc2::detail::chunk_colour(bytes);
             if (colour != static_cast<bool>(chunk.parent))
             {
-                throw std::runtime_error("compressed: a colour-predicted blosc2 chunk without its parent chunk (or vice versa)");
+                throw std::runtime_error(
+                    "compressed: a colour-predicted blosc2 chunk without its parent chunk (or vice versa)");
             }
             if (!colour)
             {
@@ -117,7 +119,8 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t parent_bytes = blosc2::decompress(context, parent, std::span<const std::byte>(*chunk.parent));
             if (parent_bytes != nbytes || nbytes % sizeof(T) != 0)
             {
-                throw std::runtime_error("compressed: a colour-predicted blosc2 chunk whose parent has a different size");
+                throw std::runtime_error(
+                    "compressed: a colour-predicted blosc2 chunk whose parent has a different size");
             }
             blosc2::detail::colour_backward(buffer.data(), parent.data(), n);
         }
@@ -127,7 +130,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Types that own device memory (e.g. `cuda::compressed_chunk`) are move-only and expose a
         /// `clone()` instead of a copy constructor; plain host types are simply copied. This picks
         /// whichever is available so the chunk containers can be deep-copied generically.
-        template <typename _value_type>
+        template<typename _value_type>
         [[nodiscard]] _value_type clone_value(const _value_type& value)
         {
             if constexpr (requires { value.clone(); })
@@ -144,7 +147,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \tparam _gpu_container_type The type for a gpu compressed chunk
         /// \tparam _cpu_container_type The type for a cpu compressed chunk
-        template <typename T, typename _gpu_container_type = gpu_chunk<T>, typename _cpu_container_type = cpu_chunk>
+        template<typename T, typename _gpu_container_type = gpu_chunk<T>, typename _cpu_container_type = cpu_chunk>
         struct schunk_mixin
         {
             using gpu_container = _gpu_container_type;
@@ -196,8 +199,7 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \returns a contiguous vector representing the uncompressed schunk.
             virtual std::vector<T> to_uncompressed(
                 cpu_compression_context& cpu_ctx,
-                [[maybe_unused]] gpu_compression_context gpu_ctx
-            ) const
+                [[maybe_unused]] gpu_compression_context gpu_ctx) const
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 auto num_elems = this->size();
@@ -222,9 +224,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             throw std::invalid_argument(
                                 std::format(
                                     "Chunk {}: a valid cpu decompression context must be provided for cpu chunks",
-                                    idx
-                                )
-                            );
+                                    idx));
                         }
 
                         this->chunk(cpu_ctx.decompression_ctx.get(), subspan, idx);
@@ -256,9 +256,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 "Invalid overload of 'to_uncompressed' called. This overload may only be called if"
                                 " there are no GPU chunks. However, at least chunk {} is a gpu chunk. Please pass"
                                 " an explicit GPU decompressor.",
-                                i
-                            )
-                        );
+                                i));
                     }
                 }
                 return this->to_uncompressed(context, gpu_compression_context{cuda::nvcomp_context{}});
@@ -284,9 +282,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 "Invalid overload of 'to_uncompressed' called. This overload may only be called if"
                                 " there are no CPU chunks. However, at least chunk {} is a cpu chunk. Please pass"
                                 " an explicit CPU decompressor.",
-                                i
-                            )
-                        );
+                                i));
                     }
                 }
                 auto _cpu_context = cpu_compression_context{};
@@ -366,15 +362,16 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param uncompressed the uncompressed chunk
             /// \param index the index of the chunk within the schunk.
             /// \param validate_chunk_sizes Whether to validate all the chunk sizes once the setting of the chunk
-            ///                             is done. This should only be disabled if appending/setting in parallel, which
-            ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
-            ///                             to ensure `validate_chunk_sizes` is called at the end.
+            ///                             is done. This should only be disabled if appending/setting in parallel,
+            ///                             which might not guarantee chunk sizes are all consistent. It is up to the
+            ///                             caller to ensure `validate_chunk_sizes` is called at the end.
             ///
             /// \throws std::out_of_range if the index is not valid
-            virtual void set_chunk(blosc2::context_ptr& compression_ctx,
-                                   std::span<const T> uncompressed,
-                                   size_t index,
-                                   bool validate_chunk_sizes = true) = 0;
+            virtual void set_chunk(
+                blosc2::context_ptr& compression_ctx,
+                std::span<const T> uncompressed,
+                size_t index,
+                bool validate_chunk_sizes = true) = 0;
 
             /// Set the chunk at `index` to the uncompressed data (compressing it).
             ///
@@ -382,15 +379,16 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param uncompressed the uncompressed chunk
             /// \param index the index of the chunk within the schunk.
             /// \param validate_chunk_sizes Whether to validate all the chunk sizes once the setting of the chunk
-            ///                             is done. This should only be disabled if appending/setting in parallel, which
-            ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
-            ///                             to ensure `validate_chunk_sizes` is called at the end.
+            ///                             is done. This should only be disabled if appending/setting in parallel,
+            ///                             which might not guarantee chunk sizes are all consistent. It is up to the
+            ///                             caller to ensure `validate_chunk_sizes` is called at the end.
             ///
             /// \throws std::out_of_range if the index is not valid
-            virtual void set_chunk(cuda::nvcomp_context compression_ctx,
-                                   std::span<const T> uncompressed,
-                                   size_t index,
-                                   bool validate_chunk_sizes = true) = 0;
+            virtual void set_chunk(
+                cuda::nvcomp_context compression_ctx,
+                std::span<const T> uncompressed,
+                size_t index,
+                bool validate_chunk_sizes = true) = 0;
 
 
             /// Set the chunk at `index` to the uncompressed data (compressing it).
@@ -399,27 +397,29 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param uncompressed the uncompressed chunk
             /// \param index the index of the chunk within the schunk.
             /// \param validate_chunk_sizes Whether to validate all the chunk sizes once the setting of the chunk
-            ///                             is done. This should only be disabled if appending/setting in parallel, which
-            ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
-            ///                             to ensure `validate_chunk_sizes` is called at the end.
+            ///                             is done. This should only be disabled if appending/setting in parallel,
+            ///                             which might not guarantee chunk sizes are all consistent. It is up to the
+            ///                             caller to ensure `validate_chunk_sizes` is called at the end.
             ///
             /// \throws std::out_of_range if the index is not valid
-            virtual void set_chunk(compression_context_var compression_ctx,
-                                   std::span<const T> uncompressed,
-                                   size_t index,
-                                   bool validate_chunk_sizes = true) = 0;
+            virtual void set_chunk(
+                compression_context_var compression_ctx,
+                std::span<const T> uncompressed,
+                size_t index,
+                bool validate_chunk_sizes = true) = 0;
 
             /// Append to the schunk with the uncompressed data (compressing it).
             ///
             /// \param compression_ctx the compression context to use for compression.
             /// \param uncompressed the uncompressed chunk
             /// \param validate_chunk_sizes Whether to validate all the chunk sizes once the setting of the chunk
-            ///                             is done. This should only be disabled if appending/setting in parallel, which
-            ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
-            ///                             to ensure `validate_chunk_sizes` is called at the end.
-            virtual void append_chunk(cuda::nvcomp_context compression_ctx,
-                                      std::span<const T> uncompressed,
-                                      bool validate_chunk_sizes = true) = 0;
+            ///                             is done. This should only be disabled if appending/setting in parallel,
+            ///                             which might not guarantee chunk sizes are all consistent. It is up to the
+            ///                             caller to ensure `validate_chunk_sizes` is called at the end.
+            virtual void append_chunk(
+                cuda::nvcomp_context compression_ctx,
+                std::span<const T> uncompressed,
+                bool validate_chunk_sizes = true) = 0;
 
             /// Append to the schunk with the uncompressed data (compressing it).
             ///
@@ -427,25 +427,27 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param uncompressed the uncompressed chunk
             /// \param compression_buff the compression buffer to use for temporary storage.
             /// \param validate_chunk_sizes Whether to validate all the chunk sizes once the setting of the chunk
-            ///                             is done. This should only be disabled if appending/setting in parallel, which
-            ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
-            ///                             to ensure `validate_chunk_sizes` is called at the end.
-            virtual void append_chunk(blosc2::context_ptr& compression_ctx,
-                                      std::span<const T> uncompressed,
-                                      std::span<std::byte> compression_buff,
-                                      bool validate_chunk_sizes = true) = 0;
+            ///                             is done. This should only be disabled if appending/setting in parallel,
+            ///                             which might not guarantee chunk sizes are all consistent. It is up to the
+            ///                             caller to ensure `validate_chunk_sizes` is called at the end.
+            virtual void append_chunk(
+                blosc2::context_ptr& compression_ctx,
+                std::span<const T> uncompressed,
+                std::span<std::byte> compression_buff,
+                bool validate_chunk_sizes = true) = 0;
 
             /// Append to the schunk with the uncompressed data (compressing it).
             ///
             /// \param compression_ctx the compression context to use for compression.
             /// \param uncompressed the uncompressed chunk
             /// \param validate_chunk_sizes Whether to validate all the chunk sizes once the setting of the chunk
-            ///                             is done. This should only be disabled if appending/setting in parallel, which
-            ///                             might not guarantee chunk sizes are all consistent. It is up to the caller
-            ///                             to ensure `validate_chunk_sizes` is called at the end.
-            virtual void append_chunk(compression_context_var compression_ctx,
-                                      std::span<const T> uncompressed,
-                                      bool validate_chunk_sizes = true) = 0;
+            ///                             is done. This should only be disabled if appending/setting in parallel,
+            ///                             which might not guarantee chunk sizes are all consistent. It is up to the
+            ///                             caller to ensure `validate_chunk_sizes` is called at the end.
+            virtual void append_chunk(
+                compression_context_var compression_ctx,
+                std::span<const T> uncompressed,
+                bool validate_chunk_sizes = true) = 0;
 
 
             /// Retrieve the number of elements (uncompressed) that the schunk stores.
@@ -461,9 +463,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             "Internal Error: The chunk byte size is not cleanly divisible by the sizeof T."
                             " Chunk size is {:L} while sizeof(T) is {}",
                             _size,
-                            sizeof(T)
-                        )
-                    );
+                            sizeof(T)));
                 }
                 return _size / sizeof(T);
             };
@@ -483,9 +483,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             "Internal Error: The chunk byte size is not cleanly divisible by the sizeof T."
                             " Chunk size is {:L} while sizeof(T) is {}",
                             _size,
-                            sizeof(T)
-                        )
-                    );
+                            sizeof(T)));
                 }
                 return _size / sizeof(T);
             };
@@ -550,15 +548,16 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         throw std::invalid_argument(
                             std::format(
-                                "Error while validating chunk sizes; Expected all chunks to have a size equivalent to {:L} (m_chunk_size)."
-                                " However, chunk {} instead has a chunk size of {:L}. Having a size different from the rest of the chunks"
-                                " is only supported for the last chunk (blosc2 limitation). Please ensure that all chunks are equally sized"
+                                "Error while validating chunk sizes; Expected all chunks to have a size equivalent to "
+                                "{:L} (m_chunk_size)."
+                                " However, chunk {} instead has a chunk size of {:L}. Having a size different from the "
+                                "rest of the chunks"
+                                " is only supported for the last chunk (blosc2 limitation). Please ensure that all "
+                                "chunks are equally sized"
                                 " when modifying the super-chunk (excluding the last one).",
                                 this->chunk_bytes(),
                                 i,
-                                this->chunk_bytes(i)
-                            )
-                        );
+                                this->chunk_bytes(i)));
                     }
                 }
 
@@ -570,9 +569,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             "Error while validating chunk sizes; Expected the last chunk to be at most {:L} bytes,"
                             " instead got {:L} bytes.",
                             this->chunk_bytes(),
-                            this->chunk_bytes(this->num_chunks() - 1)
-                        )
-                    );
+                            this->chunk_bytes(this->num_chunks() - 1)));
                 }
             }
 
@@ -591,19 +588,16 @@ NAMESPACE_COMPRESSED_IMAGE
                     chunks.push_back(
                         std::visit(
                             [](const auto& held) -> std::variant<_cpu_container_type, _gpu_container_type>
-                            {
-                                return clone_value(held);
-                            },
-                            chunk_val
-                        )
-                    );
+                            { return clone_value(held); },
+                            chunk_val));
                 }
                 return chunks;
             }
 
             std::vector<std::variant<_cpu_container_type, _gpu_container_type>> m_chunks{};
             /// The maximum size a chunk is constrained to, in bytes. This will dictate the size of all chunks from
-            ///  0 - (this->m_chunks.size() - 1). The last chunk may be any other size smaller than or equal to this value.
+            ///  0 - (this->m_chunks.size() - 1). The last chunk may be any other size smaller than or equal to this
+            ///  value.
             size_t m_chunk_size = s_default_chunk_bytes;
             size_t m_block_size = s_default_block_bytes;
 
@@ -618,9 +612,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::format(
                             "Cannot access index {} in schunk. Total amount of chunks is {}",
                             index,
-                            m_chunks.size()
-                        )
-                    );
+                            m_chunks.size()));
                 }
             }
 
@@ -632,14 +624,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     throw std::runtime_error(
                         std::format(
-                            "Cannot get buffer size for type T of size {} because it is not evenly divisible for buffer size {:L}",
+                            "Cannot get buffer size for type T of size {} because it is not evenly divisible for "
+                            "buffer size {:L}",
                             sizeof(T),
-                            byte_size
-                        )
-                    );
+                            byte_size));
                 }
                 return byte_size / sizeof(T);
             }
         };
-    } // detail
-} // NAMESPACE_COMPRESSED_IMAGE
+    } // namespace detail
+} // namespace NAMESPACE_COMPRESSED_IMAGE

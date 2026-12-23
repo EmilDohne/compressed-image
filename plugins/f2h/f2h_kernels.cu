@@ -1,5 +1,5 @@
-#include <cuda_runtime.h>
 #include <cstdint>
+#include <cuda_runtime.h>
 
 #include "common/f2h.cuh"
 #include "common/segments.cuh"
@@ -14,10 +14,11 @@
 
 namespace
 {
-    __global__ void f2h_kernel(const uint8_t* __restrict__ d_input,
-                               uint8_t* __restrict__ d_output,
-                               const plugin::segments segs,
-                               const size_t first)
+    __global__ void f2h_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -30,12 +31,13 @@ namespace
     }
 
     /// Forward and backward are the same involution.
-    cudaError_t run_f2h(const uint8_t* d_input,
-                        uint8_t* d_output,
-                        const plugin::segments& segs,
-                        size_t max_length,
-                        size_t type_size,
-                        cudaStream_t stream)
+    cudaError_t run_f2h(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t type_size,
+        cudaStream_t stream)
     {
         if (type_size != 4)
         {
@@ -43,53 +45,53 @@ namespace
         }
         constexpr size_t threads = 256;
         const unsigned int blocks = plugin::blocks_for(max_length / sizeof(uint32_t), threads);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            f2h_kernel<<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, first);
-        });
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
+            { f2h_kernel<<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, first); });
     }
 
-}
+} // namespace
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
 
-extern "C" {
-
-/// Every segment of a batch buffer in one launch (see plugin::segments).
-PLUGIN_EXPORT cudaError_t run_f2h_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
+extern "C"
 {
-    (void)span;
-    (void)row_stride;
-    return run_f2h(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments).
+    PLUGIN_EXPORT cudaError_t run_f2h_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_f2h(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size, stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_f2h_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)span;
-    (void)row_stride;
-    return run_f2h(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_f2h_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_f2h(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size, stream);
+    }
 
 } // extern "C"

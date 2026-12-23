@@ -1,27 +1,25 @@
 #pragma once
 
-#include <vector>
-#include <string>
-#include <unordered_map>
 #include <algorithm>
-#include <memory>
-#include <stdexcept>
-#include <vector>
-#include <ranges>
 #include <filesystem>
 #include <format>
+#include <memory>
+#include <ranges>
+#include <stdexcept>
+#include <string>
 #include <system_error>
+#include <unordered_map>
+#include <vector>
 
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 #include <OpenImageIO/imageio.h>
 
-#include "scoped_timer.h"
 #include "compressed/json_alias.h"
+#include "scoped_timer.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
@@ -44,38 +42,35 @@ NAMESPACE_COMPRESSED_IMAGE
                 throw std::filesystem::filesystem_error(
                     "The image file does not exist",
                     filepath,
-                    std::make_error_code(std::errc::no_such_file_or_directory)
-                );
+                    std::make_error_code(std::errc::no_such_file_or_directory));
             }
             auto input_ptr = OIIO::ImageInput::open(utf8_path(filepath));
             if (!input_ptr)
             {
-                throw std::runtime_error(
-                    std::format("Unable to open '{}': {}", utf8_path(filepath), OIIO::geterror())
-                );
+                throw std::runtime_error(std::format("Unable to open '{}': {}", utf8_path(filepath), OIIO::geterror()));
             }
             return input_ptr;
         }
 
         /// \brief Create a mapping of contiguous begin-end pairs from the passed channel names
-        /// 
+        ///
         /// Takes the input channel names and constructs a list of (sorted) pairs for the begin and end channel ranges.
         /// So if we pass 'R', 'B' and 'A' in a rgba image we would get the following
-        /// 
+        ///
         /// { {0 - 1}, {2 - 4} }
-        /// 
-        /// which describe the channels 1, 2 and 3. 
-        /// 
+        ///
+        /// which describe the channels 1, 2 and 3.
+        ///
         /// This function assumes that the subimage is set appropriately on the image before the call to this function!
-        /// 
+        ///
         /// \param input_ptr The image to query
-        /// \param channelnames The channelnames to construct pairings for, invalid channelnames throw a std::out_of_range
-        /// 
+        /// \param channelnames The channelnames to construct pairings for, invalid channelnames throw a
+        /// std::out_of_range
+        ///
         /// \return A mapping of begin-end pairs for the channels
         inline std::vector<std::pair<int, int>> get_contiguous_channels(
             const std::unique_ptr<OIIO::ImageInput>& input_ptr,
-            const std::vector<std::string> channelnames
-        )
+            const std::vector<std::string> channelnames)
         {
             std::unordered_map<std::string, int> map_name_to_index;
             for (auto index : std::views::iota(0, static_cast<int>(input_ptr->spec().channelnames.size())))
@@ -121,7 +116,7 @@ NAMESPACE_COMPRESSED_IMAGE
         // types
         namespace param_value
         {
-            /// \brief JSON-like types that we can store 
+            /// \brief JSON-like types that we can store
             enum class _JSONType
             {
                 _int,
@@ -140,30 +135,20 @@ NAMESPACE_COMPRESSED_IMAGE
                     return _JSONType::_string;
                 }
                 else if (
-                    type == OIIO::TypeDesc::UINT8 ||
-                    type == OIIO::TypeDesc::INT8 ||
-                    type == OIIO::TypeDesc::UINT16 ||
-                    type == OIIO::TypeDesc::INT16 ||
-                    type == OIIO::TypeDesc::UINT32 ||
-                    type == OIIO::TypeDesc::INT32 ||
-                    type == OIIO::TypeDesc::UINT64 ||
-                    type == OIIO::TypeDesc::INT64
-                )
+                    type == OIIO::TypeDesc::UINT8 || type == OIIO::TypeDesc::INT8 || type == OIIO::TypeDesc::UINT16 ||
+                    type == OIIO::TypeDesc::INT16 || type == OIIO::TypeDesc::UINT32 || type == OIIO::TypeDesc::INT32 ||
+                    type == OIIO::TypeDesc::UINT64 || type == OIIO::TypeDesc::INT64)
                 {
                     return _JSONType::_int;
                 }
-                else if (type == OIIO::TypeDesc::HALF || type == OIIO::TypeDesc::FLOAT || type ==
-                    OIIO::TypeDesc::DOUBLE)
+                else if (
+                    type == OIIO::TypeDesc::HALF || type == OIIO::TypeDesc::FLOAT || type == OIIO::TypeDesc::DOUBLE)
                 {
                     return _JSONType::_float;
                 }
 
                 throw std::invalid_argument(
-                    std::format(
-                        "Unknown json type for param value: {}",
-                        pvalue.name().string()
-                    )
-                );
+                    std::format("Unknown json type for param value: {}", pvalue.name().string()));
             }
 
             inline bool is_array(const OIIO::ParamValue& pvalue)
@@ -171,7 +156,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 return pvalue.nvalues() > 1;
             }
 
-            template <typename T>
+            template<typename T>
                 requires std::is_same_v<T, std::string> || std::is_same_v<T, int> || std::is_same_v<T, float>
             T decode(const OIIO::ParamValue& pvalue)
             {
@@ -191,7 +176,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
 
-            template <typename T>
+            template<typename T>
                 requires std::is_same_v<T, std::string> || std::is_same_v<T, int> || std::is_same_v<T, float>
             std::vector<T> decode_array(const OIIO::ParamValue& pvalue)
             {
@@ -309,8 +294,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     // Arrays and nested objects are intentionally not round-tripped (v1 limitation).
                 }
             }
-        }
-    } // detail
-} // NAMESPACE_COMPRESSED_IMAGE
+        } // namespace param_value
+    } // namespace detail
+} // namespace NAMESPACE_COMPRESSED_IMAGE
 
 #endif // COMPRESSED_IMAGE_OIIO_AVAILABLE

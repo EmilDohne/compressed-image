@@ -1,6 +1,6 @@
-#include <cuda_runtime.h>
-#include <cuda/std/array>
 #include <cstdint>
+#include <cuda/std/array>
+#include <cuda_runtime.h>
 
 #include "common/segments.cuh"
 
@@ -34,13 +34,13 @@ namespace
     /// was +0.1% on f16 but -2.7% on f32 (Monza effectsResult), 10% -5%.
     constexpr double s_margin = 0.02;
 
-    template <typename U>
+    template<typename U>
     __device__ __forceinline__ U sign_mask()
     {
         return static_cast<U>(static_cast<U>(1) << (sizeof(U) * 8 - 1));
     }
 
-    template <typename U, bool Float>
+    template<typename U, bool Float>
     __device__ __forceinline__ U to_ordered(const U v)
     {
         if constexpr (Float)
@@ -53,7 +53,7 @@ namespace
         }
     }
 
-    template <typename U, bool Float>
+    template<typename U, bool Float>
     __device__ __forceinline__ U from_ordered(const U v)
     {
         if constexpr (Float)
@@ -67,7 +67,7 @@ namespace
     }
 
     /// bit_length(zigzag(r)) for a residual r of U's width.
-    template <typename U>
+    template<typename U>
     __device__ __forceinline__ unsigned int folded_bits(const U r)
     {
         constexpr int bits = sizeof(U) * 8;
@@ -101,12 +101,13 @@ namespace
 
     /// sums[g * 12 + k]: k 0..2 the members raw, 3..5 minus the beauty, 6..8 the raw colour pairs (01, 02, 12),
     /// 9..11 the colour pairs of the differences.
-    template <typename U, bool Float>
-    __global__ void estimate_kernel(const uint8_t* __restrict__ base,
-                                    const group_view groups,
-                                    const size_t width,
-                                    unsigned long long* __restrict__ sums,
-                                    const size_t first)
+    template<typename U, bool Float>
+    __global__ void estimate_kernel(
+        const uint8_t* __restrict__ base,
+        const group_view groups,
+        const size_t width,
+        unsigned long long* __restrict__ sums,
+        const size_t first)
     {
         const size_t g = first + blockIdx.y;
         const size_t n = groups.length(g) / sizeof(U);
@@ -141,8 +142,10 @@ namespace
                 {
                     const int x = pairs[p][0];
                     const int y = pairs[p][1];
-                    local[6 + p] = folded_bits<U>(static_cast<U>(static_cast<U>(a[x] - a[y]) - static_cast<U>(a_left[x] - a_left[y])));
-                    local[9 + p] = folded_bits<U>(static_cast<U>(static_cast<U>(d[x] - d[y]) - static_cast<U>(d_left[x] - d_left[y])));
+                    local[6 + p] = folded_bits<U>(
+                        static_cast<U>(static_cast<U>(a[x] - a[y]) - static_cast<U>(a_left[x] - a_left[y])));
+                    local[9 + p] = folded_bits<U>(
+                        static_cast<U>(static_cast<U>(d[x] - d[y]) - static_cast<U>(d_left[x] - d_left[y])));
                 }
             }
         }
@@ -208,11 +211,13 @@ namespace
             }
         }
         return static_cast<double>(best) < 0.99 * static_cast<double>(none) ? static_cast<double>(best)
-                                                                             : static_cast<double>(none);
+                                                                            : static_cast<double>(none);
     }
 
-    __global__ void select_kernel(const unsigned long long* __restrict__ sums, int8_t* __restrict__ flags,
-                                  const size_t count)
+    __global__ void select_kernel(
+        const unsigned long long* __restrict__ sums,
+        int8_t* __restrict__ flags,
+        const size_t count)
     {
         const size_t g = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
         if (g >= count)
@@ -242,11 +247,12 @@ namespace
         }
     }
 
-    template <typename U, bool Float>
-    __global__ void forward_kernel(uint8_t* __restrict__ base,
-                                   const group_view groups,
-                                   const int8_t* __restrict__ flags,
-                                   const size_t first)
+    template<typename U, bool Float>
+    __global__ void forward_kernel(
+        uint8_t* __restrict__ base,
+        const group_view groups,
+        const int8_t* __restrict__ flags,
+        const size_t first)
     {
         const size_t g = first + blockIdx.y;
         const int8_t* f = flags + g * 3;
@@ -268,31 +274,58 @@ namespace
 
     constexpr size_t s_threads = 256;
 
-    template <typename U, bool Float>
-    cudaError_t launch(const bool estimate, uint8_t* base, const size_t* table, const int8_t* flags, const size_t count,
-                       const size_t max_length, const size_t width, unsigned long long* sums, cudaStream_t stream)
+    template<typename U, bool Float>
+    cudaError_t launch(
+        const bool estimate,
+        uint8_t* base,
+        const size_t* table,
+        const int8_t* flags,
+        const size_t count,
+        const size_t max_length,
+        const size_t width,
+        unsigned long long* sums,
+        cudaStream_t stream)
     {
         const size_t n = max_length / sizeof(U);
-        return plugin::for_each_slice(count, [&](const size_t first, const unsigned int slice)
-        {
-            if (estimate)
+        return plugin::for_each_slice(
+            count,
+            [&](const size_t first, const unsigned int slice)
             {
-                const size_t w = width > 0 ? width : s_fallback_width;
-                const size_t items = (n / (w > 1 ? w : 1) / s_sample_rows + 1) * w;
-                estimate_kernel<U, Float><<<dim3(plugin::blocks_for(items, s_threads), slice), s_threads, 0, stream>>>(
-                    base, group_view{table}, width, sums, first);
-            }
-            else
-            {
-                forward_kernel<U, Float><<<dim3(plugin::blocks_for(n, s_threads), slice), s_threads, 0, stream>>>(
-                    base, group_view{table}, flags, first);
-            }
-        });
+                if (estimate)
+                {
+                    const size_t w = width > 0 ? width : s_fallback_width;
+                    const size_t items = (n / (w > 1 ? w : 1) / s_sample_rows + 1) * w;
+                    estimate_kernel<U, Float>
+                        <<<dim3(plugin::blocks_for(items, s_threads), slice), s_threads, 0, stream>>>(
+                            base,
+                            group_view{table},
+                            width,
+                            sums,
+                            first);
+                }
+                else
+                {
+                    forward_kernel<U, Float><<<dim3(plugin::blocks_for(n, s_threads), slice), s_threads, 0, stream>>>(
+                        base,
+                        group_view{table},
+                        flags,
+                        first);
+                }
+            });
     }
 
-    cudaError_t dispatch(const bool estimate, uint8_t* base, const size_t* table, const int8_t* flags,
-                         const size_t count, const size_t max_length, const size_t width, const size_t typesize,
-                         const int is_float, unsigned long long* sums, cudaStream_t stream)
+    cudaError_t dispatch(
+        const bool estimate,
+        uint8_t* base,
+        const size_t* table,
+        const int8_t* flags,
+        const size_t count,
+        const size_t max_length,
+        const size_t width,
+        const size_t typesize,
+        const int is_float,
+        unsigned long long* sums,
+        cudaStream_t stream)
     {
         if (count == 0)
         {
@@ -302,50 +335,81 @@ namespace
         {
             switch (typesize)
             {
-            case 2: return launch<uint16_t, true>(estimate, base, table, flags, count, max_length, width, sums, stream);
-            case 4: return launch<uint32_t, true>(estimate, base, table, flags, count, max_length, width, sums, stream);
-            default: return cudaErrorInvalidValue;
+            case 2:
+                return launch<uint16_t, true>(estimate, base, table, flags, count, max_length, width, sums, stream);
+            case 4:
+                return launch<uint32_t, true>(estimate, base, table, flags, count, max_length, width, sums, stream);
+            default:
+                return cudaErrorInvalidValue;
             }
         }
         switch (typesize)
         {
-        case 1: return launch<uint8_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
-        case 2: return launch<uint16_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
-        case 4: return launch<uint32_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
-        default: return cudaErrorInvalidValue;
+        case 1:
+            return launch<uint8_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
+        case 2:
+            return launch<uint16_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
+        case 4:
+            return launch<uint32_t, false>(estimate, base, table, flags, count, max_length, width, sums, stream);
+        default:
+            return cudaErrorInvalidValue;
         }
     }
-}
+} // namespace
 
-extern "C" {
-/// Add the 12 cost estimates of every layer group to `d_sums` (12 per group, zeroed by the caller). `d_groups` holds 7
-/// size_t per group: the byte offsets in `d_base` of the layer's 3 chunks, then of the beauty's 3, then their length in
-/// bytes. `width` is the row width in elements (0: rows of 1024).
-PLUGIN_EXPORT cudaError_t run_layers_estimate(const uint8_t* d_base, const size_t* d_groups, size_t count,
-                                              size_t max_length, size_t width, size_t typesize, int is_float,
-                                              unsigned long long* d_sums, cudaStream_t stream)
+extern "C"
 {
-    return dispatch(true, const_cast<uint8_t*>(d_base), d_groups, nullptr, count, max_length, width, typesize,
-                    is_float, d_sums, stream);
-}
-
-/// Write the choice of every layer group's 3 members to `d_flags` (3 per group: 1 = minus the beauty, 0 = as is).
-PLUGIN_EXPORT cudaError_t run_layers_select(const unsigned long long* d_sums, int8_t* d_flags, size_t count,
-                                            cudaStream_t stream)
-{
-    if (count == 0)
+    /// Add the 12 cost estimates of every layer group to `d_sums` (12 per group, zeroed by the caller). `d_groups`
+    /// holds 7 size_t per group: the byte offsets in `d_base` of the layer's 3 chunks, then of the beauty's 3, then
+    /// their length in bytes. `width` is the row width in elements (0: rows of 1024).
+    PLUGIN_EXPORT cudaError_t run_layers_estimate(
+        const uint8_t* d_base,
+        const size_t* d_groups,
+        size_t count,
+        size_t max_length,
+        size_t width,
+        size_t typesize,
+        int is_float,
+        unsigned long long* d_sums,
+        cudaStream_t stream)
     {
-        return cudaSuccess;
+        return dispatch(
+            true,
+            const_cast<uint8_t*>(d_base),
+            d_groups,
+            nullptr,
+            count,
+            max_length,
+            width,
+            typesize,
+            is_float,
+            d_sums,
+            stream);
     }
-    select_kernel<<<plugin::blocks_for(count, s_threads), s_threads, 0, stream>>>(d_sums, d_flags, count);
-    return cudaGetLastError();
-}
 
-/// Replace every flagged member in place by its difference to the beauty's (see the top of the file).
-PLUGIN_EXPORT cudaError_t run_layers_forward(uint8_t* d_base, const size_t* d_groups, const int8_t* d_flags,
-                                             size_t count, size_t max_length, size_t typesize, int is_float,
-                                             cudaStream_t stream)
-{
-    return dispatch(false, d_base, d_groups, d_flags, count, max_length, 0, typesize, is_float, nullptr, stream);
-}
+    /// Write the choice of every layer group's 3 members to `d_flags` (3 per group: 1 = minus the beauty, 0 = as is).
+    PLUGIN_EXPORT cudaError_t
+    run_layers_select(const unsigned long long* d_sums, int8_t* d_flags, size_t count, cudaStream_t stream)
+    {
+        if (count == 0)
+        {
+            return cudaSuccess;
+        }
+        select_kernel<<<plugin::blocks_for(count, s_threads), s_threads, 0, stream>>>(d_sums, d_flags, count);
+        return cudaGetLastError();
+    }
+
+    /// Replace every flagged member in place by its difference to the beauty's (see the top of the file).
+    PLUGIN_EXPORT cudaError_t run_layers_forward(
+        uint8_t* d_base,
+        const size_t* d_groups,
+        const int8_t* d_flags,
+        size_t count,
+        size_t max_length,
+        size_t typesize,
+        int is_float,
+        cudaStream_t stream)
+    {
+        return dispatch(false, d_base, d_groups, d_flags, count, max_length, 0, typesize, is_float, nullptr, stream);
+    }
 }

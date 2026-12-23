@@ -1,14 +1,11 @@
-#include "doctest.h"
-
+#include <OpenImageIO/half.h>
 #include <array>
+#include <compressed/cuda/compression.h>
+#include <compressed/image.h>
 #include <cstring>
 #include <vector>
 
-#include <OpenImageIO/half.h>
-
-#include <compressed/image.h>
-#include <compressed/cuda/compression.h>
-
+#include "doctest.h"
 #include "util.h"
 
 // Region reads must return exactly the pixels a full decompression holds in that rectangle, bit for bit, for every
@@ -27,24 +24,27 @@ namespace
     constexpr size_t s_block_size = 16384;
 
     constexpr std::array s_codecs = {
-        compressed::enums::codec::lz4, compressed::enums::codec::zstd, compressed::enums::codec::lz4_gpu,
-        compressed::enums::codec::zstd_gpu, compressed::enums::codec::snappy_gpu,
-        compressed::enums::codec::deflate_gpu, compressed::enums::codec::cascaded_gpu
-    };
+        compressed::enums::codec::lz4,
+        compressed::enums::codec::zstd,
+        compressed::enums::codec::lz4_gpu,
+        compressed::enums::codec::zstd_gpu,
+        compressed::enums::codec::snappy_gpu,
+        compressed::enums::codec::deflate_gpu,
+        compressed::enums::codec::cascaded_gpu};
 
     const std::array s_regions = {
-        region{.x = 0, .y = 0, .width = s_width, .height = s_height},   // everything
-        region{.x = 0, .y = 40, .width = s_width, .height = 100},       // full-width band, partly direct
-        region{.x = 13, .y = 29, .width = 200, .height = 77},           // interior, across chunks
-        region{.x = 0, .y = 5, .width = 1, .height = s_height - 5},     // a column
-        region{.x = 100, .y = 31, .width = 300, .height = 1},           // a row
-        region{.x = 516, .y = 262, .width = 1, .height = 1},            // the last pixel
-        region{.x = 400, .y = 200, .width = 117, .height = 63},         // bottom-right corner, partial last chunk
-        region{.x = 7, .y = 7, .width = 0, .height = 10},               // empty
+        region{.x = 0, .y = 0, .width = s_width, .height = s_height}, // everything
+        region{.x = 0, .y = 40, .width = s_width, .height = 100},     // full-width band, partly direct
+        region{.x = 13, .y = 29, .width = 200, .height = 77},         // interior, across chunks
+        region{.x = 0, .y = 5, .width = 1, .height = s_height - 5},   // a column
+        region{.x = 100, .y = 31, .width = 300, .height = 1},         // a row
+        region{.x = 516, .y = 262, .width = 1, .height = 1},          // the last pixel
+        region{.x = 400, .y = 200, .width = 117, .height = 63},       // bottom-right corner, partial last chunk
+        region{.x = 7, .y = 7, .width = 0, .height = 10},             // empty
     };
 
     /// Ramp with noise and raw bit patterns (NaN payloads, -0 for floats).
-    template <typename T>
+    template<typename T>
     std::vector<T> make_pattern(const size_t count, const uint32_t seed)
     {
         std::vector<T> data(count);
@@ -54,15 +54,15 @@ namespace
             state = state * 1664525u + 1013904223u;
             if constexpr (sizeof(T) == 4)
             {
-                const uint32_t bits = (i % 97 == 0) ? 0x7FC00000u + (state & 0xFF)
-                    : (i % 89 == 0) ? 0x80000000u
-                    : static_cast<uint32_t>(0x3F800000u + (i * 13) + (state & 0x3F));
+                const uint32_t bits = (i % 97 == 0)   ? 0x7FC00000u + (state & 0xFF)
+                                      : (i % 89 == 0) ? 0x80000000u
+                                                      : static_cast<uint32_t>(0x3F800000u + (i * 13) + (state & 0x3F));
                 std::memcpy(&data[i], &bits, sizeof(T));
             }
             else if constexpr (sizeof(T) == 2)
             {
                 const uint16_t bits = (i % 97 == 0) ? static_cast<uint16_t>(0x7E00 + (state & 0x1F))
-                    : static_cast<uint16_t>(0x3C00 + (i % 2048) + (state & 0x7));
+                                                    : static_cast<uint16_t>(0x3C00 + (i % 2048) + (state & 0x7));
                 std::memcpy(static_cast<void*>(&data[i]), &bits, sizeof(T));
             }
             else
@@ -74,7 +74,7 @@ namespace
     }
 
     /// The pixels of `area` cut out of a full `width`-wide channel.
-    template <typename T>
+    template<typename T>
     std::vector<T> crop(const std::vector<T>& full, const size_t width, const region& area)
     {
         std::vector<T> out;
@@ -88,19 +88,20 @@ namespace
 
     using test_util::bit_equal;
 
-    template <typename T>
+    template<typename T>
     std::vector<T> download(const T* device, const size_t count)
     {
         std::vector<T> host(count);
         if (count > 0)
         {
-            compressed::cuda::cuda_api::instance().memcpy(host.data(), device, count * sizeof(T), cudaMemcpyDeviceToHost);
+            compressed::cuda::cuda_api::instance()
+                .memcpy(host.data(), device, count * sizeof(T), cudaMemcpyDeviceToHost);
         }
         return host;
     }
 
     /// Every region of `channel` (host and, with a gpu, device outputs) against a crop of `expected`.
-    template <typename T>
+    template<typename T>
     void check_regions(const compressed::channel<T>& channel, const std::vector<T>& expected)
     {
         for (const auto& area : s_regions)
@@ -124,7 +125,7 @@ namespace
         }
     }
 
-    template <typename T>
+    template<typename T>
     void channel_regions()
     {
         const auto source = make_pattern<T>(s_width * s_height, 77u);
@@ -139,12 +140,11 @@ namespace
                 source,
                 s_width,
                 s_height,
-                {.codec = codec, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size}
-            );
+                {.codec = codec, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size});
             check_regions(channel, source);
         }
     }
-}
+} // namespace
 
 
 TEST_CASE("Region reads match a crop of the full channel")
@@ -170,8 +170,10 @@ TEST_CASE("Region reads of lazy channels, and of chunks that are not whole scanl
 
         // Half of the chunks set, the others still lazy (a constant).
         auto lazy = compressed::channel<float>::full(
-            s_width, s_height, -0.0f, {.codec = codec, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size}
-        );
+            s_width,
+            s_height,
+            -0.0f,
+            {.codec = codec, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size});
         auto expected = std::vector<float>(s_width * s_height, -0.0f);
         for (size_t idx = 0; idx < lazy.num_chunks(); idx += 2)
         {
@@ -190,8 +192,7 @@ TEST_CASE("Region reads of lazy channels, and of chunks that are not whole scanl
     auto unaligned = compressed::channel<float>(
         compressed::schunk_var<float>(compressed::detail::lazy_schunk<float>(1.5f, s_width * s_height, 4096, 4000)),
         s_width,
-        s_height
-    );
+        s_height);
     auto expected = std::vector<float>(s_width * s_height, 1.5f);
     for (size_t idx = 1; idx < unaligned.num_chunks(); idx += 3)
     {
@@ -218,10 +219,9 @@ TEST_CASE("Region reads larger than one decode window")
         }
         INFO("codec ", compressed::enums::to_string(codec));
         const compressed::channel<uint32_t> channel(source, width, height, {.codec = codec, .chunk_bytes = 1 << 20});
-        for (const auto area : {
-                 region{.x = 0, .y = 0, .width = width, .height = height},
-                 region{.x = 1, .y = 3, .width = width - 2, .height = height - 4}
-             })
+        for (const auto area :
+             {region{.x = 0, .y = 0, .width = width, .height = height},
+              region{.x = 1, .y = 3, .width = width - 2, .height = height - 4}})
         {
             CHECK(bit_equal(channel.get_decompressed(area), crop(source, width, area)));
             if (compressed::cuda::is_available())
@@ -250,8 +250,11 @@ TEST_CASE("Region reads of an image, and invalid regions")
         }
         INFO("codec ", compressed::enums::to_string(codec));
         const compressed::image<uint16_t> image(
-            channels, s_width, s_height, {"R", "G", "B"}, {.codec = codec, .chunk_bytes = s_chunk_size}
-        );
+            channels,
+            s_width,
+            s_height,
+            {"R", "G", "B"},
+            {.codec = codec, .chunk_bytes = s_chunk_size});
         const region area{.x = 30, .y = 50, .width = 111, .height = 99};
 
         const auto decompressed = image.get_decompressed(area);
@@ -284,18 +287,19 @@ TEST_CASE("Region reads of an image, and invalid regions")
 
         const auto& channel = image.channel("R");
         std::vector<uint16_t> buffer(area.size());
-        CHECK_THROWS_AS(channel.get_decompressed(region{.x = 500, .y = 0, .width = 18, .height = 1}), std::out_of_range);
+        CHECK_THROWS_AS(
+            channel.get_decompressed(region{.x = 500, .y = 0, .width = 18, .height = 1}),
+            std::out_of_range);
         CHECK_THROWS_AS(channel.get_decompressed(region{.x = 0, .y = 263, .width = 1, .height = 1}), std::out_of_range);
         CHECK_THROWS_AS(
-            channel.get_decompressed(region{.x = SIZE_MAX, .y = 0, .width = 2, .height = 1}), std::out_of_range
-        );
+            channel.get_decompressed(region{.x = SIZE_MAX, .y = 0, .width = 2, .height = 1}),
+            std::out_of_range);
         CHECK_THROWS_AS(
             channel.get_decompressed(region{.x = 0, .y = 0, .width = 10, .height = 10}, std::span<uint16_t>(buffer)),
-            std::invalid_argument
-        );
+            std::invalid_argument);
         CHECK_THROWS_AS(
-            image.get_decompressed(area, std::span<const std::span<uint16_t>>(spans.data(), 2)), std::invalid_argument
-        );
+            image.get_decompressed(area, std::span<const std::span<uint16_t>>(spans.data(), 2)),
+            std::invalid_argument);
     }
 }
 
@@ -333,8 +337,11 @@ TEST_CASE("Image region reads batch every channel, any channel subset, partial c
         {
             INFO("codec ", compressed::enums::to_string(codec), " chunk ", chunk.value_or(0));
             const compressed::image<float> image(
-                channels, s_width, s_height, {"R", "G", "B", "A"}, {.codec = codec, .chunk_bytes = chunk}
-            );
+                channels,
+                s_width,
+                s_height,
+                {"R", "G", "B", "A"},
+                {.codec = codec, .chunk_bytes = chunk});
             const std::vector<size_t> subset = {3, 1, 0};
             for (const auto& area : regions)
             {
@@ -363,8 +370,10 @@ TEST_CASE("Image region reads batch every channel, any channel subset, partial c
                     device_spans.emplace_back(device.back().get(), area.size());
                 }
                 image.get_decompressed(
-                    area, std::span<const size_t>(subset), std::span<const device_span<float>>(device_spans), cudaStreamPerThread
-                );
+                    area,
+                    std::span<const size_t>(subset),
+                    std::span<const device_span<float>>(device_spans),
+                    cudaStreamPerThread);
                 compressed::cuda::cuda_api::instance().stream_synchronize(cudaStreamPerThread);
                 for (size_t k = 0; k < subset.size(); ++k)
                 {

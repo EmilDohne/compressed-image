@@ -1,20 +1,19 @@
 #pragma once
 
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
 #include "wrappers/dynamic_channel.h"
 #include "wrappers/dynamic_image.h"
-
-#include <pybind11/pybind11.h>
-#include <pybind11/numpy.h>
-#include <pybind11/stl.h>
 
 namespace py = pybind11;
 
 namespace compressed_py
 {
 
-	void bind_compressed_image(py::module_& m)
+    void bind_compressed_image(py::module_& m)
     {
-
         py::class_<compressed_py::dynamic_image, std::shared_ptr<compressed_py::dynamic_image>>(m, "Image", R"doc(
 A dynamically-typed compressed image composed of multiple channels, supporting
 interaction with numpy arrays and efficient memory/storage via lazy compression.
@@ -31,7 +30,8 @@ Supports the following np.dtypes as fill values:
 
 The channels are stored as compressed buffers allowing for efficient traversal and decompression.
         )doc")
-            .def(py::init<
+            .def(
+                py::init<
                     const py::object&,
                     std::vector<py::array>,
                     size_t,
@@ -91,7 +91,9 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
 :param cross_channel: See `read`.
 :param predict_layers: See `read`.
             )doc")
-            .def_static("read", &compressed_py::dynamic_image::read,
+            .def_static(
+                "read",
+                &compressed_py::dynamic_image::read,
                 py::arg("dtype"),
                 py::arg("filepath"),
                 py::kw_only(),
@@ -157,7 +159,9 @@ with the image metadata.
                        compressed without it.
             )doc")
 
-            .def_static("read_from_memory", &compressed_py::dynamic_image::read_from_memory,
+            .def_static(
+                "read_from_memory",
+                &compressed_py::dynamic_image::read_from_memory,
                 py::arg("dtype"),
                 py::arg("data"),
                 py::arg("format"),
@@ -192,7 +196,9 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :returns: The decoded, compressed image.
             )doc")
 
-            .def_static("dtype_from_file", &compressed_py::dynamic_image::dtype_from_file,
+            .def_static(
+                "dtype_from_file",
+                &compressed_py::dynamic_image::dtype_from_file,
                 py::arg("filepath"),
                 R"doc(
 Extract the dtype from a given image file without having to read the whole image. This is the
@@ -201,9 +207,11 @@ recommended method for extracting the files' dtype from an image.
 :returns: The dtype of the image at the given filepath.
             )doc")
 
-        .def_static("dtypes_from_file", &compressed_py::dynamic_image::dtypes_from_file,
-        py::arg("filepath"),
-        R"doc(
+            .def_static(
+                "dtypes_from_file",
+                &compressed_py::dynamic_image::dtypes_from_file,
+                py::arg("filepath"),
+                R"doc(
 Extract all the dtypes from a given image file without having to read the whole image. This is the 
 recommended method for extracting the files' dtype from an image. This will either extract a list of all dtypes
 of the image with each entry corresponding to the a channel or a list of a single value with the dtype for
@@ -220,7 +228,8 @@ it might be like this:
 :returns: The dtypes of the image at the given filepath.
             )doc")
 
-            .def("add_channel",
+            .def(
+                "add_channel",
                 py::overload_cast<
                     py::array,
                     size_t,
@@ -257,10 +266,10 @@ Add a channel to the image from the given uncompressed data. Compresses it and s
                    default if the image has no channels yet); all channels of an image must share one chunk size.
             )doc")
 
-            .def("add_channel",
-                py::overload_cast<
-                    std::shared_ptr<compressed_py::dynamic_channel>,
-                    std::optional<std::string>>(&compressed_py::dynamic_image::add_channel),
+            .def(
+                "add_channel",
+                py::overload_cast<std::shared_ptr<compressed_py::dynamic_channel>, std::optional<std::string>>(
+                    &compressed_py::dynamic_image::add_channel),
                 py::arg("channel"),
                 py::arg("name") = std::nullopt,
                 R"doc(
@@ -280,42 +289,50 @@ Together with `extract_channel` this is the recommended way to move a channel fr
 :param name: Optional name for the channel.
             )doc")
 
-            .def("remove_channel", &compressed_py::dynamic_image::remove_channel,
+            .def(
+                "remove_channel",
+                &compressed_py::dynamic_image::remove_channel,
                 py::arg("name_or_index"),
                 R"doc(
 Remove the channel by name or index.
             )doc")
 
-            .def("__getitem__", [](std::shared_ptr<compressed_py::dynamic_image>& self, std::variant<std::string, size_t> key)
-            {
-                // A name that is not there is a KeyError, like a dict; a bad index stays an IndexError.
-                if (std::holds_alternative<size_t>(key))
+            .def(
+                "__getitem__",
+                [](std::shared_ptr<compressed_py::dynamic_image>& self, std::variant<std::string, size_t> key)
                 {
-                    return self->channel(std::get<size_t>(key));
-                }
-                return self->channel(std::get<std::string>(key));
-
-			}, py::arg("key"), R"doc(
+                    // A name that is not there is a KeyError, like a dict; a bad index stays an IndexError.
+                    if (std::holds_alternative<size_t>(key))
+                    {
+                        return self->channel(std::get<size_t>(key));
+                    }
+                    return self->channel(std::get<std::string>(key));
+                },
+                py::arg("key"),
+                R"doc(
 Retrieve a channel by name or index.
 
 :raises KeyError: for an unknown channel name.
 :raises IndexError: for an index out of range.
             )doc")
 
-            .def("__contains__", [](const std::shared_ptr<compressed_py::dynamic_image>& self, const std::string& name)
-            {
-                const auto names = self->channel_names();
-                return std::ranges::find(names, name) != names.end();
-            }, py::arg("name"), R"doc(
+            .def(
+                "__contains__",
+                [](const std::shared_ptr<compressed_py::dynamic_image>& self, const std::string& name)
+                {
+                    const auto names = self->channel_names();
+                    return std::ranges::find(names, name) != names.end();
+                },
+                py::arg("name"),
+                R"doc(
 Whether the image has a channel of this name.
             )doc")
 
-            .def("__len__", [](std::shared_ptr<compressed_py::dynamic_image>& self)
-            {
-                return self->num_channels();
-            })
+            .def("__len__", [](std::shared_ptr<compressed_py::dynamic_image>& self) { return self->num_channels(); })
 
-            .def("channel", py::overload_cast<size_t>(&compressed_py::dynamic_image::channel),
+            .def(
+                "channel",
+                py::overload_cast<size_t>(&compressed_py::dynamic_image::channel),
                 py::arg("index"),
                 R"doc(
 Retrieve a channel by its logical index
@@ -325,7 +342,9 @@ Retrieve a channel by its logical index
 :returns: The channel, this may be modified in-place and will be updated on the containing image.
             )doc")
 
-            .def("channel", py::overload_cast<const std::string_view>(&compressed_py::dynamic_image::channel),
+            .def(
+                "channel",
+                py::overload_cast<const std::string_view>(&compressed_py::dynamic_image::channel),
                 py::arg("name"),
                 R"doc(
 Retrieve a channel by its name
@@ -335,20 +354,26 @@ Retrieve a channel by its name
 :returns: The channel, this may be modified in-place and will be updated on the containing image.
             )doc")
 
-            .def("compressed_bytes", &compressed_py::dynamic_image::compressed_bytes,
+            .def(
+                "compressed_bytes",
+                &compressed_py::dynamic_image::compressed_bytes,
                 R"doc(
 The compressed size of all channels in bytes. Chunks that share their compressed bytes (identical channels) count
 once, so this can be less than the sum over the channels.
             )doc")
 
-            .def("channels", py::overload_cast<>(&compressed_py::dynamic_image::channels),
+            .def(
+                "channels",
+                py::overload_cast<>(&compressed_py::dynamic_image::channels),
                 R"doc(
 Retrieve a reference to all the channels of the image, the compressed_image.Channel instances may be modified
 directly but modifying the list will not update the channels of the image. To add or remove a channel please call
 `add_channel` or `remove_channel`.
             )doc")
 
-            .def("channels", py::overload_cast<std::vector<size_t>>(&compressed_py::dynamic_image::channels),
+            .def(
+                "channels",
+                py::overload_cast<std::vector<size_t>>(&compressed_py::dynamic_image::channels),
                 py::arg("indices"),
                 R"doc(
 Retrieve a subset of channels by their logical indices, returned in the requested order. The indices must all be
@@ -358,7 +383,9 @@ valid or a IndexError is raised.
 :returns: The requested channels. These alias the image and may be modified in-place.
             )doc")
 
-            .def("channels", py::overload_cast<std::vector<std::string>>(&compressed_py::dynamic_image::channels),
+            .def(
+                "channels",
+                py::overload_cast<std::vector<std::string>>(&compressed_py::dynamic_image::channels),
                 py::arg("names"),
                 R"doc(
 Retrieve a subset of channels by their names, returned in the requested order. The names must all be valid or a
@@ -368,7 +395,9 @@ IndexError is raised.
 :returns: The requested channels. These alias the image and may be modified in-place.
             )doc")
 
-            .def("extract_channel", &compressed_py::dynamic_image::extract_channel,
+            .def(
+                "extract_channel",
+                &compressed_py::dynamic_image::extract_channel,
                 py::arg("name_or_index"),
                 R"doc(
 Remove a channel from the image and return it as a standalone compressed_image.Channel. Unlike `remove_channel`,
@@ -378,7 +407,9 @@ which discards the channel, this hands ownership of the (still compressed) chann
 :returns: The extracted channel, detached from the image.
             )doc")
 
-            .def("get_decompressed", &compressed_py::dynamic_image::get_decompressed,
+            .def(
+                "get_decompressed",
+                &compressed_py::dynamic_image::get_decompressed,
                 py::kw_only(),
                 py::arg("region") = py::none(),
                 py::arg("channels") = py::none(),
@@ -397,7 +428,9 @@ guaranteed to be in the same order as the underlying channels so it is safe to a
 :raises ValueError: if scale is not a power of two.
             )doc")
 
-            .def("build_levels", &compressed_py::dynamic_image::build_levels,
+            .def(
+                "build_levels",
+                &compressed_py::dynamic_image::build_levels,
                 py::arg("mode") = compressed::enums::levels::sparse,
                 R"doc(
 Store downsampled levels of every channel for fast reads with ``get_decompressed(scale=...)``: ``Levels.sparse``
@@ -405,10 +438,14 @@ Store downsampled levels of every channel for fast reads with ``get_decompressed
 on the host; passing ``levels=`` when reading or constructing builds them during compression instead.
             )doc")
 
-            .def_property_readonly("level_scales", &compressed_py::dynamic_image::level_scales,
+            .def_property_readonly(
+                "level_scales",
+                &compressed_py::dynamic_image::level_scales,
                 R"doc(The scales of the stored levels, ascending (e.g. ``[4, 16, 64]``); empty without levels.)doc")
 
-            .def_static("from_cuda", &compressed_py::dynamic_image::from_cuda,
+            .def_static(
+                "from_cuda",
+                &compressed_py::dynamic_image::from_cuda,
                 py::arg("arrays"),
                 py::arg("channel_names") = std::vector<std::string>{},
                 py::kw_only(),
@@ -431,7 +468,9 @@ With a gpu codec every channel is compressed on the device in batched calls and 
 :return: The compressed image.
             )doc")
 
-            .def("decompress_into", &compressed_py::dynamic_image::decompress_into,
+            .def(
+                "decompress_into",
+                &compressed_py::dynamic_image::decompress_into,
                 py::arg("outs"),
                 py::kw_only(),
                 py::arg("region") = py::none(),
@@ -453,13 +492,18 @@ array is ready.
 :raises IndexError: if the region exceeds the image.
             )doc")
 
-            .def("channel_index", &compressed_py::dynamic_image::channel_index,
+            .def(
+                "channel_index",
+                &compressed_py::dynamic_image::channel_index,
                 py::arg("channelname"),
                 R"doc(
 Return the index of a channel by its name, raising an IndexError if the name is not valid.
             )doc")
 
-            .def("write", &compressed_py::dynamic_image::write, py::arg("filepath"),
+            .def(
+                "write",
+                &compressed_py::dynamic_image::write,
+                py::arg("filepath"),
                 R"doc(
 Write the image to disk via OpenImageIO. The output format is inferred from the file extension
 (e.g. ".exr", ".tif", ".png").
@@ -472,7 +516,9 @@ not currently written back.
 :param filepath: The destination path (str or os.PathLike). Its extension selects the output format.
             )doc")
 
-            .def("print_statistics", &compressed_py::dynamic_image::print_statistics,
+            .def(
+                "print_statistics",
+                &compressed_py::dynamic_image::print_statistics,
                 R"doc(
 Prints some general image statistics such as compression ratio, channel names, bytesize etc.
 
@@ -495,42 +541,59 @@ Example output:
     }
             )doc")
 
-            .def("compression_ratio", &compressed_py::dynamic_image::compression_ratio,
+            .def(
+                "compression_ratio",
+                &compressed_py::dynamic_image::compression_ratio,
                 R"doc(
 :return: The compression ratio of the data.
             )doc")
 
-			.def_property_readonly("shape", &compressed_py::dynamic_image::shape,
-			R"doc(
+            .def_property_readonly(
+                "shape",
+                &compressed_py::dynamic_image::shape,
+                R"doc(
 :return: Image shape in format (nchannels, height, width)
             )doc")
 
-            .def_property_readonly("width", &compressed_py::dynamic_image::width,
+            .def_property_readonly(
+                "width",
+                &compressed_py::dynamic_image::width,
                 R"doc(
 :return: The image width. All channels in the image are guaranteed to be of this width.
             )doc")
 
-            .def_property_readonly("height", &compressed_py::dynamic_image::height,
+            .def_property_readonly(
+                "height",
+                &compressed_py::dynamic_image::height,
                 R"doc(
 :return: The image height. All channels in the image are guaranteed to be of this height.
             )doc")
 
-            .def_property_readonly("num_channels", &compressed_py::dynamic_image::num_channels,
+            .def_property_readonly(
+                "num_channels",
+                &compressed_py::dynamic_image::num_channels,
                 R"doc(
 :return: Number of channels. Equivalent to calling len(image)
             )doc")
 
-            .def("get_channel_names", py::overload_cast<>(&compressed_py::dynamic_image::channel_names, py::const_), R"doc(
+            .def(
+                "get_channel_names",
+                py::overload_cast<>(&compressed_py::dynamic_image::channel_names, py::const_),
+                R"doc(
 Retrieve the channel names, these aren't guaranteed to be populated if e.g. the image doesn't have any channel names
 assigned to them on creation. This is always guaranteed however to be either empty or the size of self.num_channels
             )doc")
-            .def("set_channel_names", py::overload_cast<std::vector<std::string>>(&compressed_py::dynamic_image::channel_names), 
+            .def(
+                "set_channel_names",
+                py::overload_cast<std::vector<std::string>>(&compressed_py::dynamic_image::channel_names),
                 R"doc(
 Set the channel names, the names of these may be whatever you wish the to be, the only restriction is that the length of this
 list must be == len(channel).
             )doc")
 
-            .def("update_nthreads", &compressed_py::dynamic_image::update_nthreads,
+            .def(
+                "update_nthreads",
+                &compressed_py::dynamic_image::update_nthreads,
                 py::arg("nthreads"),
                 R"doc(
 Update the number of threads blosc2 uses for compression/decompression of every channel (cpu codecs only). The
@@ -540,11 +603,15 @@ library.
 :param nthreads: Number of threads to use.
             )doc")
 
-            .def("block_bytes", &compressed_py::dynamic_image::block_bytes,
-            R"doc(
+            .def(
+                "block_bytes",
+                &compressed_py::dynamic_image::block_bytes,
+                R"doc(
 Get the block size used for compression, this is the same across all channels.
             )doc")
-            .def("chunk_bytes", &compressed_py::dynamic_image::chunk_bytes,
+            .def(
+                "chunk_bytes",
+                &compressed_py::dynamic_image::chunk_bytes,
                 R"doc(
 Get the chunk size used for compression, this is the same across all channels.
             )doc")
@@ -553,8 +620,7 @@ Set the metadata on the image, this may be any arbitrary dict and it is entirely
 This may for example encode color space information.
 
 :param metadata: The metadata to set on the image.
-            )doc"
-            )
+            )doc")
             .def("get_metadata", &compressed_py::dynamic_image::get_metadata, R"doc(
 Retrieve the metadata stored on the image. If the image was created via one of the `read()` methods this will be populated with
 the image metadata which will store additional information.
@@ -564,26 +630,33 @@ the image metadata which will store additional information.
 :return: The numpy dtype of the image data. All channels of the image share this dtype.
             )doc")
 
-            .def("__iter__", [](const std::shared_ptr<compressed_py::dynamic_image>& self)
-            {
-                // Materialise the channels into a python list and iterate that; the list keeps the
-                // aliasing channel handles (and therefore the image) alive for the iterator's lifetime.
-                //
-                // Deliberately no py::keep_alive<0, 1>: the ownership above already covers it, and the
-                // returned object is a builtin list_iterator, which cannot be weak-referenced - pybind11
-                // implements keep_alive via a weakref and would raise TypeError on every iteration.
-                return py::iter(py::cast(self->channels()));
-            }, R"doc(
+            .def(
+                "__iter__",
+                [](const std::shared_ptr<compressed_py::dynamic_image>& self)
+                {
+                    // Materialise the channels into a python list and iterate that; the list keeps the
+                    // aliasing channel handles (and therefore the image) alive for the iterator's lifetime.
+                    //
+                    // Deliberately no py::keep_alive<0, 1>: the ownership above already covers it, and the
+                    // returned object is a builtin list_iterator, which cannot be weak-referenced - pybind11
+                    // implements keep_alive via a weakref and would raise TypeError on every iteration.
+                    return py::iter(py::cast(self->channels()));
+                },
+                R"doc(
 Iterate over the channels of the image in logical order, yielding compressed_image.Channel instances.
             )doc")
 
-            .def("__repr__", [](const std::shared_ptr<compressed_py::dynamic_image>& self)
-            {
-                return std::format(
-                    "<compressed_image.Image dtype={} channels={} height={} width={}>",
-                    py::str(self->dtype()).cast<std::string>(),
-                    self->num_channels(), self->height(), self->width());
-            });
+            .def(
+                "__repr__",
+                [](const std::shared_ptr<compressed_py::dynamic_image>& self)
+                {
+                    return std::format(
+                        "<compressed_image.Image dtype={} channels={} height={} width={}>",
+                        py::str(self->dtype()).cast<std::string>(),
+                        self->num_channels(),
+                        self->height(),
+                        self->width());
+                });
     }
 
-} // compressed_py
+} // namespace compressed_py

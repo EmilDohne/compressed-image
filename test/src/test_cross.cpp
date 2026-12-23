@@ -1,17 +1,15 @@
-#include "doctest.h"
-#include "util.h"
-
+#include <OpenImageIO/half.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <compressed/cuda/compression.h>
+#include <compressed/image.h>
 #include <cstring>
 #include <limits>
 #include <vector>
 
-#include <OpenImageIO/half.h>
-
-#include <compressed/image.h>
-#include <compressed/cuda/compression.h>
+#include "doctest.h"
+#include "util.h"
 
 // Cross-channel prediction (plugins/cross): every forest mode, every gpu type, IEEE edge patterns in parents and
 // children, ancestors decoded when not requested, parents dropped before decoding, batch splits and constant members.
@@ -23,12 +21,12 @@ namespace
 
     using test_util::bit_equal;
 
-    template <typename T>
+    template<typename T>
     using bits_t = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;
 
     /// Three correlated channels (a ramp plus small per-channel noise) with every IEEE edge pattern (floats) or
     /// extreme value (integers) sprinkled into all of them at different places.
-    template <typename T>
+    template<typename T>
     std::array<std::vector<T>, 3> make_triple(const size_t count, const uint64_t seed)
     {
         using U = bits_t<T>;
@@ -112,7 +110,8 @@ namespace
         return modes;
     }
 
-    /// Write `bits` at the first position from `from` on that the f2h sample skips, so `data` still counts as half data.
+    /// Write `bits` at the first position from `from` on that the f2h sample skips, so `data` still counts as half
+    /// data.
     void place_unsampled(std::vector<float>& data, size_t from, const uint32_t bits)
     {
         using sampler = compressed::cuda::detail::compressor<float>;
@@ -131,8 +130,10 @@ namespace
         FAIL("no unsampled position");
     }
 
-    template <typename T, typename Compressor>
-    std::vector<std::vector<T>> decode(const Compressor& compressor, const std::vector<const compressed_chunk<T>*>& chunks)
+    template<typename T, typename Compressor>
+    std::vector<std::vector<T>> decode(
+        const Compressor& compressor,
+        const std::vector<const compressed_chunk<T>*>& chunks)
     {
         std::vector<std::vector<T>> outputs;
         for (const auto* chunk : chunks)
@@ -141,19 +142,21 @@ namespace
         }
         const std::vector<std::span<T>> spans(outputs.begin(), outputs.end());
         compressor.decompress_batch(
-            std::span<const compressed_chunk<T>* const>(chunks), std::span<const std::span<T>>(spans));
+            std::span<const compressed_chunk<T>* const>(chunks),
+            std::span<const std::span<T>>(spans));
         return outputs;
     }
 
-    template <typename T>
+    template<typename T>
     void every_mode_roundtrips()
     {
         constexpr size_t width = 300;
-        constexpr size_t count = width * 70 + 17;  // a partial last row
+        constexpr size_t count = width * 70 + 17; // a partial last row
         const auto triple = make_triple<T>(count, 0x1234 + sizeof(T));
         const std::vector<std::span<const T>> spans(triple.begin(), triple.end());
         const auto codec = compressed::enums::codec::zstd_gpu;
-        const auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, width);
+        const auto ctx =
+            compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, width);
         auto compressor_var = compressed::cuda::make_compressor<T>(codec);
         std::visit(
             [&](auto& compressor)
@@ -162,8 +165,9 @@ namespace
                 {
                     INFO("typesize ", sizeof(T), " parents ", int(mode[0]), " ", int(mode[1]), " ", int(mode[2]));
                     const std::vector<chunk_group> groups = {{.chunks = {0, 1, 2}, .parents = mode}};
-                    auto chunks = compressor.compress_batch(
-                        std::span<const std::span<const T>>(spans), ctx, 0, std::nullopt, groups);
+                    auto chunks =
+                        compressor
+                            .compress_batch(std::span<const std::span<const T>>(spans), ctx, 0, std::nullopt, groups);
                     for (size_t c = 0; c < 3; ++c)
                     {
                         CHECK(static_cast<bool>(chunks[c].parent) == (mode[c] >= 0));
@@ -190,7 +194,9 @@ namespace
                     }
                     const std::vector<const compressed_chunk<T>*> reversed = {&chunks[2], &chunks[1], &chunks[0]};
                     const std::vector<compressed::cuda::device_span<T>> reversed_spans = {
-                        device_spans[2], device_spans[1], device_spans[0]};
+                        device_spans[2],
+                        device_spans[1],
+                        device_spans[0]};
                     compressor.decompress_batch(
                         std::span<const compressed_chunk<T>* const>(reversed),
                         std::span<const compressed::cuda::device_span<T>>(reversed_spans));
@@ -208,10 +214,9 @@ namespace
                     CHECK(bit_equal(decode<T>(compressor, {&child})[0], triple[2]));
                 }
             },
-            compressor_var
-        );
+            compressor_var);
     }
-}
+} // namespace
 
 
 TEST_CASE("Cross-channel prediction round-trips every mode, type and IEEE edge pattern")
@@ -250,19 +255,23 @@ TEST_CASE("Cross-channel groups survive batch splits and skip constant members")
     const std::vector<std::span<const float>> spans(inputs.begin(), inputs.end());
     const std::vector<chunk_group> groups = {{.chunks = {1, 2, 4}}, {.chunks = {5, 3, 0}}};
     const auto codec = compressed::enums::codec::zstd_gpu;
-    const auto ctx = compressed::cuda::make_compression_context<float>(codec, 0, compressed::s_default_block_bytes, width);
+    const auto ctx =
+        compressed::cuda::make_compression_context<float>(codec, 0, compressed::s_default_block_bytes, width);
     auto compressor_var = compressed::cuda::make_compressor<float>(codec);
     const auto settings = compressed::cuda::get_gpu_settings();
     std::visit(
         [&](auto& compressor)
         {
             // One byte per batch: every input alone, except that a group's members stay together.
-            auto chunks = compressor.compress_batch(std::span<const std::span<const float>>(spans), ctx, 1, std::nullopt, groups);
+            auto chunks =
+                compressor.compress_batch(std::span<const std::span<const float>>(spans), ctx, 1, std::nullopt, groups);
             CHECK((chunks[1].parent || chunks[2].parent || chunks[4].parent));
             CHECK_FALSE((chunks[0].parent || chunks[3].parent || chunks[5].parent));
             // The default selection only takes star modes: a child's parent is always stored raw (grey: one root).
-            CHECK(static_cast<int>(static_cast<bool>(chunks[1].parent)) + static_cast<bool>(chunks[2].parent)
-                  + static_cast<bool>(chunks[4].parent) == 2);
+            CHECK(
+                static_cast<int>(static_cast<bool>(chunks[1].parent)) + static_cast<bool>(chunks[2].parent) +
+                    static_cast<bool>(chunks[4].parent) ==
+                2);
             for (const auto& chunk : chunks)
             {
                 CHECK_FALSE((chunk.parent && chunk.parent->parent));
@@ -284,15 +293,29 @@ TEST_CASE("Cross-channel groups survive batch splits and skip constant members")
                 CHECK(bit_equal(outputs[i], inputs[i]));
             }
         },
-        compressor_var
-    );
+        compressor_var);
 }
 
 
 TEST_CASE("Images predict colour groups found by channel name and decode single channels")
 {
-    const auto groups = compressed::detail::colour_groups(std::vector<std::string>{
-        "R", "G", "B", "A", "VRayAO.R", "VRayAO.G", "VRayAO.B", "N.X", "N.Z", "N.Y", "foo.r", "foo.g", "P.x", "P.y", "P.z"});
+    const auto groups = compressed::detail::colour_groups(
+        std::vector<std::string>{
+            "R",
+            "G",
+            "B",
+            "A",
+            "VRayAO.R",
+            "VRayAO.G",
+            "VRayAO.B",
+            "N.X",
+            "N.Z",
+            "N.Y",
+            "foo.r",
+            "foo.g",
+            "P.x",
+            "P.y",
+            "P.z"});
     REQUIRE(groups.size() == 4);
     CHECK(groups[0] == std::array<size_t, 3>{0, 1, 2});
     CHECK(groups[1] == std::array<size_t, 3>{7, 9, 8});
@@ -313,7 +336,10 @@ TEST_CASE("Images predict colour groups found by channel name and decode single 
     {
         INFO("cross_channel ", cross);
         compressed::image<float> image(
-            channels, width, height, {"R", "G", "B", "A"},
+            channels,
+            width,
+            height,
+            {"R", "G", "B", "A"},
             {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = 64 * 1024, .cross_channel = cross});
         const auto all = image.get_decompressed();
         for (size_t c = 0; c < 3; ++c)
@@ -345,8 +371,8 @@ TEST_CASE("Chunks edited through the iterator keep the cross-channel gain and ro
     for (size_t i = 0; i < width * height; ++i)
     {
         state = state * 6364136223846793005ull + 1442695040888963407ull;
-        const float texture = 0.5f + 0.4f * std::sin(static_cast<float>(i % width) * 0.05f)
-                              + static_cast<float>(state >> 40) * 1e-8f;
+        const float texture =
+            0.5f + 0.4f * std::sin(static_cast<float>(i % width) * 0.05f) + static_cast<float>(state >> 40) * 1e-8f;
         for (size_t c = 0; c < 3; ++c)
         {
             original[c].push_back(texture * (1.0f - 0.25f * static_cast<float>(c)));
@@ -409,7 +435,7 @@ namespace
 {
     /// A beauty triple and a layer triple close to it (the beauty's bits plus 0..2 in the integer domain, which the
     /// estimator must take for every member), the layer with edge patterns / extreme values of its own.
-    template <typename T>
+    template<typename T>
     std::array<std::array<std::vector<T>, 3>, 2> make_beauty_and_layer(const size_t count, const uint64_t seed)
     {
         using U = bits_t<T>;
@@ -436,7 +462,7 @@ namespace
         return {beauty, layer};
     }
 
-    template <typename T>
+    template<typename T>
     void layers_roundtrip()
     {
         constexpr size_t width = 300;
@@ -446,7 +472,8 @@ namespace
         const std::vector<std::span<const T>> spans = {layer[0], layer[1], layer[2], beauty[0], beauty[1], beauty[2]};
         const std::vector<chunk_group> groups = {{.chunks = {0, 1, 2}, .reference = 1}, {.chunks = {3, 4, 5}}};
         const auto codec = compressed::enums::codec::zstd_gpu;
-        const auto ctx = compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, width);
+        const auto ctx =
+            compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, width);
         auto compressor_var = compressed::cuda::make_compressor<T>(codec);
         const auto settings = compressed::cuda::get_gpu_settings();
         std::visit(
@@ -457,14 +484,18 @@ namespace
                 for (const size_t batch_bytes : {size_t{0}, size_t{1}})
                 {
                     auto chunks = compressor.compress_batch(
-                        std::span<const std::span<const T>>(spans), ctx, batch_bytes, std::nullopt, groups);
+                        std::span<const std::span<const T>>(spans),
+                        ctx,
+                        batch_bytes,
+                        std::nullopt,
+                        groups);
                     for (size_t c = 0; c < 3; ++c)
                     {
                         CHECK(static_cast<bool>(chunks[c].reference));
                         CHECK_FALSE(static_cast<bool>(chunks[c + 3].reference));
                     }
-                    const std::vector<const compressed_chunk<T>*> ptrs = {
-                        &chunks[0], &chunks[1], &chunks[2], &chunks[3], &chunks[4], &chunks[5]};
+                    const std::vector<const compressed_chunk<T>*> ptrs =
+                        {&chunks[0], &chunks[1], &chunks[2], &chunks[3], &chunks[4], &chunks[5]};
                     const auto all = decode<T>(compressor, ptrs);
                     for (size_t i = 0; i < 6; ++i)
                     {
@@ -508,10 +539,9 @@ namespace
                     CHECK(bit_equal(decode<T>(compressor, {&blue})[0], layer[2]));
                 }
             },
-            compressor_var
-        );
+            compressor_var);
     }
-}
+} // namespace
 
 
 TEST_CASE("Cross-layer prediction round-trips every type and IEEE edge pattern")
@@ -532,8 +562,19 @@ TEST_CASE("Cross-layer prediction round-trips every type and IEEE edge pattern")
 TEST_CASE("Images predict their layers from the beauty only when asked, and decode them channel by channel")
 {
     const std::vector<std::string> names = {
-        "R", "G", "B", "A", "diffuse.R", "diffuse.G", "diffuse.B", "N.X", "N.Y", "N.Z", "VRayCryptomatte.R",
-        "VRayCryptomatte.G", "VRayCryptomatte.B"};
+        "R",
+        "G",
+        "B",
+        "A",
+        "diffuse.R",
+        "diffuse.G",
+        "diffuse.B",
+        "N.X",
+        "N.Y",
+        "N.Z",
+        "VRayCryptomatte.R",
+        "VRayCryptomatte.G",
+        "VRayCryptomatte.B"};
     const auto groups = compressed::detail::colour_groups(names);
     const auto references = compressed::detail::layer_references(names, groups);
     REQUIRE(groups.size() == 4);
@@ -543,10 +584,12 @@ TEST_CASE("Images predict their layers from the beauty only when asked, and deco
         CHECK(references[g] == (names[groups[g][0]] == "diffuse.R" ? 0 : static_cast<size_t>(-1)));
     }
     CHECK(groups[0][0] == 0);
-    CHECK(std::ranges::all_of(
-        compressed::detail::layer_references(std::vector<std::string>{"diffuse.R", "diffuse.G", "diffuse.B"},
-                                             compressed::detail::colour_groups(std::vector<std::string>{"diffuse.R", "diffuse.G", "diffuse.B"})),
-        [](const size_t r) { return r == static_cast<size_t>(-1); }));
+    CHECK(
+        std::ranges::all_of(
+            compressed::detail::layer_references(
+                std::vector<std::string>{"diffuse.R", "diffuse.G", "diffuse.B"},
+                compressed::detail::colour_groups(std::vector<std::string>{"diffuse.R", "diffuse.G", "diffuse.B"})),
+            [](const size_t r) { return r == static_cast<size_t>(-1); }));
 
     if (!compressed::cuda::is_available() || !compressed::cuda::layers::instance().available())
     {
@@ -557,12 +600,16 @@ TEST_CASE("Images predict their layers from the beauty only when asked, and deco
     constexpr size_t height = 300;
     const auto [beauty, layer] = make_beauty_and_layer<float>(width * height, 3);
     const std::vector<float> alpha(width * height, 1.0f);
-    const std::vector<std::span<const float>> channels = {beauty[0], beauty[1], beauty[2], alpha, layer[0], layer[1], layer[2]};
+    const std::vector<std::span<const float>> channels =
+        {beauty[0], beauty[1], beauty[2], alpha, layer[0], layer[1], layer[2]};
     const std::vector<std::string> image_names = {"R", "G", "B", "A", "diffuse.R", "diffuse.G", "diffuse.B"};
     const auto make = [&](const bool predict)
     {
         return compressed::image<float>(
-            channels, width, height, image_names,
+            channels,
+            width,
+            height,
+            image_names,
             {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = 64 * 1024, .predict_layers = predict});
     };
     const size_t colour_only = make(false).compressed_bytes();
@@ -585,8 +632,8 @@ TEST_CASE("Images predict their layers from the beauty only when asked, and deco
 
 TEST_CASE("f2h colour groups predict in the f2h domain and round-trip with mixed halfable members")
 {
-    if (!compressed::cuda::is_available() || !compressed::cuda::cross::instance().available()
-        || !compressed::cuda::filter::f2h::instance().available())
+    if (!compressed::cuda::is_available() || !compressed::cuda::cross::instance().available() ||
+        !compressed::cuda::filter::f2h::instance().available())
     {
         MESSAGE("CUDA, the cross or the f2h plugin unavailable, skipping");
         return;
@@ -613,10 +660,12 @@ TEST_CASE("f2h colour groups predict in the f2h domain and round-trip with mixed
     }
     const auto floats = make_triple<float>(count, 22);
     // 0-2: an all-half group, 3-5: a group with one float member, 6: a lone half chunk, 7: a lone float chunk.
-    const std::vector<std::vector<float>> inputs = {wide[0], wide[1], wide[2], wide[1], floats[0], wide[2], wide[0], floats[1]};
+    const std::vector<std::vector<float>> inputs =
+        {wide[0], wide[1], wide[2], wide[1], floats[0], wide[2], wide[0], floats[1]};
     const std::vector<std::span<const float>> spans(inputs.begin(), inputs.end());
     const auto codec = compressed::enums::codec::zstd_gpu;
-    const auto ctx = compressed::cuda::make_compression_context<float>(codec, 0, compressed::s_default_block_bytes, width);
+    const auto ctx =
+        compressed::cuda::make_compression_context<float>(codec, 0, compressed::s_default_block_bytes, width);
     auto compressor_var = compressed::cuda::make_compressor<float>(codec);
     const auto settings = compressed::cuda::get_gpu_settings();
     std::visit(
@@ -630,10 +679,15 @@ TEST_CASE("f2h colour groups predict in the f2h domain and round-trip with mixed
                 for (const auto& mode : all_modes())
                 {
                     INFO("f2h ", f2h, " parents ", int(mode[0]), " ", int(mode[1]), " ", int(mode[2]));
-                    const std::vector<chunk_group> groups = {{.chunks = {0, 1, 2}, .parents = mode},
-                                                             {.chunks = {3, 4, 5}, .parents = mode}};
+                    const std::vector<chunk_group> groups = {
+                        {.chunks = {0, 1, 2}, .parents = mode},
+                        {.chunks = {3, 4, 5}, .parents = mode}};
                     auto chunks = compressor.compress_batch(
-                        std::span<const std::span<const float>>(spans), ctx, 0, std::nullopt, groups);
+                        std::span<const std::span<const float>>(spans),
+                        ctx,
+                        0,
+                        std::nullopt,
+                        groups);
                     for (size_t i = 0; i < chunks.size(); ++i)
                     {
                         INFO("input ", i);
@@ -663,6 +717,5 @@ TEST_CASE("f2h colour groups predict in the f2h domain and round-trip with mixed
             }
             compressed::cuda::set_gpu_settings(settings);
         },
-        compressor_var
-    );
+        compressor_var);
 }

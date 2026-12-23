@@ -1,22 +1,21 @@
 #pragma once
 
+#include <OpenImageIO/half.h>
+#include <OpenImageIO/imageio.h>
+#include <compressed/cuda/gpu.h>
+#include <compressed/enums.h>
+#include <compressed/image_algo.h>
 #include <cstring>
+#include <filesystem>
 #include <ranges>
+#include <span>
 #include <type_traits>
 #include <vector>
-#include <span>
-#include <filesystem>
-
-#include <OpenImageIO/imageio.h>
-
-#include <compressed/image_algo.h>
-#include <compressed/enums.h>
-#include <compressed/cuda/gpu.h>
 
 // Explicit stringification support for Imath::half in doctest assertions
 namespace doctest
 {
-    template <>
+    template<>
     struct StringMaker<Imath_3_1::half>
     {
         static String convert(const Imath_3_1::half& value)
@@ -25,20 +24,20 @@ namespace doctest
             return toString(static_cast<float>(value));
         }
     };
-}
+} // namespace doctest
 
 namespace test_util
 {
     /// Whether two contiguous ranges (vectors, spans) hold the same elements bit for bit, NaN payloads and -0.0
     /// included. Empty ranges never reach memcmp: their data() may be null.
-    template <std::ranges::contiguous_range A, std::ranges::contiguous_range B>
+    template<std::ranges::contiguous_range A, std::ranges::contiguous_range B>
     bool bit_equal(const A& a, const B& b)
     {
         using T = std::ranges::range_value_t<A>;
         static_assert(std::is_same_v<T, std::ranges::range_value_t<B>>, "bit_equal compares ranges of one type");
         const size_t bytes = std::ranges::size(a) * sizeof(T);
-        return std::ranges::size(a) == std::ranges::size(b)
-            && (bytes == 0 || std::memcmp(std::ranges::data(a), std::ranges::data(b), bytes) == 0);
+        return std::ranges::size(a) == std::ranges::size(b) &&
+               (bytes == 0 || std::memcmp(std::ranges::data(a), std::ranges::data(b), bytes) == 0);
     }
 
     /// Read the image using OpenImageIO (OIIO) and deinterleave all the channels into discrete buffers.
@@ -50,7 +49,7 @@ namespace test_util
     /// \param filepath The file path to the image.
     /// \return A vector of vectors, where each inner vector represents a deinterleaved channel.
     /// \throws std::runtime_error if the image fails to open or read.
-    template <typename T>
+    template<typename T>
     std::vector<std::vector<T>> read_oiio(std::filesystem::path filepath, int subimage = 0)
     {
         auto input_ptr = OIIO::ImageInput::open(filepath.string());
@@ -76,8 +75,7 @@ namespace test_util
         if (!ok)
         {
             throw std::runtime_error(
-                std::format("Image {} failed to read because: {}", filepath.string(), input_ptr->geterror())
-            );
+                std::format("Image {} failed to read because: {}", filepath.string(), input_ptr->geterror()));
         }
         compressed::image_algo::deinterleave(std::span<const T>(pixels), channels);
         return channels;
@@ -95,7 +93,7 @@ namespace test_util
     /// \param b The second image to compare.
     /// \param name A label for the images, used in error messages.
     /// \throws std::runtime_error if the images differ in structure or content.
-    template <typename T>
+    template<typename T>
     void compare_images(std::vector<std::vector<T>> a, std::vector<std::vector<T>> b, std::string name)
     {
         if (a.size() != b.size())
@@ -105,9 +103,7 @@ namespace test_util
                     "{}: Error while comparing images, mismatch in number of channels {} : {}",
                     name,
                     a.size(),
-                    b.size()
-                )
-            );
+                    b.size()));
         }
 
         for (auto channel_idx : std::views::iota(static_cast<size_t>(0), a.size()))
@@ -116,13 +112,12 @@ namespace test_util
             {
                 throw std::runtime_error(
                     std::format(
-                        "{}: Error while comparing images, mismatch in number of items while comparing channel {} a: {:L} b: {:L}",
+                        "{}: Error while comparing images, mismatch in number of items while comparing channel {} a: "
+                        "{:L} b: {:L}",
                         name,
                         channel_idx,
                         a[channel_idx].size(),
-                        b[channel_idx].size()
-                    )
-                );
+                        b[channel_idx].size()));
             }
 
             for (auto i : std::views::iota(static_cast<size_t>(0), a[channel_idx].size()))
@@ -136,9 +131,7 @@ namespace test_util
                             i,
                             channel_idx,
                             a[channel_idx][i],
-                            b[channel_idx][i]
-                        )
-                    );
+                            b[channel_idx][i]));
                 }
             }
         }
@@ -146,26 +139,28 @@ namespace test_util
 
 
     /// Parametrize the given test lambda for the given types.
-    template <typename... Types, typename Lambda>
+    template<typename... Types, typename Lambda>
     void parametrize(Lambda&& lambda)
     {
-        ([&]<typename T>()
-        {
-            if constexpr (std::is_same_v<T, Imath::half>)
+        (
+            [&]<typename T>()
             {
-                SUBCASE("<half>")
+                if constexpr (std::is_same_v<T, Imath::half>)
+                {
+                    SUBCASE("<half>")
                     lambda(T{});
-            }
-            else
-            {
-                const std::string name = std::format("<{}>", typeid(T).name());
-                SUBCASE(name.c_str())
+                }
+                else
+                {
+                    const std::string name = std::format("<{}>", typeid(T).name());
+                    SUBCASE(name.c_str())
                     lambda(T{});
-            }
-        }.template operator()<Types>(), ...);
+                }
+            }.template operator()<Types>(),
+            ...);
     }
 
-    template <typename Lambda>
+    template<typename Lambda>
     void parametrize_codecs(Lambda&& lambda)
     {
         // 1. Define all possible variants from your enums::codec
@@ -179,8 +174,7 @@ namespace test_util
             compressed::enums::codec::zstd_gpu,
             compressed::enums::codec::deflate_gpu,
             compressed::enums::codec::gdeflate_gpu,
-            compressed::enums::codec::cascaded_gpu
-        };
+            compressed::enums::codec::cascaded_gpu};
 
         for (const auto codec : all_codecs)
         {
@@ -202,24 +196,22 @@ namespace test_util
 
     namespace detail
     {
-        template <typename Container1, typename Container2>
-        concept ContainerPair = requires(Container1 x, Container2 y)
-        {
+        template<typename Container1, typename Container2>
+        concept ContainerPair = requires(Container1 x, Container2 y) {
             { x.size() } -> std::convertible_to<std::size_t>;
             { y.size() } -> std::convertible_to<std::size_t>;
             { x[0] } -> std::same_as<decltype(y[0])>;
         };
 
-        template <typename Container, typename T>
-        concept ContainerAndValue = requires(Container x, T val)
-        {
+        template<typename Container, typename T>
+        concept ContainerAndValue = requires(Container x, T val) {
             { x.size() } -> std::convertible_to<std::size_t>;
             { x[0] != val } -> std::convertible_to<bool>;
         };
-    } // detail
+    } // namespace detail
 
 
-    template <typename Container1, typename Container2>
+    template<typename Container1, typename Container2>
         requires detail::ContainerPair<Container1, Container2>
     void check_vector_verbose(const Container1& x, const Container2& y)
     {
@@ -233,7 +225,7 @@ namespace test_util
         }
     }
 
-    template <typename Container, typename T>
+    template<typename Container, typename T>
         requires detail::ContainerAndValue<Container, T>
     void check_vector_verbose(const Container& x, T y)
     {
@@ -245,4 +237,4 @@ namespace test_util
             }
         }
     }
-}
+} // namespace test_util

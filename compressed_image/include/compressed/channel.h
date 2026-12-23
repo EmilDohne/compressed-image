@@ -1,49 +1,48 @@
 #pragma once
 
 #include <algorithm>
-#include <bit>
-#include <cmath>
 #include <array>
+#include <bit>
 #include <cassert>
-#include <execution>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
+#include <execution>
 #include <functional>
+#include <limits>
+#include <map>
+#include <memory>
 #include <numeric>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
-#include <span>
-#include <memory>
-#include <optional>
-#include <limits>
-#include <cctype>
-#include <map>
-#include <string>
-#include <string_view>
 
 #include "blosc2.h"
+#include "blosc2/lazyschunk.h"
+#include "blosc2/schunk.h"
+#include "blosc2/typedefs.h"
+#include "blosc2/wrapper.h"
 #include "nlohmann/json.hpp"
 
-#include "macros.h"
-#include "fwd.h"
-#include "enums.h"
-#include "blosc2/wrapper.h"
-#include "blosc2/typedefs.h"
-#include "blosc2/schunk.h"
-#include "blosc2/lazyschunk.h"
-#include "constants.h"
-#include "reduce.h"
 #include "compressed/cuda/plugins/reduce.h"
+#include "constants.h"
 #include "context.h"
-#include "logger.h"
-#include "util.h"
 #include "detail/scoped_timer.h"
 #include "detail/scratch_buffer_pool.h"
+#include "enums.h"
+#include "fwd.h"
 #include "iterators/channel.h"
+#include "logger.h"
+#include "macros.h"
+#include "reduce.h"
+#include "util.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
@@ -74,8 +73,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 "Unable to use the provided gpu codec '{}': {}. Falling back to cpu codec '{}'.",
                 enums::to_string(codec),
                 cuda::unavailable_reason().value_or("the gpu path is unavailable"),
-                enums::to_string(fallback)
-            );
+                enums::to_string(fallback));
             return fallback;
         }
 
@@ -87,16 +85,15 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 throw std::invalid_argument("The block size must be greater than zero.");
             }
-            constexpr auto max_cpu_bytes = static_cast<size_t>(std::numeric_limits<int32_t>::max()) - BLOSC2_MAX_OVERHEAD;
+            constexpr auto max_cpu_bytes =
+                static_cast<size_t>(std::numeric_limits<int32_t>::max()) - BLOSC2_MAX_OVERHEAD;
             if (!enums::is_gpu_codec(codec) && (block_size > max_cpu_bytes || chunk_size > max_cpu_bytes))
             {
                 throw std::invalid_argument(
                     std::format(
                         "A block size of {:L} and chunk size of {:L} exceed the 2 GB limit of the cpu codecs (blosc2).",
                         block_size,
-                        chunk_size
-                    )
-                );
+                        chunk_size));
             }
         }
 
@@ -109,22 +106,20 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param gpu_device The GPU device to use for compression/decompression. Only used when the codec is gpu-based
         /// \param row_stride The pixels per row of the chunks, for the gpu filter pipeline and the cpu 2D predictors. 0
         /// leaves it unset.
-        template <typename T>
+        template<typename T>
         compression_context_var create_compression_context(
             const enums::codec codec,
             const size_t num_threads,
             const size_t compression_level,
             const size_t block_size,
             const int gpu_device,
-            const size_t row_stride = 0
-        )
+            const size_t row_stride = 0)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             if (enums::is_gpu_codec(codec))
             {
                 return gpu_compression_context{
-                    .ctx = cuda::make_compression_context<T>(codec, gpu_device, block_size, row_stride)
-                };
+                    .ctx = cuda::make_compression_context<T>(codec, gpu_device, block_size, row_stride)};
             }
             return cpu_compression_context{
                 .compression_ctx = blosc2::create_compression_context<T>(
@@ -132,11 +127,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     codec,
                     static_cast<uint8_t>(compression_level),
                     block_size,
-                    row_stride
-                ),
+                    row_stride),
                 .decompression_ctx = blosc2::create_decompression_context(num_threads),
-                .nthreads = num_threads
-            };
+                .nthreads = num_threads};
         }
 
         /// `params` with every field filled in, for the codec that actually runs.
@@ -170,8 +163,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     .tile_width = tile_width,
                     .tile_height = tile_height,
                     .cross_channel = cross_channel,
-                    .predict_layers = predict_layers
-                };
+                    .predict_layers = predict_layers};
             }
         };
 
@@ -187,8 +179,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t height,
             const size_t nchannels,
             const size_t typesize,
-            const size_t chunk_bytes = size_t{1} << 20
-        )
+            const size_t chunk_bytes = size_t{1} << 20)
         {
             constexpr size_t min_rows = 64;
             constexpr size_t max_rows = 512;
@@ -200,7 +191,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 return {0, 0};
             }
             const auto floor2 = [](const size_t x) { return std::bit_floor(std::max<size_t>(1, x)); };
-            const size_t square = std::clamp(floor2(static_cast<size_t>(std::sqrt(static_cast<double>(elems)))), min_rows, max_rows);
+            const size_t square =
+                std::clamp(floor2(static_cast<size_t>(std::sqrt(static_cast<double>(elems)))), min_rows, max_rows);
             const size_t row_bytes = width * std::max<size_t>(1, nchannels) * typesize;
             const size_t memory = band_budget >= row_bytes ? floor2(band_budget / row_bytes) : 1;
             const size_t tile_height = std::min(height, std::max(min_rows, std::min(square, memory)));
@@ -209,7 +201,8 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return {width, tile_height};
             }
-            const size_t tile_width = ((width + columns - 1) / columns + column_align - 1) / column_align * column_align;
+            const size_t tile_width =
+                ((width + columns - 1) / columns + column_align - 1) / column_align * column_align;
             return {std::min(tile_width, width), tile_height};
         }
 
@@ -231,8 +224,7 @@ NAMESPACE_COMPRESSED_IMAGE
         inline resolved_params resolve_params(
             const params& p,
             const enums::codec default_codec,
-            const std::optional<layout_hint>& hint = std::nullopt
-        )
+            const std::optional<layout_hint>& hint = std::nullopt)
         {
             const auto codec = effective_codec(p.codec.value_or(default_codec));
             const auto defaults = get_codec_defaults(codec);
@@ -244,26 +236,22 @@ NAMESPACE_COMPRESSED_IMAGE
                 .gpu_device = 0,
                 // cascaded's RLE / bit-packing stage loses on natural images with it (-1.4% f16, -6.5% f32).
                 .cross_channel = p.cross_channel.value_or(codec != enums::codec::cascaded_gpu),
-                .predict_layers = p.predict_layers
-            };
+                .predict_layers = p.predict_layers};
             if (resolved.level > 9)
             {
                 throw std::invalid_argument(
-                    std::format("The compression level must be in [0, 9], got {}.", resolved.level)
-                );
+                    std::format("The compression level must be in [0, 9], got {}.", resolved.level));
             }
             validate_sizes(resolved.codec, resolved.block_bytes, resolved.chunk_bytes);
-            if (p.tile_width.has_value() != p.tile_height.has_value()
-                || (p.tile_width.value_or(0) == 0) != (p.tile_height.value_or(0) == 0))
+            if (p.tile_width.has_value() != p.tile_height.has_value() ||
+                (p.tile_width.value_or(0) == 0) != (p.tile_height.value_or(0) == 0))
             {
                 throw std::invalid_argument(
                     std::format(
                         "Tiles need both a tile_width and a tile_height, both above zero (or both 0 for runs of"
                         " scanlines), got {} x {}.",
                         p.tile_width ? std::to_string(*p.tile_width) : std::string("unset"),
-                        p.tile_height ? std::to_string(*p.tile_height) : std::string("unset")
-                    )
-                );
+                        p.tile_height ? std::to_string(*p.tile_height) : std::string("unset")));
             }
             resolved.tile_width = p.tile_width.value_or(0);
             resolved.tile_height = p.tile_height.value_or(0);
@@ -273,13 +261,14 @@ NAMESPACE_COMPRESSED_IMAGE
                     auto_tile_shape(hint->width, hint->height, hint->nchannels, hint->typesize, resolved.chunk_bytes);
             }
             resolved.levels = p.levels;
-            if (hint && hint->width != 0 && p.levels == enums::levels::sparse && resolved.tile_width == 0
-                && enums::is_gpu_codec(resolved.codec))
+            if (hint && hint->width != 0 && p.levels == enums::levels::sparse && resolved.tile_width == 0 &&
+                enums::is_gpu_codec(resolved.codec))
             {
                 // Gpu levels reduce every chunk on its own (see detail::gpu_levels), which needs chunk rows that are
                 // a multiple of 64 (the 64x level's block): round down, but never below 64 rows.
                 const size_t row_bytes = hint->width * hint->typesize;
-                const size_t rows = std::max(s_level_rows, resolved.chunk_bytes / row_bytes / s_level_rows * s_level_rows);
+                const size_t rows =
+                    std::max(s_level_rows, resolved.chunk_bytes / row_bytes / s_level_rows * s_level_rows);
                 resolved.chunk_bytes = rows * row_bytes;
             }
             if (resolved.tile_width != 0)
@@ -291,8 +280,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 validate_sizes(
                     resolved.codec,
                     resolved.block_bytes,
-                    huge ? SIZE_MAX : resolved.tile_width * resolved.tile_height * max_element
-                );
+                    huge ? SIZE_MAX : resolved.tile_width * resolved.tile_height * max_element);
             }
             if (enums::is_gpu_codec(resolved.codec))
             {
@@ -303,9 +291,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::format(
                             "Invalid GPU device index {}, expected a value in [0, {}).",
                             *p.gpu_device,
-                            cuda::device_count()
-                        )
-                    );
+                            cuda::device_count()));
                 }
                 resolved.gpu_device = p.gpu_device.value_or(cuda::current_device());
             }
@@ -351,25 +337,27 @@ NAMESPACE_COMPRESSED_IMAGE
                     .x = x,
                     .y = y,
                     .width = std::min(tile_width, width - x),
-                    .height = std::min(tile_height, height - y)
-                };
+                    .height = std::min(tile_height, height - y)};
             }
         };
 
         /// Cut the whole rows `rows_data` (of a `width`-wide channel, the first row on a tile boundary) into tiles,
         /// in chunk order, into `tiles` (exactly the tiles' size). Edge tiles repeat their last column and row
         /// outwards, which costs the codecs next to nothing.
-        template <typename T>
+        template<typename T>
         void gather_tiles(
             const std::span<const T> rows_data,
             const size_t width,
             const size_t tile_width,
             const size_t tile_height,
-            const std::span<T> tiles
-        )
+            const std::span<T> tiles)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            const tile_grid grid{.width = width, .height = rows_data.size() / width, .tile_width = tile_width, .tile_height = tile_height};
+            const tile_grid grid{
+                .width = width,
+                .height = rows_data.size() / width,
+                .tile_width = tile_width,
+                .tile_height = tile_height};
             assert(tiles.size() == grid.count() * grid.tile_elems());
             std::vector<size_t> indices(grid.count());
             std::iota(indices.begin(), indices.end(), size_t{0});
@@ -388,14 +376,14 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::copy(source, source + rect.width, destination);
                         std::fill(destination + rect.width, destination + tile_width, source[rect.width - 1]);
                     }
-                }
-            );
+                });
         }
 
-        /// Deinterleave `rows` interleaved scanlines (`nchannels` per pixel, `width` wide) that start at row `row0` of a
-        /// band (the band's first row on a tile boundary) straight into each channel's tile-major band buffer, so a
-        /// read needs no second, tiled copy of the band. The padding is filled by `pad_tiles` once the band is complete.
-        template <typename T>
+        /// Deinterleave `rows` interleaved scanlines (`nchannels` per pixel, `width` wide) that start at row `row0` of
+        /// a band (the band's first row on a tile boundary) straight into each channel's tile-major band buffer, so a
+        /// read needs no second, tiled copy of the band. The padding is filled by `pad_tiles` once the band is
+        /// complete.
+        template<typename T>
         void deinterleave_tiles(
             const std::span<const T> interleaved,
             const size_t nchannels,
@@ -403,8 +391,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t row0,
             const size_t tile_width,
             const size_t tile_height,
-            const std::span<T* const> planes
-        )
+            const std::span<T* const> planes)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             const size_t tiles_x = (width + tile_width - 1) / tile_width;
@@ -418,8 +405,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 [&](const size_t row)
                 {
                     const size_t band_row = row0 + row;
-                    const size_t tile_row_base = band_row / tile_height * tiles_x * tile_width * tile_height
-                        + band_row % tile_height * tile_width;
+                    const size_t tile_row_base = band_row / tile_height * tiles_x * tile_width * tile_height +
+                                                 band_row % tile_height * tile_width;
                     const T* source = interleaved.data() + row * width * nchannels;
                     for (size_t tx = 0; tx < tiles_x; ++tx)
                     {
@@ -436,14 +423,18 @@ NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     }
-                }
-            );
+                });
         }
 
         /// Fill the padding of the tile-major band `tiles` (`rows` real rows of a `width`-wide channel) the way
         /// `gather_tiles` does: edge tiles repeat their last column and row outwards.
-        template <typename T>
-        void pad_tiles(const std::span<T> tiles, const size_t width, const size_t rows, const size_t tile_width, const size_t tile_height)
+        template<typename T>
+        void pad_tiles(
+            const std::span<T> tiles,
+            const size_t width,
+            const size_t rows,
+            const size_t tile_width,
+            const size_t tile_height)
         {
             const tile_grid grid{.width = width, .height = rows, .tile_width = tile_width, .tile_height = tile_height};
             for (size_t idx = 0; idx < grid.count(); ++idx)
@@ -461,15 +452,19 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 for (size_t row = rect.height; row < tile_height; ++row)
                 {
-                    std::copy(tile + (rect.height - 1) * tile_width, tile + rect.height * tile_width, tile + row * tile_width);
+                    std::copy(
+                        tile + (rect.height - 1) * tile_width,
+                        tile + rect.height * tile_width,
+                        tile + row * tile_width);
                 }
             }
         }
 
         /// Append the chunks of a `width`-wide channel of `size` elements at `data` to `views` (cuda::pitched_span or
         /// cuda::device_pitched_span): the rectangles of its `tile_width` x `tile_height` tiles in chunk order, or with
-        /// `tile_width == 0` its runs of `chunk_elems`. The engine cuts and untiles tiles in the copies it makes anyway.
-        template <typename View, typename U>
+        /// `tile_width == 0` its runs of `chunk_elems`. The engine cuts and untiles tiles in the copies it makes
+        /// anyway.
+        template<typename View, typename U>
         void append_chunk_views(
             std::vector<View>& views,
             U* const data,
@@ -477,14 +472,14 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t width,
             const size_t tile_width,
             const size_t tile_height,
-            const size_t chunk_elems
-        )
+            const size_t chunk_elems)
         {
             if (tile_width == 0)
             {
                 for (size_t offset = 0; offset < size; offset += chunk_elems)
                 {
-                    views.push_back(View{cuda::pitched_span<U>::contiguous(data + offset, std::min(chunk_elems, size - offset))});
+                    views.push_back(
+                        View{cuda::pitched_span<U>::contiguous(data + offset, std::min(chunk_elems, size - offset))});
                 }
                 return;
             }
@@ -492,17 +487,21 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 return;
             }
-            const tile_grid grid{.width = width, .height = size / width, .tile_width = tile_width, .tile_height = tile_height};
+            const tile_grid grid{
+                .width = width,
+                .height = size / width,
+                .tile_width = tile_width,
+                .tile_height = tile_height};
             for (size_t idx = 0; idx < grid.count(); ++idx)
             {
                 const auto rect = grid.rect(idx);
-                views.push_back(View{cuda::pitched_span<U>{
-                    data + rect.y * width + rect.x, rect.width, rect.height, width, tile_width, tile_height
-                }});
+                views.push_back(
+                    View{cuda::pitched_span<
+                        U>{data + rect.y * width + rect.x, rect.width, rect.height, width, tile_width, tile_height}});
             }
         }
 
-        template <typename T>
+        template<typename T>
         class gpu_levels;
 
         /// The shifts of the levels `mode` stores for a `width` x `height` image: every second power of two (sparse:
@@ -528,8 +527,8 @@ NAMESPACE_COMPRESSED_IMAGE
             return shifts;
         }
 
-        /// The colour groups among `names`: the R, G, B or X, Y, Z channels (either case) of one layer, i.e. with the same
-        /// prefix before the last '.'. Only complete triples, as indices into `names`.
+        /// The colour groups among `names`: the R, G, B or X, Y, Z channels (either case) of one layer, i.e. with the
+        /// same prefix before the last '.'. Only complete triples, as indices into `names`.
         inline std::vector<std::array<size_t, 3>> colour_groups(std::span<const std::string> names)
         {
             constexpr size_t missing = static_cast<size_t>(-1);
@@ -548,7 +547,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     if (const auto member = letters.find(letter); member != std::string_view::npos)
                     {
-                        auto [it, inserted] = found.try_emplace({prefix, set}, std::array<size_t, 3>{missing, missing, missing});
+                        auto [it, inserted] =
+                            found.try_emplace({prefix, set}, std::array<size_t, 3>{missing, missing, missing});
                         it->second[member] = i;
                     }
                 }
@@ -564,17 +564,16 @@ NAMESPACE_COMPRESSED_IMAGE
             return groups;
         }
 
-        /// For cross-layer prediction (`params::predict_layers`): per colour group of `names` (see `colour_groups`), the
-        /// index of the group it may be predicted from, or -1. Every R, G, B layer but the beauty (the unprefixed R, G,
-        /// B) and cryptomatte layers references the beauty; nothing does without a beauty.
+        /// For cross-layer prediction (`params::predict_layers`): per colour group of `names` (see `colour_groups`),
+        /// the index of the group it may be predicted from, or -1. Every R, G, B layer but the beauty (the unprefixed
+        /// R, G, B) and cryptomatte layers references the beauty; nothing does without a beauty.
         inline std::vector<size_t> layer_references(
-            std::span<const std::string> names, std::span<const std::array<size_t, 3>> channel_groups)
+            std::span<const std::string> names,
+            std::span<const std::array<size_t, 3>> channel_groups)
         {
             constexpr size_t none = static_cast<size_t>(-1);
             const auto is_rgb = [&](const std::array<size_t, 3>& members)
-            {
-                return std::toupper(static_cast<unsigned char>(names[members[0]].back())) == 'R';
-            };
+            { return std::toupper(static_cast<unsigned char>(names[members[0]].back())) == 'R'; };
             size_t beauty = none;
             for (size_t g = 0; g < channel_groups.size(); ++g)
             {
@@ -586,7 +585,8 @@ NAMESPACE_COMPRESSED_IMAGE
             std::vector<size_t> references(channel_groups.size(), none);
             for (size_t g = 0; g < channel_groups.size() && beauty != none; ++g)
             {
-                if (g != beauty && is_rgb(channel_groups[g]) && names[channel_groups[g][0]].find("Cryptomatte") == std::string::npos)
+                if (g != beauty && is_rgb(channel_groups[g]) &&
+                    names[channel_groups[g][0]].find("Cryptomatte") == std::string::npos)
                 {
                     references[g] = beauty;
                 }
@@ -598,7 +598,9 @@ NAMESPACE_COMPRESSED_IMAGE
         /// of a group has `chunks` chunks). `references` (see `layer_references`, or empty) links each group's chunk k
         /// to its reference group's chunk k.
         inline std::vector<cuda::chunk_group> chunk_groups(
-            std::span<const std::array<size_t, 3>> channel_groups, std::span<const size_t> first_chunk, const size_t chunks,
+            std::span<const std::array<size_t, 3>> channel_groups,
+            std::span<const size_t> first_chunk,
+            const size_t chunks,
             std::span<const size_t> references = {})
         {
             std::vector<cuda::chunk_group> groups;
@@ -607,8 +609,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 const auto& channels = channel_groups[g];
                 for (size_t k = 0; k < chunks; ++k)
                 {
-                    groups.push_back({.chunks = {
-                        first_chunk[channels[0]] + k, first_chunk[channels[1]] + k, first_chunk[channels[2]] + k}});
+                    groups.push_back(
+                        {.chunks = {
+                             first_chunk[channels[0]] + k,
+                             first_chunk[channels[1]] + k,
+                             first_chunk[channels[2]] + k}});
                     if (!references.empty() && references[g] != static_cast<size_t>(-1))
                     {
                         groups.back().reference = references[g] * chunks + k;
@@ -627,22 +632,21 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param stream   Device inputs only: read them after the work already enqueued on this stream.
         /// \param levels   If given, every chunk is also reduced into its levels while it is on the device.
         /// \param names    The channel names (or none), for cross-channel prediction (see `params::cross_channel`).
-        template <typename T, typename Span>
+        template<typename T, typename Span>
         std::vector<schunk<T>> compress_gpu(
             const std::span<const Span> channels,
             const size_t width,
             const resolved_params& resolved,
             const std::optional<cudaStream_t> stream = std::nullopt,
             gpu_levels<T>* levels = nullptr,
-            const std::span<const std::string> names = {}
-        )
+            const std::span<const std::string> names = {})
         {
             constexpr bool device = !std::is_same_v<Span, std::span<const T>>;
             using view = std::conditional_t<device, cuda::device_pitched_span<const T>, cuda::pitched_span<const T>>;
             const bool tiled = resolved.tile_width != 0;
-            const size_t chunk_elems = tiled
-                ? resolved.tile_width * resolved.tile_height
-                : util::align_chunk_to_scanlines_bytes<T>(width, resolved.chunk_bytes) / sizeof(T);
+            const size_t chunk_elems =
+                tiled ? resolved.tile_width * resolved.tile_height
+                      : util::align_chunk_to_scanlines_bytes<T>(width, resolved.chunk_bytes) / sizeof(T);
             const size_t chunk_aligned = chunk_elems * sizeof(T);
 
             std::vector<view> pieces;
@@ -651,8 +655,13 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 first_piece.push_back(pieces.size());
                 append_chunk_views(
-                    pieces, channel.data(), channel.size(), width, resolved.tile_width, resolved.tile_height, chunk_elems
-                );
+                    pieces,
+                    channel.data(),
+                    channel.size(),
+                    width,
+                    resolved.tile_width,
+                    resolved.tile_height,
+                    chunk_elems);
             }
             first_piece.push_back(pieces.size());
             std::vector<cuda::chunk_group> groups;
@@ -660,7 +669,9 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 const auto channel_groups = colour_groups(names);
                 groups = chunk_groups(
-                    channel_groups, first_piece, first_piece[1] - first_piece[0],
+                    channel_groups,
+                    first_piece,
+                    first_piece[1] - first_piece[0],
                     resolved.predict_layers ? layer_references(names, channel_groups) : std::vector<size_t>{});
             }
 
@@ -668,8 +679,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 resolved.codec,
                 resolved.gpu_device,
                 resolved.block_bytes,
-                tiled ? resolved.tile_width : width
-            );
+                tiled ? resolved.tile_width : width);
             cuda::batch_tap tap;
             if (levels)
             {
@@ -679,7 +689,10 @@ NAMESPACE_COMPRESSED_IMAGE
                     for (size_t k = 0; k < indices.size(); ++k)
                     {
                         const size_t idx = indices[k];
-                        const size_t channel = static_cast<size_t>(std::upper_bound(first_piece.begin(), first_piece.end(), idx) - first_piece.begin()) - 1;
+                        const size_t channel =
+                            static_cast<size_t>(
+                                std::upper_bound(first_piece.begin(), first_piece.end(), idx) - first_piece.begin()) -
+                            1;
                         T constant{};
                         if constexpr (!device)
                         {
@@ -700,15 +713,23 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     if constexpr (device)
                     {
-                        chunks = _compressor.compress_batch(std::span<const view>(pieces), context, stream, 0, std::nullopt, groups, tap);
+                        chunks = _compressor.compress_batch(
+                            std::span<const view>(pieces),
+                            context,
+                            stream,
+                            0,
+                            std::nullopt,
+                            groups,
+                            tap);
                     }
                     else
                     {
-                        chunks = _compressor.compress_batch(std::span<const view>(pieces), context, 0, std::nullopt, groups, tap);
+                        chunks =
+                            _compressor
+                                .compress_batch(std::span<const view>(pieces), context, 0, std::nullopt, groups, tap);
                     }
                 },
-                compressor
-            );
+                compressor);
 
             std::vector<schunk<T>> schunks;
             schunks.reserve(channels.size());
@@ -736,7 +757,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// ponytail: whole level planes stay on the device until `finish` (6.7% of the image, ~950 MB for Opel
         /// float); flush a sliding window of finished rows if that VRAM ever matters.
-        template <typename T>
+        template<typename T>
         class gpu_levels
         {
         public:
@@ -752,15 +773,20 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Whether the gpu can build the levels of this layout: sparse levels of a gpu codec, the reduce plugin,
             /// and chunk origins on multiples of 64 pixels (or a single chunk) each way.
-            static bool supported(const resolved_params& resolved, const size_t width, const size_t height, const size_t chunk_rows)
+            static bool supported(
+                const resolved_params& resolved,
+                const size_t width,
+                const size_t height,
+                const size_t chunk_rows)
             {
                 // The plugin's integer mean is unsigned only: signed integer images reduce on the host.
-                if (resolved.levels != enums::levels::sparse || !enums::is_gpu_codec(resolved.codec)
-                    || (std::is_integral_v<T> && std::is_signed_v<T>) || !cuda::reduce::instance().available())
+                if (resolved.levels != enums::levels::sparse || !enums::is_gpu_codec(resolved.codec) ||
+                    (std::is_integral_v<T> && std::is_signed_v<T>) || !cuda::reduce::instance().available())
                 {
                     return false;
                 }
-                const auto aligned = [](const size_t step, const size_t extent) { return step % s_level_rows == 0 || step >= extent; };
+                const auto aligned = [](const size_t step, const size_t extent)
+                { return step % s_level_rows == 0 || step >= extent; };
                 if (resolved.tile_width != 0)
                 {
                     return aligned(resolved.tile_width, width) && aligned(resolved.tile_height, height);
@@ -775,16 +801,15 @@ NAMESPACE_COMPRESSED_IMAGE
                 const size_t height,
                 const size_t chunk_rows,
                 const resolved_params& resolved,
-                std::vector<enums::reduction> methods
-            )
-                : m_width(width),
-                  m_height(height),
-                  m_chunk_rows(chunk_rows),
-                  m_tile_width(resolved.tile_width),
-                  m_tile_height(resolved.tile_height),
-                  m_device(resolved.gpu_device),
-                  m_methods(std::move(methods)),
-                  m_shifts(level_shifts_for(width, height, enums::levels::sparse))
+                std::vector<enums::reduction> methods)
+                : m_width(width)
+                , m_height(height)
+                , m_chunk_rows(chunk_rows)
+                , m_tile_width(resolved.tile_width)
+                , m_tile_height(resolved.tile_height)
+                , m_device(resolved.gpu_device)
+                , m_methods(std::move(methods))
+                , m_shifts(level_shifts_for(width, height, enums::levels::sparse))
             {
                 cuda::device_guard guard(m_device);
                 m_planes.resize(m_methods.size());
@@ -873,9 +898,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         planes.emplace_back(channel_planes[level].get(), channel_planes[level].size);
                     }
-                    result.push_back(compress_gpu<T>(
-                        std::span<const cuda::device_span<const T>>(planes), size(m_width, m_shifts[level]), level_params
-                    ));
+                    result.push_back(
+                        compress_gpu<T>(
+                            std::span<const cuda::device_span<const T>>(planes),
+                            size(m_width, m_shifts[level]),
+                            level_params));
                 }
                 m_planes.clear();
                 return result;
@@ -891,7 +918,9 @@ NAMESPACE_COMPRESSED_IMAGE
             [[nodiscard]] size_t eager_levels() const noexcept
             {
                 return static_cast<size_t>(std::count_if(
-                    m_shifts.begin(), m_shifts.end(), [](const size_t shift) { return (size_t{1} << shift) <= s_level_rows; }));
+                    m_shifts.begin(),
+                    m_shifts.end(),
+                    [](const size_t shift) { return (size_t{1} << shift) <= s_level_rows; }));
             }
 
             /// The pixels of chunk `chunk` in the channel (without the padding of edge tiles).
@@ -899,7 +928,12 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 if (m_tile_width != 0)
                 {
-                    return tile_grid{.width = m_width, .height = m_height, .tile_width = m_tile_width, .tile_height = m_tile_height}.rect(chunk);
+                    return tile_grid{
+                        .width = m_width,
+                        .height = m_height,
+                        .tile_width = m_tile_width,
+                        .tile_height = m_tile_height}
+                        .rect(chunk);
                 }
                 const size_t y = chunk * m_chunk_rows;
                 return {.x = 0, .y = y, .width = m_width, .height = std::min(m_chunk_rows, m_height - y)};
@@ -907,7 +941,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// The segment writing the pixels of level `level` of `channel` that `rect` (full resolution) covers,
             /// reading the level before it (the caller swaps in the chunk itself as the source of level 0).
-            [[nodiscard]] cuda::reduce_segment segment(const size_t channel, const size_t level, const region& rect) const
+            [[nodiscard]] cuda::reduce_segment segment(const size_t channel, const size_t level, const region& rect)
+                const
             {
                 const size_t shift = m_shifts[level];
                 const size_t source_shift = shift - 2;
@@ -954,7 +989,7 @@ NAMESPACE_COMPRESSED_IMAGE
         };
     } // namespace detail
 
-    template <typename T>
+    template<typename T>
     struct channel
     {
         /// \name Types
@@ -1026,14 +1061,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (m_schunk)
             {
                 copy.m_schunk = std::make_shared<schunk_var<T>>(
-                    std::visit(
-                        [](const auto& schunk_) -> schunk_var<T>
-                        {
-                            return schunk_.clone();
-                        },
-                        *m_schunk
-                    )
-                );
+                    std::visit([](const auto& schunk_) -> schunk_var<T> { return schunk_.clone(); }, *m_schunk));
             }
             copy.m_scratch_pool = m_scratch_pool;
             copy.m_codec = m_codec;
@@ -1060,8 +1088,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
             m_schunk = std::make_shared<schunk_var<T>>(
-                detail::lazy_schunk<T>(0, 1, s_default_block_bytes, s_default_chunk_bytes)
-            );
+                detail::lazy_schunk<T>(0, 1, s_default_block_bytes, s_default_chunk_bytes));
         };
 
         /// Initialize the channel with the given data.
@@ -1072,30 +1099,25 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \param compression How to compress; the codec defaults to `lz4`.
         ///
         /// \throws std::invalid_argument on a size mismatch or invalid `compression` parameters.
-        channel(
-            const std::span<const T> data,
-            const size_t width,
-            const size_t height,
-            const params& compression = {}
-        )
+        channel(const std::span<const T> data, const size_t width, const size_t height, const params& compression = {})
         {
             _COMPRESSED_PROFILE_FUNCTION();
             if (data.size() != width * height)
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Invalid channel data passed. Expected its size to match up to width * height ({} * {}) which would be {:L}."
+                        "Invalid channel data passed. Expected its size to match up to width * height ({} * {}) which "
+                        "would be {:L}."
                         " Instead received {:L}",
                         width,
                         height,
                         width * height,
-                        data.size()
-                    )
-                );
+                        data.size()));
             }
             const auto resolved = detail::resolve_params(
-                compression, enums::codec::lz4, detail::layout_hint{width, height, 1, sizeof(T)}
-            );
+                compression,
+                enums::codec::lz4,
+                detail::layout_hint{width, height, 1, sizeof(T)});
             m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
             m_width = width;
             m_height = height;
@@ -1126,14 +1148,14 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t width,
             const size_t height,
             const params& compression = {},
-            std::optional<cudaStream_t> stream = std::nullopt
-        )
+            std::optional<cudaStream_t> stream = std::nullopt)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             cuda::validate_device_span(data, width * height, "compressed::channel");
             const auto resolved = detail::resolve_params(
-                compression, enums::codec::lz4_gpu, detail::layout_hint{width, height, 1, sizeof(T)}
-            );
+                compression,
+                enums::codec::lz4_gpu,
+                detail::layout_hint{width, height, 1, sizeof(T)});
             m_scratch_pool = detail::scratch_pool_registry::get_or_create_for_channel();
             m_width = width;
             m_height = height;
@@ -1149,8 +1171,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::span<const cuda::device_span<const T>>(&data, 1),
                     m_width,
                     resolved,
-                    stream
-                );
+                    stream);
                 m_schunk = std::make_shared<schunk_var<T>>(std::move(schunks.front()));
                 return;
             }
@@ -1158,7 +1179,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // A cpu codec: download, then compress on the host exactly like the host constructor.
             util::default_init_vector<T> host(data.size());
             const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
-            cuda::cuda_api::instance().memcpy_async(host.data(), data.data(), data.size_bytes(), cudaMemcpyDeviceToHost, copy_stream);
+            cuda::cuda_api::instance()
+                .memcpy_async(host.data(), data.data(), data.size_bytes(), cudaMemcpyDeviceToHost, copy_stream);
             cuda::cuda_api::instance().stream_synchronize(copy_stream);
             this->compress_host(std::span<const T>(host.data(), host.size()), resolved);
         }
@@ -1173,12 +1195,7 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \throws std::invalid_argument if the super-chunk does not hold width * height elements (with tiles: every
         ///         tile, padding included).
-        channel(
-            schunk_var<T> schunk,
-            const size_t width,
-            const size_t height,
-            const params& compression = {}
-        )
+        channel(schunk_var<T> schunk, const size_t width, const size_t height, const params& compression = {})
         {
             _COMPRESSED_PROFILE_FUNCTION();
             const auto resolved = detail::resolve_params(compression, enums::codec::lz4);
@@ -1190,21 +1207,20 @@ NAMESPACE_COMPRESSED_IMAGE
 
             const auto [stored, chunk_size] = std::visit(
                 [](const auto& schunk_) { return std::pair{schunk_.size(), schunk_.chunk_bytes()}; },
-                schunk
-            );
-            const size_t expected = m_tile_width ? this->tiles(width, height).count() * m_tile_width * m_tile_height : width * height;
+                schunk);
+            const size_t expected =
+                m_tile_width ? this->tiles(width, height).count() * m_tile_width * m_tile_height : width * height;
             if (stored != expected || (m_tile_width && chunk_size != m_tile_width * m_tile_height * sizeof(T)))
             {
                 throw std::invalid_argument(
                     std::format(
-                        "Invalid schunk passed to compressed::channel constructor. Expected a size of {:L}{} but instead"
+                        "Invalid schunk passed to compressed::channel constructor. Expected a size of {:L}{} but "
+                        "instead"
                         " got {:L} in chunks of {:L} bytes",
                         expected,
                         m_tile_width ? std::format(" in chunks of {} x {} tiles", m_tile_width, m_tile_height) : "",
                         stored,
-                        chunk_size
-                    )
-                );
+                        chunk_size));
             }
 
             m_schunk = std::make_shared<schunk_var<T>>(std::move(schunk));
@@ -1214,9 +1230,10 @@ NAMESPACE_COMPRESSED_IMAGE
         }
         /// Create a channel filled with zeros.
         ///
-        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
-        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed
+        /// buffer if set with something like `set_chunk`. This is especially memory efficient and should be the
+        /// preferred way when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte
+        /// loading).
         ///
         /// \param width The width of the image channel.
         /// \param height The height of the image channel.
@@ -1229,12 +1246,14 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Create a zero-initialized channel with the same shape and compression parameters as another channel.
         ///
-        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
-        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed
+        /// buffer if set with something like `set_chunk`. This is especially memory efficient and should be the
+        /// preferred way when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte
+        /// loading).
         ///
         /// \param other The reference channel from which to copy shape and compression settings.
-        /// \return A new channel instance with the same dimensions and compression settings as \p other, filled with zeros.
+        /// \return A new channel instance with the same dimensions and compression settings as \p other, filled with
+        /// zeros.
         static channel zeros_like(const channel& other)
         {
             return channel<T>::full_like(other, static_cast<T>(0));
@@ -1242,9 +1261,10 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Create a channel filled with a specific value.
         ///
-        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
-        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed
+        /// buffer if set with something like `set_chunk`. This is especially memory efficient and should be the
+        /// preferred way when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte
+        /// loading).
         ///
         /// \param width The width of the image channel.
         /// \param height The height of the image channel.
@@ -1255,14 +1275,21 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             // Lazy chunks hold no compressed data yet, so they can take the fallback codec without a gpu.
             const auto resolved = detail::resolve_params(
-                compression, enums::codec::lz4, detail::layout_hint{width, height, 1, sizeof(T)}
-            );
+                compression,
+                enums::codec::lz4,
+                detail::layout_hint{width, height, 1, sizeof(T)});
             if (resolved.tile_width != 0)
             {
-                const detail::tile_grid grid{.width = width, .height = height, .tile_width = resolved.tile_width, .tile_height = resolved.tile_height};
+                const detail::tile_grid grid{
+                    .width = width,
+                    .height = height,
+                    .tile_width = resolved.tile_width,
+                    .tile_height = resolved.tile_height};
                 auto schunk = detail::lazy_schunk<T>(
-                    fill_value, grid.count() * grid.tile_elems(), resolved.block_bytes, grid.tile_elems() * sizeof(T)
-                );
+                    fill_value,
+                    grid.count() * grid.tile_elems(),
+                    resolved.block_bytes,
+                    grid.tile_elems() * sizeof(T));
                 return channel(std::move(schunk), width, height, resolved.as_params());
             }
             const size_t chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(width, resolved.chunk_bytes);
@@ -1271,30 +1298,30 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
 
-        /// Create a channel filled with a specific value and the same shape and compression settings as another channel.
+        /// Create a channel filled with a specific value and the same shape and compression settings as another
+        /// channel.
         ///
-        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed buffer
-        /// if set with something like `set_chunk`. This is especially memory efficient and should be the preferred way
-        /// when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte loading).
+        /// Generates a lazy-channel which only stores a single value T per-chunk, only setting this to a compressed
+        /// buffer if set with something like `set_chunk`. This is especially memory efficient and should be the
+        /// preferred way when wanting to generate an empty channel only filling out some parts (i.e. sparse cryptomatte
+        /// loading).
         ///
         /// \param other The reference channel from which to copy shape and compression settings.
         /// \param fill_value The value to fill the channel with.
-        /// \return A new channel instance filled with \p fill_value and the same dimensions and compression settings as \p other.
+        /// \return A new channel instance filled with \p fill_value and the same dimensions and compression settings as
+        /// \p other.
         static channel full_like(const channel& other, T fill_value)
         {
             return channel<T>::full(
                 other.width(),
                 other.height(),
                 fill_value,
-                {
-                    .codec = other.codec(),
-                    .level = other.level(),
-                    .block_bytes = other.block_bytes(),
-                    .chunk_bytes = other.chunk_bytes(),
-                    .tile_width = other.tile_width(),
-                    .tile_height = other.tile_height()
-                }
-            );
+                {.codec = other.codec(),
+                 .level = other.level(),
+                 .block_bytes = other.block_bytes(),
+                 .chunk_bytes = other.chunk_bytes(),
+                 .tile_width = other.tile_width(),
+                 .tile_height = other.tile_height()});
         }
         ///@}
 
@@ -1404,8 +1431,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!m_schunk)
             {
                 throw std::runtime_error(
-                    "Channel instance is not properly initialized, unable to get decompressed data"
-                );
+                    "Channel instance is not properly initialized, unable to get decompressed data");
             }
 
             if (std::holds_alternative<detail::schunk<T>>(*m_schunk))
@@ -1427,8 +1453,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!m_schunk)
             {
                 throw std::runtime_error(
-                    "Channel instance is not properly initialized, unable to get decompressed data"
-                );
+                    "Channel instance is not properly initialized, unable to get decompressed data");
             }
 
             // Not the stored size: tiles at the edges hold padding.
@@ -1442,13 +1467,7 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             assert(m_schunk != nullptr);
 
-            return std::visit(
-                [](const auto& schunk_)
-                {
-                    return schunk_.num_chunks();
-                },
-                *m_schunk
-            );
+            return std::visit([](const auto& schunk_) { return schunk_.num_chunks(); }, *m_schunk);
         }
 
         /// \brief Retrieve the block size (in bytes) of the channel
@@ -1460,31 +1479,19 @@ NAMESPACE_COMPRESSED_IMAGE
         size_t block_bytes() const
         {
             assert(m_schunk != nullptr);
-            return std::visit(
-                [&](auto& schunk)
-                {
-                    return schunk.max_block_size();
-                },
-                *m_schunk
-            );
+            return std::visit([&](auto& schunk) { return schunk.max_block_size(); }, *m_schunk);
         }
 
         /// \brief Retrieve the chunk size (in bytes) of the channel
         ///
-        /// This will be all of the chunk sizes except for the last chunk. The last chunk may be smaller so to accurately
-        /// capture it you should use the override with a size_t
+        /// This will be all of the chunk sizes except for the last chunk. The last chunk may be smaller so to
+        /// accurately capture it you should use the override with a size_t
         ///
         /// \return The chunk size (in bytes).
         size_t chunk_bytes() const noexcept
         {
             assert(m_schunk != nullptr);
-            return std::visit(
-                [&](auto& schunk)
-                {
-                    return schunk.chunk_bytes();
-                },
-                *m_schunk
-            );
+            return std::visit([&](auto& schunk) { return schunk.chunk_bytes(); }, *m_schunk);
         }
 
         /// \brief Retrieve the number of elements stored in each chunk of the channel.
@@ -1505,13 +1512,7 @@ NAMESPACE_COMPRESSED_IMAGE
         size_t chunk_bytes(size_t chunk_index) const
         {
             assert(m_schunk != nullptr);
-            return std::visit(
-                [&](auto& schunk)
-                {
-                    return schunk.chunk_bytes(chunk_index);
-                },
-                *m_schunk
-            );
+            return std::visit([&](auto& schunk) { return schunk.chunk_bytes(chunk_index); }, *m_schunk);
         }
 
         /// \brief Retrieve the number of elements stored in the chunk at the given chunk index.
@@ -1568,8 +1569,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!m_schunk)
             {
                 throw std::runtime_error(
-                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
-                );
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data");
             }
 
             this->decode_chunk(chunk_idx, buffer, this->decompression_threads());
@@ -1589,8 +1589,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!m_schunk)
             {
                 throw std::runtime_error(
-                    "Internal Error: Channel instance is not properly initialized, unable to set data"
-                );
+                    "Internal Error: Channel instance is not properly initialized, unable to set data");
             }
 
             std::visit(
@@ -1604,9 +1603,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 " Instead it holds {}. This is likely due to having not correctly checked the number"
                                 " of elements.",
                                 schunk.chunk_elements(chunk_idx),
-                                buffer.size()
-                            )
-                        );
+                                buffer.size()));
                     }
 
                     if (enums::is_gpu_codec(m_codec))
@@ -1617,8 +1614,7 @@ NAMESPACE_COMPRESSED_IMAGE
                             m_compression_level,
                             this->block_bytes(),
                             cuda::current_device(),
-                            this->row_width()
-                        );
+                            this->row_width());
                         if (!m_siblings.empty())
                         {
                             detail::store_gpu_chunks<T>(
@@ -1627,16 +1623,11 @@ NAMESPACE_COMPRESSED_IMAGE
                                 std::span<const size_t>(&chunk_idx, 1),
                                 std::span<const std::span<const T>>(&buffer, 1),
                                 std::get<gpu_compression_context>(compression_context).ctx,
-                                m_codec
-                            );
+                                m_codec);
                             return;
                         }
 
-                        schunk.set_chunk(
-                            std::get<gpu_compression_context>(compression_context).ctx,
-                            buffer,
-                            chunk_idx
-                        );
+                        schunk.set_chunk(std::get<gpu_compression_context>(compression_context).ctx, buffer, chunk_idx);
                     }
                     else
                     {
@@ -1646,18 +1637,15 @@ NAMESPACE_COMPRESSED_IMAGE
                             m_compression_level,
                             this->block_bytes(),
                             0,
-                            this->row_width()
-                        );
+                            this->row_width());
 
                         schunk.set_chunk(
                             std::get<cpu_compression_context>(compression_context).compression_ctx,
                             buffer,
-                            chunk_idx
-                        );
+                            chunk_idx);
                     }
                 },
-                *m_schunk
-            );
+                *m_schunk);
         }
 
         /// \brief Decompress the whole channel straight into device (gpu) memory.
@@ -1686,11 +1674,9 @@ NAMESPACE_COMPRESSED_IMAGE
                         _compressor.decompress_batch(
                             std::span<const cuda::compressed_chunk<T>* const>(chunks),
                             std::span<const cuda::device_pitched_span<T>>(outputs),
-                            stream
-                        );
+                            stream);
                     },
-                    compressor
-                );
+                    compressor);
                 return;
             }
             if (this->tiled())
@@ -1701,15 +1687,15 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::span<const channel* const>(&self, 1),
                     region{.width = m_width, .height = m_height},
                     std::span<const cuda::device_span<T>>(&output, 1),
-                    stream
-                );
+                    stream);
                 return;
             }
 
             const auto host = this->get_decompressed();
             const cudaStream_t copy_stream = stream.value_or(cudaStreamPerThread);
             // A pageable upload returns once the data is staged, so `host` may go out of scope right after.
-            cuda::cuda_api::instance().memcpy_async(output.data(), host.data(), output.size_bytes(), cudaMemcpyHostToDevice, copy_stream);
+            cuda::cuda_api::instance()
+                .memcpy_async(output.data(), host.data(), output.size_bytes(), cudaMemcpyHostToDevice, copy_stream);
             if (!stream)
             {
                 cuda::cuda_api::instance().stream_synchronize(copy_stream);
@@ -1744,8 +1730,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!m_schunk)
             {
                 throw std::runtime_error(
-                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
-                );
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data");
             }
 
             if (this->tiled() || std::holds_alternative<detail::schunk<T>>(*m_schunk))
@@ -1768,16 +1753,14 @@ NAMESPACE_COMPRESSED_IMAGE
                             m_compression_level,
                             this->block_bytes(),
                             cuda::current_device(),
-                            this->row_width()
-                        );
+                            this->row_width());
                         return schunk.to_uncompressed(
-                            cpu_context, std::get<gpu_compression_context>(compression_context)
-                        );
+                            cpu_context,
+                            std::get<gpu_compression_context>(compression_context));
                     }
                     return schunk.to_uncompressed(cpu_context);
                 },
-                *m_schunk
-            );
+                *m_schunk);
         }
 
         /// \brief Decompress a region of the channel into host memory owned by the caller.
@@ -1806,8 +1789,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::span<const channel* const>(&self, 1),
                 area,
                 std::span<const std::span<T>>(&output, 1),
-                std::nullopt
-            );
+                std::nullopt);
         }
 
         /// \brief Decompress a region of the channel straight into device (gpu) memory.
@@ -1826,8 +1808,7 @@ NAMESPACE_COMPRESSED_IMAGE
         void get_decompressed(
             const region& area,
             cuda::device_span<T> output,
-            std::optional<cudaStream_t> stream = std::nullopt
-        ) const
+            std::optional<cudaStream_t> stream = std::nullopt) const
         {
             _COMPRESSED_PROFILE_FUNCTION();
             this->validate_region(area, output.size(), "compressed::channel::get_decompressed");
@@ -1842,8 +1823,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::span<const channel* const>(&self, 1),
                 area,
                 std::span<const cuda::device_span<T>>(&output, 1),
-                stream
-            );
+                stream);
         }
 
         /// \brief Decompress a region of the channel into a new vector, see the span overload.
@@ -1898,8 +1878,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::span<const T>(gathered[idx]),
                     level_size(m_width, shifts[idx]),
                     level_size(m_height, shifts[idx]),
-                    this->compression_params()
-                );
+                    this->compression_params());
                 util::default_init_vector<T>().swap(gathered[idx]);
             }
         }
@@ -1911,7 +1890,9 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// ponytail: each level is gathered whole (1/16 of the channel at shift 2); feed it chunk by chunk (set_chunk
         /// on a lazy channel) if that peak ever matters.
-        std::vector<util::default_init_vector<T>> reduce_levels(const std::span<const size_t> shifts, const enums::reduction method) const
+        std::vector<util::default_init_vector<T>> reduce_levels(
+            const std::span<const size_t> shifts,
+            const enums::reduction method) const
         {
             _COMPRESSED_PROFILE_FUNCTION();
             std::vector<util::default_init_vector<T>> gathered(shifts.size());
@@ -1920,7 +1901,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 return gathered;
             }
             const size_t align = size_t{1} << shifts.back();
-            const size_t band_rows = std::max(align, detail::s_level_band_bytes / (m_width * sizeof(T)) / align * align);
+            const size_t band_rows =
+                std::max(align, detail::s_level_band_bytes / (m_width * sizeof(T)) / align * align);
             for (size_t idx = 0; idx < shifts.size(); ++idx)
             {
                 gathered[idx].reserve(level_size(m_width, shifts[idx]) * level_size(m_height, shifts[idx]));
@@ -1957,8 +1939,8 @@ NAMESPACE_COMPRESSED_IMAGE
             return gathered;
         }
 
-        /// This channel's compression settings for its levels: its codec, level, block and chunk size, always as runs of
-        /// whole scanlines (levels are small and read through the region planner either way).
+        /// This channel's compression settings for its levels: its codec, level, block and chunk size, always as runs
+        /// of whole scanlines (levels are small and read through the region planner either way).
         params compression_params() const
         {
             return {
@@ -1967,8 +1949,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 .block_bytes = this->block_bytes(),
                 .chunk_bytes = this->chunk_bytes(),
                 .tile_width = 0,
-                .tile_height = 0
-            };
+                .tile_height = 0};
         }
 
         /// The shifts of the stored levels, ascending.
@@ -2007,9 +1988,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::format(
                         "compressed::channel::get_decompressed: expected {} elements for the scaled region, got {}.",
                         scaled.size(),
-                        output.size()
-                    )
-                );
+                        output.size()));
             }
             if (scaled.size() == 0)
             {
@@ -2036,8 +2015,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 .x = x0,
                 .y = y0,
                 .width = std::min((scaled.x + scaled.width) << steps, source->width()) - x0,
-                .height = std::min((scaled.y + scaled.height) << steps, source->height()) - y0
-            };
+                .height = std::min((scaled.y + scaled.height) << steps, source->height()) - y0};
             util::default_init_vector<T> current(source_area.size());
             util::default_init_vector<T> next;
             source->get_decompressed(source_area, std::span<T>(current));
@@ -2079,17 +2057,17 @@ NAMESPACE_COMPRESSED_IMAGE
         }
         ///@}
 
-    private
-    :
+    private:
         friend struct image<T>;
 
         /// An iterator (mutable or read-only) at the first chunk, or past the last one if `at_end`.
-        template <typename Iterator>
+        template<typename Iterator>
         Iterator make_iterator(const bool at_end) const
         {
             if (!m_schunk)
             {
-                throw std::runtime_error("Internal Error: Unable to create a channel iterator as m_schunk is uninitialized.");
+                throw std::runtime_error(
+                    "Internal Error: Unable to create a channel iterator as m_schunk is uninitialized.");
             }
             return Iterator(
                 m_schunk,
@@ -2104,8 +2082,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 this->chunk_bytes(),
                 m_tile_width,
                 m_tile_height,
-                m_siblings
-            );
+                m_siblings);
         }
 
         /// \brief The span overload of get_decompressed. `outputs_zeroed`: `output` already holds zero bytes (the
@@ -2116,8 +2093,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!m_schunk)
             {
                 throw std::runtime_error(
-                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data"
-                );
+                    "Internal Error: Channel instance is not properly initialized, unable to get decompressed data");
             }
             if (output.size() != m_width * m_height)
             {
@@ -2125,9 +2101,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::format(
                         "compressed::channel::get_decompressed: expected {} elements, got {}",
                         m_width * m_height,
-                        output.size()
-                    )
-                );
+                        output.size()));
             }
             if (std::vector<const cuda::compressed_chunk<T>*> chunks; this->gpu_chunks(chunks))
             {
@@ -2141,11 +2115,9 @@ NAMESPACE_COMPRESSED_IMAGE
                         _compressor.decompress_batch(
                             std::span<const cuda::compressed_chunk<T>* const>(chunks),
                             std::span<const cuda::pitched_span<T>>(outputs),
-                            outputs_zeroed
-                        );
+                            outputs_zeroed);
                     },
-                    compressor
-                );
+                    compressor);
                 return;
             }
             if (this->tiled())
@@ -2156,8 +2128,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::span<const channel* const>(&self, 1),
                     region{.width = m_width, .height = m_height},
                     std::span<const std::span<T>>(&output, 1),
-                    std::nullopt
-                );
+                    std::nullopt);
                 return;
             }
 
@@ -2165,18 +2136,13 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 const auto tasks = this->cpu_chunk_tasks(output);
                 // Few chunks: each keeps its multi-threaded blosc2 decompression; many: one thread per chunk.
-                const size_t nthreads = tasks.size() >= std::thread::hardware_concurrency()
-                    ? size_t{1}
-                    : this->decompression_threads();
+                const size_t nthreads =
+                    tasks.size() >= std::thread::hardware_concurrency() ? size_t{1} : this->decompression_threads();
                 std::for_each(
                     std::execution::par,
                     tasks.begin(),
                     tasks.end(),
-                    [&](const auto& task)
-                    {
-                        this->decompress_cpu_chunk(task.second, task.first, nthreads);
-                    }
-                );
+                    [&](const auto& task) { this->decompress_cpu_chunk(task.second, task.first, nthreads); });
                 return;
             }
 
@@ -2205,10 +2171,17 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Append this channel's chunks as views (cuda::pitched_span or cuda::device_pitched_span) into the
         /// width * height buffer at `data`, see detail::append_chunk_views.
-        template <typename View, typename U>
+        template<typename View, typename U>
         void append_chunk_views(std::vector<View>& views, U* const data) const
         {
-            detail::append_chunk_views(views, data, m_width * m_height, m_width, m_tile_width, m_tile_height, this->chunk_elems());
+            detail::append_chunk_views(
+                views,
+                data,
+                m_width * m_height,
+                m_width,
+                m_tile_width,
+                m_tile_height,
+                this->chunk_elems());
         }
 
         /// The tile grid of a `width` x `height` channel with this channel's tile size.
@@ -2233,12 +2206,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 m_compression_level,
                 resolved.block_bytes,
                 resolved.gpu_device,
-                this->row_width()
-            );
+                this->row_width());
             if (this->tiled() && enums::is_gpu_codec(m_codec))
             {
                 // The tiles are cut from the scanlines in the engine's upload copy.
-                auto schunks = detail::compress_gpu<T>(std::span<const std::span<const T>>(&data, 1), m_width, resolved);
+                auto schunks =
+                    detail::compress_gpu<T>(std::span<const std::span<const T>>(&data, 1), m_width, resolved);
                 m_schunk = std::make_shared<schunk_var<T>>(std::move(schunks.front()));
                 return;
             }
@@ -2247,8 +2220,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 // Align the chunks to the scanlines, makes our life a lot easier on read / write.
                 const auto chunk_size_aligned = util::align_chunk_to_scanlines_bytes<T>(m_width, resolved.chunk_bytes);
                 m_schunk = std::make_shared<schunk_var<T>>(
-                    detail::schunk<T>(data, resolved.block_bytes, chunk_size_aligned, std::move(compression_ctx))
-                );
+                    detail::schunk<T>(data, resolved.block_bytes, chunk_size_aligned, std::move(compression_ctx)));
                 return;
             }
             // ponytail: cpu tiles (only ever set explicitly) take one tiled copy of the whole channel; a tile row at a
@@ -2259,14 +2231,11 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 detail::gather_tiles<T>(data, m_width, m_tile_width, m_tile_height, std::span<T>(tiled));
             }
-            m_schunk = std::make_shared<schunk_var<T>>(
-                detail::schunk<T>(
-                    std::span<const T>(tiled.data(), tiled.size()),
-                    resolved.block_bytes,
-                    grid.tile_elems() * sizeof(T),
-                    std::move(compression_ctx)
-                )
-            );
+            m_schunk = std::make_shared<schunk_var<T>>(detail::schunk<T>(
+                std::span<const T>(tiled.data(), tiled.size()),
+                resolved.block_bytes,
+                grid.tile_elems() * sizeof(T),
+                std::move(compression_ctx)));
         }
 
         /// \brief Decompress chunk `idx` into `buffer` (exactly its size), with `nthreads` blosc2 threads for a cpu
@@ -2286,15 +2255,15 @@ NAMESPACE_COMPRESSED_IMAGE
                         schunk.chunk(thread_decompression_context(nthreads).decompression_ctx.get(), buffer, idx);
                     }
                 },
-                *m_schunk
-            );
+                *m_schunk);
         }
 
         /// \throws std::out_of_range if `area` exceeds the channel, std::invalid_argument if `output_size` is not the
         ///         region's size.
         void validate_region(const region& area, const size_t output_size, const std::string_view what) const
         {
-            if (area.x > m_width || area.width > m_width - area.x || area.y > m_height || area.height > m_height - area.y)
+            if (area.x > m_width || area.width > m_width - area.x || area.y > m_height ||
+                area.height > m_height - area.y)
             {
                 throw std::out_of_range(
                     std::format(
@@ -2305,9 +2274,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         area.x,
                         area.y,
                         m_width,
-                        m_height
-                    )
-                );
+                        m_height));
             }
             if (output_size != area.size())
             {
@@ -2318,14 +2285,13 @@ NAMESPACE_COMPRESSED_IMAGE
                         area.size(),
                         area.width,
                         area.height,
-                        output_size
-                    )
-                );
+                        output_size));
             }
         }
 
         /// One block of a decoded chunk that lands in a region's output: `rows` rows of `row_elems` elements, read
-        /// `src_pitch` elements apart from `src_offset` in the chunk and written to the output's rows from `dst_offset`.
+        /// `src_pitch` elements apart from `src_offset` in the chunk and written to the output's rows from
+        /// `dst_offset`.
         struct region_copy
         {
             size_t src_offset = 0;
@@ -2356,7 +2322,9 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             const size_t elems = this->chunk_elems();
             const size_t first = (area.y * m_width + area.x) / elems;
-            const size_t last = std::min((((area.y + area.height - 1) * m_width + area.x + area.width - 1) / elems) + 1, this->num_chunks());
+            const size_t last = std::min(
+                (((area.y + area.height - 1) * m_width + area.x + area.width - 1) / elems) + 1,
+                this->num_chunks());
             chunks.resize(last - first);
             std::iota(chunks.begin(), chunks.end(), first);
             return chunks;
@@ -2370,8 +2338,8 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 // A whole tile that is exactly the region's width: its rows are consecutive in the output.
                 const auto rect = this->tiles().rect(idx);
-                if (rect.width != m_tile_width || rect.height != m_tile_height || rect.x != area.x
-                    || area.width != m_tile_width || rect.y < area.y || rect.y + rect.height > area.y + area.height)
+                if (rect.width != m_tile_width || rect.height != m_tile_height || rect.x != area.x ||
+                    area.width != m_tile_width || rect.y < area.y || rect.y + rect.height > area.y + area.height)
                 {
                     return std::nullopt;
                 }
@@ -2379,8 +2347,8 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             const size_t begin = idx * this->chunk_elems();
             const size_t end = begin + this->chunk_elems(idx);
-            if (area.x != 0 || area.width != m_width || begin < area.y * m_width
-                || end > (area.y + area.height) * m_width)
+            if (area.x != 0 || area.width != m_width || begin < area.y * m_width ||
+                end > (area.y + area.height) * m_width)
             {
                 return std::nullopt;
             }
@@ -2401,15 +2369,12 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     return {};
                 }
-                return {
-                    region_copy{
-                        .src_offset = (y0 - rect.y) * m_tile_width + (x0 - rect.x),
-                        .dst_offset = (y0 - area.y) * area.width + (x0 - area.x),
-                        .row_elems = x1 - x0,
-                        .rows = y1 - y0,
-                        .src_pitch = m_tile_width
-                    }
-                };
+                return {region_copy{
+                    .src_offset = (y0 - rect.y) * m_tile_width + (x0 - rect.x),
+                    .dst_offset = (y0 - area.y) * area.width + (x0 - area.x),
+                    .row_elems = x1 - x0,
+                    .rows = y1 - y0,
+                    .src_pitch = m_tile_width}};
             }
             const size_t begin = idx * this->chunk_elems();
             const size_t end = begin + this->chunk_elems(idx);
@@ -2431,14 +2396,13 @@ NAMESPACE_COMPRESSED_IMAGE
                     .dst_offset = (row - area.y) * area.width + (start - wanted_begin),
                     .row_elems = stop - start,
                     .rows = 1,
-                    .src_pitch = m_width
-                };
+                    .src_pitch = m_width};
                 if (!copies.empty())
                 {
                     auto& last = copies.back();
-                    if (last.row_elems == copy.row_elems
-                        && last.src_offset + last.rows * last.src_pitch == copy.src_offset
-                        && last.dst_offset + last.rows * area.width == copy.dst_offset)
+                    if (last.row_elems == copy.row_elems &&
+                        last.src_offset + last.rows * last.src_pitch == copy.src_offset &&
+                        last.dst_offset + last.rows * area.width == copy.dst_offset)
                     {
                         ++last.rows;
                         continue;
@@ -2471,11 +2435,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 static_cast<int>(first),
                 static_cast<int>(last - first),
                 dest,
-                static_cast<int32_t>((last - first) * sizeof(T))
-            );
+                static_cast<int32_t>((last - first) * sizeof(T)));
             if (result < 0)
             {
-                throw std::runtime_error(std::format("Error code {} while decompressing part of a blosc2 chunk", result));
+                throw std::runtime_error(
+                    std::format("Error code {} while decompressing part of a blosc2 chunk", result));
             }
             return true;
         }
@@ -2492,13 +2456,12 @@ NAMESPACE_COMPRESSED_IMAGE
         /// needs one 2D copy per channel per window.
         ///
         /// \tparam Out std::span<T> (host outputs) or cuda::device_span<T> (device outputs).
-        template <typename Out>
+        template<typename Out>
         static void read_region(
             const std::span<const channel* const> channels,
             const region& area,
             const std::span<const Out> outputs,
-            const std::optional<cudaStream_t> stream
-        )
+            const std::optional<cudaStream_t> stream)
         {
             constexpr bool device_out = std::is_same_v<Out, cuda::device_span<T>>;
             if (area.size() == 0 || channels.empty())
@@ -2532,8 +2495,11 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         // A pageable upload returns once the data is staged, so `host` may go out of scope after.
                         cuda::cuda_api::instance().memcpy_async(
-                            outputs[c].data(), host[c].data(), outputs[c].size_bytes(), cudaMemcpyHostToDevice, copy_stream
-                        );
+                            outputs[c].data(),
+                            host[c].data(),
+                            outputs[c].size_bytes(),
+                            cudaMemcpyHostToDevice,
+                            copy_stream);
                     }
                     if (!stream)
                     {
@@ -2557,8 +2523,8 @@ NAMESPACE_COMPRESSED_IMAGE
             // channel holds it as a regular cpu chunk and the region touches less than a quarter of it.
             const auto partial_chunk = [&](const size_t idx, const std::pair<size_t, size_t>& range)
             {
-                if (all_gpu || range.first >= range.second
-                    || (range.second - range.first) * 100 >= ref.chunk_elems(idx) * s_region_partial_percent)
+                if (all_gpu || range.first >= range.second ||
+                    (range.second - range.first) * 100 >= ref.chunk_elems(idx) * s_region_partial_percent)
                 {
                     return false;
                 }
@@ -2570,10 +2536,10 @@ NAMESPACE_COMPRESSED_IMAGE
                         // A 2D-predicted chunk decodes as a whole (its residuals refer across blocks).
                         const auto* schunk = std::get_if<detail::schunk<T>>(ch->m_schunk.get());
                         const auto* data = schunk ? schunk->cpu_chunk_at(idx) : nullptr;
-                        return data && !data->parent
-                            && blosc2::detail::chunk_predictor(std::span<const std::byte>(*data)).predictor == blosc2::s_predict_none;
-                    }
-                );
+                        return data && !data->parent &&
+                               blosc2::detail::chunk_predictor(std::span<const std::byte>(*data)).predictor ==
+                                   blosc2::s_predict_none;
+                    });
             };
             const size_t window_elems = detail::s_region_window_bytes / sizeof(T);
             const auto all_chunks = ref.region_chunks(area);
@@ -2597,9 +2563,8 @@ NAMESPACE_COMPRESSED_IMAGE
                     const size_t idx = all_chunks[next];
                     const size_t elems = ref.chunk_elems(idx);
                     // Gpu chunks for a host output are decoded on the device, never straight into the output.
-                    const auto direct_offset = device_crop && !device_out
-                        ? std::nullopt
-                        : ref.region_direct_offset(idx, area);
+                    const auto direct_offset =
+                        device_crop && !device_out ? std::nullopt : ref.region_direct_offset(idx, area);
                     std::pair<size_t, size_t> range{elems, 0};
                     std::vector<region_copy> blocks;
                     if (!direct_offset)
@@ -2609,8 +2574,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         {
                             range.first = std::min(range.first, block.src_offset);
                             range.second = std::max(
-                                range.second, block.src_offset + (block.rows - 1) * block.src_pitch + block.row_elems
-                            );
+                                range.second,
+                                block.src_offset + (block.rows - 1) * block.src_pitch + block.row_elems);
                         }
                     }
                     const bool is_partial = partial_chunk(idx, range);
@@ -2628,9 +2593,9 @@ NAMESPACE_COMPRESSED_IMAGE
                     {
                         block.src_offset += scratch_elems - (is_partial ? range.first : 0);
                         auto* last = copies.empty() ? nullptr : &copies.back();
-                        if (last && last->row_elems == block.row_elems && last->src_pitch == block.src_pitch
-                            && last->src_offset + last->rows * last->src_pitch == block.src_offset
-                            && last->dst_offset + last->rows * area.width == block.dst_offset)
+                        if (last && last->row_elems == block.row_elems && last->src_pitch == block.src_pitch &&
+                            last->src_offset + last->rows * last->src_pitch == block.src_offset &&
+                            last->dst_offset + last->rows * area.width == block.dst_offset)
                         {
                             last->rows += block.rows;
                             continue;
@@ -2646,131 +2611,36 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 for (size_t g0 = 0; g0 < nch; g0 += group)
                 {
-                const size_t g1 = std::min(nch, g0 + group);
-                const size_t gn = g1 - g0;
-                if (device_crop)
-                {
-                    // Allocated (and freed) in stream order, so the scratch lives exactly as long as its work.
-                    std::optional<cuda::cuda_device_buffer_async<T>> scratch;
-                    if (scratch_elems > 0)
+                    const size_t g1 = std::min(nch, g0 + group);
+                    const size_t gn = g1 - g0;
+                    if (device_crop)
                     {
-                        scratch = cuda::make_device_buffer_async<T>(scratch_elems * gn, copy_stream);
-                    }
-                    std::vector<const cuda::compressed_chunk<T>*> batch;
-                    std::vector<cuda::device_span<T>> destinations;
-                    for (size_t c = g0; c < g1; ++c)
-                    {
-                        for (size_t i = 0; i < direct.size(); ++i)
+                        // Allocated (and freed) in stream order, so the scratch lives exactly as long as its work.
+                        std::optional<cuda::cuda_device_buffer_async<T>> scratch;
+                        if (scratch_elems > 0)
                         {
-                            const size_t chunk_idx = window_chunks[i];
-                            batch.push_back(gpu[c][chunk_idx]);
-                            if (direct[i])
-                            {
-                                destinations.emplace_back(outputs[c].data() + *direct[i], ref.chunk_elems(chunk_idx));
-                            }
-                            else
-                            {
-                                destinations.emplace_back(
-                                    scratch->get() + (c - g0) * scratch_elems + scratch_offsets[i],
-                                    ref.chunk_elems(chunk_idx)
-                                );
-                            }
+                            scratch = cuda::make_device_buffer_async<T>(scratch_elems * gn, copy_stream);
                         }
-                    }
-                    std::visit(
-                        [&](auto& _compressor)
-                        {
-                            _compressor.decompress_batch(
-                                std::span<const cuda::compressed_chunk<T>* const>(batch),
-                                std::span<const cuda::device_span<T>>(destinations),
-                                stream
-                            );
-                        },
-                        *compressor
-                    );
-                    if (copies.empty())
-                    {
-                        continue;
-                    }
-                    // Region rows [row_begin, row_end) this window writes.
-                    size_t row_begin = std::numeric_limits<size_t>::max();
-                    size_t row_end = 0;
-                    for (const auto& copy : copies)
-                    {
-                        row_begin = std::min(row_begin, copy.dst_offset / area.width);
-                        row_end = std::max(
-                            row_end, (copy.dst_offset + (copy.rows - 1) * area.width + copy.row_elems - 1) / area.width + 1
-                        );
-                    }
-                    const size_t crop_elems = (row_end - row_begin) * area.width;
-                    std::optional<cuda::cuda_device_buffer_async<T>> crop;
-                    if constexpr (!device_out)
-                    {
-                        crop = cuda::make_device_buffer_async<T>(crop_elems * gn, copy_stream);
-                    }
-                    for (size_t c = g0; c < g1; ++c)
-                    {
-                        T* target = device_out
-                            ? outputs[c].data()
-                            : crop->get() + (c - g0) * crop_elems - row_begin * area.width;
-                        for (const auto& copy : copies)
-                        {
-                            cuda::cuda_api::instance().memcpy_2d_async(
-                                target + copy.dst_offset,
-                                area.width * sizeof(T),
-                                scratch->get() + (c - g0) * scratch_elems + copy.src_offset,
-                                copy.src_pitch * sizeof(T),
-                                copy.row_elems * sizeof(T),
-                                copy.rows,
-                                cudaMemcpyDeviceToDevice,
-                                copy_stream
-                            );
-                        }
-                    }
-                    if constexpr (!device_out)
-                    {
-                        for (size_t c = g0; c < g1; ++c)
-                        {
-                            cuda::cuda_api::instance().memcpy_async(
-                                outputs[c].data() + row_begin * area.width,
-                                crop->get() + (c - g0) * crop_elems,
-                                crop_elems * sizeof(T),
-                                cudaMemcpyDeviceToHost,
-                                copy_stream
-                            );
-                        }
-                        cuda::cuda_api::instance().stream_synchronize(copy_stream);
-                    }
-                    continue;
-                }
-
-                if constexpr (!device_out)
-                {
-                    if (host_scratch.size() < scratch_elems * gn)
-                    {
-                        host_scratch = util::default_init_vector<T>(scratch_elems * gn);
-                    }
-                    // Where chunk i of channel c is decoded: its piece of the output (direct) or of the scratch.
-                    const auto destination = [&](const size_t c, const size_t i)
-                    {
-                        const size_t elems = partial_decode[i]
-                            ? touched[i].second - touched[i].first
-                            : ref.chunk_elems(window_chunks[i]);
-                        return direct[i]
-                            ? outputs[c].subspan(*direct[i], elems)
-                            : std::span<T>(host_scratch.data() + (c - g0) * scratch_elems + scratch_offsets[i], elems);
-                    };
-                    if (all_gpu)
-                    {
-                        // Full-width rows: gpu chunks decode through the pinned staging, direct ones into the output.
                         std::vector<const cuda::compressed_chunk<T>*> batch;
-                        std::vector<std::span<T>> destinations;
+                        std::vector<cuda::device_span<T>> destinations;
                         for (size_t c = g0; c < g1; ++c)
                         {
                             for (size_t i = 0; i < direct.size(); ++i)
                             {
-                                batch.push_back(gpu[c][window_chunks[i]]);
-                                destinations.push_back(destination(c, i));
+                                const size_t chunk_idx = window_chunks[i];
+                                batch.push_back(gpu[c][chunk_idx]);
+                                if (direct[i])
+                                {
+                                    destinations.emplace_back(
+                                        outputs[c].data() + *direct[i],
+                                        ref.chunk_elems(chunk_idx));
+                                }
+                                else
+                                {
+                                    destinations.emplace_back(
+                                        scratch->get() + (c - g0) * scratch_elems + scratch_offsets[i],
+                                        ref.chunk_elems(chunk_idx));
+                                }
                             }
                         }
                         std::visit(
@@ -2778,68 +2648,163 @@ NAMESPACE_COMPRESSED_IMAGE
                             {
                                 _compressor.decompress_batch(
                                     std::span<const cuda::compressed_chunk<T>* const>(batch),
-                                    std::span<const std::span<T>>(destinations)
-                                );
+                                    std::span<const cuda::device_span<T>>(destinations),
+                                    stream);
                             },
-                            *compressor
-                        );
-                    }
-                    else
-                    {
-                        std::vector<std::pair<size_t, size_t>> tasks;
+                            *compressor);
+                        if (copies.empty())
+                        {
+                            continue;
+                        }
+                        // Region rows [row_begin, row_end) this window writes.
+                        size_t row_begin = std::numeric_limits<size_t>::max();
+                        size_t row_end = 0;
+                        for (const auto& copy : copies)
+                        {
+                            row_begin = std::min(row_begin, copy.dst_offset / area.width);
+                            row_end = std::max(
+                                row_end,
+                                (copy.dst_offset + (copy.rows - 1) * area.width + copy.row_elems - 1) / area.width + 1);
+                        }
+                        const size_t crop_elems = (row_end - row_begin) * area.width;
+                        std::optional<cuda::cuda_device_buffer_async<T>> crop;
+                        if constexpr (!device_out)
+                        {
+                            crop = cuda::make_device_buffer_async<T>(crop_elems * gn, copy_stream);
+                        }
                         for (size_t c = g0; c < g1; ++c)
                         {
-                            for (size_t i = 0; i < direct.size(); ++i)
+                            T* target = device_out ? outputs[c].data()
+                                                   : crop->get() + (c - g0) * crop_elems - row_begin * area.width;
+                            for (const auto& copy : copies)
                             {
-                                tasks.emplace_back(c, i);
+                                cuda::cuda_api::instance().memcpy_2d_async(
+                                    target + copy.dst_offset,
+                                    area.width * sizeof(T),
+                                    scratch->get() + (c - g0) * scratch_elems + copy.src_offset,
+                                    copy.src_pitch * sizeof(T),
+                                    copy.row_elems * sizeof(T),
+                                    copy.rows,
+                                    cudaMemcpyDeviceToDevice,
+                                    copy_stream);
                             }
                         }
-                        // Few chunks: each keeps its multi-threaded blosc2 decompression; many: one thread per chunk.
-                        const size_t nthreads = tasks.size() >= std::thread::hardware_concurrency()
-                            ? size_t{1}
-                            : ref.decompression_threads();
+                        if constexpr (!device_out)
+                        {
+                            for (size_t c = g0; c < g1; ++c)
+                            {
+                                cuda::cuda_api::instance().memcpy_async(
+                                    outputs[c].data() + row_begin * area.width,
+                                    crop->get() + (c - g0) * crop_elems,
+                                    crop_elems * sizeof(T),
+                                    cudaMemcpyDeviceToHost,
+                                    copy_stream);
+                            }
+                            cuda::cuda_api::instance().stream_synchronize(copy_stream);
+                        }
+                        continue;
+                    }
+
+                    if constexpr (!device_out)
+                    {
+                        if (host_scratch.size() < scratch_elems * gn)
+                        {
+                            host_scratch = util::default_init_vector<T>(scratch_elems * gn);
+                        }
+                        // Where chunk i of channel c is decoded: its piece of the output (direct) or of the scratch.
+                        const auto destination = [&](const size_t c, const size_t i)
+                        {
+                            const size_t elems = partial_decode[i] ? touched[i].second - touched[i].first
+                                                                   : ref.chunk_elems(window_chunks[i]);
+                            return direct[i] ? outputs[c].subspan(*direct[i], elems)
+                                             : std::span<T>(
+                                                   host_scratch.data() + (c - g0) * scratch_elems + scratch_offsets[i],
+                                                   elems);
+                        };
+                        if (all_gpu)
+                        {
+                            // Full-width rows: gpu chunks decode through the pinned staging, direct ones into the
+                            // output.
+                            std::vector<const cuda::compressed_chunk<T>*> batch;
+                            std::vector<std::span<T>> destinations;
+                            for (size_t c = g0; c < g1; ++c)
+                            {
+                                for (size_t i = 0; i < direct.size(); ++i)
+                                {
+                                    batch.push_back(gpu[c][window_chunks[i]]);
+                                    destinations.push_back(destination(c, i));
+                                }
+                            }
+                            std::visit(
+                                [&](auto& _compressor)
+                                {
+                                    _compressor.decompress_batch(
+                                        std::span<const cuda::compressed_chunk<T>* const>(batch),
+                                        std::span<const std::span<T>>(destinations));
+                                },
+                                *compressor);
+                        }
+                        else
+                        {
+                            std::vector<std::pair<size_t, size_t>> tasks;
+                            for (size_t c = g0; c < g1; ++c)
+                            {
+                                for (size_t i = 0; i < direct.size(); ++i)
+                                {
+                                    tasks.emplace_back(c, i);
+                                }
+                            }
+                            // Few chunks: each keeps its multi-threaded blosc2 decompression; many: one thread per
+                            // chunk.
+                            const size_t nthreads = tasks.size() >= std::thread::hardware_concurrency()
+                                                        ? size_t{1}
+                                                        : ref.decompression_threads();
+                            std::for_each(
+                                std::execution::par,
+                                tasks.begin(),
+                                tasks.end(),
+                                [&](const std::pair<size_t, size_t>& task)
+                                {
+                                    const auto [c, i] = task;
+                                    if (partial_decode[i])
+                                    {
+                                        channels[c]->decode_chunk_range(
+                                            window_chunks[i],
+                                            destination(c, i).data(),
+                                            touched[i].first,
+                                            touched[i].second);
+                                        return;
+                                    }
+                                    channels[c]->decode_chunk(window_chunks[i], destination(c, i), nthreads);
+                                });
+                        }
+                        std::vector<std::pair<size_t, size_t>> jobs;
+                        for (size_t c = g0; c < g1; ++c)
+                        {
+                            for (size_t k = 0; k < copies.size(); ++k)
+                            {
+                                jobs.emplace_back(c, k);
+                            }
+                        }
                         std::for_each(
                             std::execution::par,
-                            tasks.begin(),
-                            tasks.end(),
-                            [&](const std::pair<size_t, size_t>& task)
+                            jobs.begin(),
+                            jobs.end(),
+                            [&](const std::pair<size_t, size_t>& job)
                             {
-                                const auto [c, i] = task;
-                                if (partial_decode[i])
+                                const auto& copy = copies[job.second];
+                                const T* source =
+                                    host_scratch.data() + (job.first - g0) * scratch_elems + copy.src_offset;
+                                T* target = outputs[job.first].data() + copy.dst_offset;
+                                for (size_t row = 0; row < copy.rows; ++row)
                                 {
-                                    channels[c]->decode_chunk_range(
-                                        window_chunks[i], destination(c, i).data(), touched[i].first, touched[i].second
-                                    );
-                                    return;
+                                    std::copy_n(
+                                        source + row * copy.src_pitch,
+                                        copy.row_elems,
+                                        target + row * area.width);
                                 }
-                                channels[c]->decode_chunk(window_chunks[i], destination(c, i), nthreads);
-                            }
-                        );
+                            });
                     }
-                    std::vector<std::pair<size_t, size_t>> jobs;
-                    for (size_t c = g0; c < g1; ++c)
-                    {
-                        for (size_t k = 0; k < copies.size(); ++k)
-                        {
-                            jobs.emplace_back(c, k);
-                        }
-                    }
-                    std::for_each(
-                        std::execution::par,
-                        jobs.begin(),
-                        jobs.end(),
-                        [&](const std::pair<size_t, size_t>& job)
-                        {
-                            const auto& copy = copies[job.second];
-                            const T* source = host_scratch.data() + (job.first - g0) * scratch_elems + copy.src_offset;
-                            T* target = outputs[job.first].data() + copy.dst_offset;
-                            for (size_t row = 0; row < copy.rows; ++row)
-                            {
-                                std::copy_n(source + row * copy.src_pitch, copy.row_elems, target + row * area.width);
-                            }
-                        }
-                    );
-                }
                 }
             }
             if (device_out && !stream)
@@ -2878,7 +2843,8 @@ NAMESPACE_COMPRESSED_IMAGE
         /// \brief Whether this channel is cpu-compressed in a regular (non-lazy) schunk.
         bool is_regular_cpu() const
         {
-            return !enums::is_gpu_codec(m_codec) && !this->tiled() && std::holds_alternative<detail::schunk<T>>(*m_schunk);
+            return !enums::is_gpu_codec(m_codec) && !this->tiled() &&
+                   std::holds_alternative<detail::schunk<T>>(*m_schunk);
         }
 
         /// \brief (chunk index, destination subspan) for every chunk of this channel, in order.
@@ -2901,14 +2867,20 @@ NAMESPACE_COMPRESSED_IMAGE
         /// own context, so any number of chunks can decode concurrently).
         /// `differences_only`: a colour-predicted chunk is left as the differences to its parent (the caller adds the
         /// parent, see `blosc2::detail::colour_backward`).
-        void decompress_cpu_chunk(std::span<T> output, const size_t idx, const size_t nthreads, const bool differences_only = false) const
+        void decompress_cpu_chunk(
+            std::span<T> output,
+            const size_t idx,
+            const size_t nthreads,
+            const bool differences_only = false) const
         {
             const auto& schunk = std::get<detail::schunk<T>>(*m_schunk);
             if (differences_only)
             {
                 const auto* chunk = schunk.cpu_chunk_at(idx);
-                blosc2::decompress(thread_decompression_context(nthreads).decompression_ctx.get(), output,
-                                   std::span<const std::byte>(chunk->data(), chunk->size()));
+                blosc2::decompress(
+                    thread_decompression_context(nthreads).decompression_ctx.get(),
+                    output,
+                    std::span<const std::byte>(chunk->data(), chunk->size()));
                 return;
             }
             schunk.chunk(thread_decompression_context(nthreads).decompression_ctx.get(), output, idx);
@@ -2930,8 +2902,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 context = cpu_compression_context{
                     .compression_ctx = nullptr,
                     .decompression_ctx = blosc2::create_decompression_context(nthreads),
-                    .nthreads = nthreads
-                };
+                    .nthreads = nthreads};
             }
             return *context;
         }
@@ -2951,8 +2922,7 @@ NAMESPACE_COMPRESSED_IMAGE
             const size_t width,
             const size_t height,
             const std::span<T> destination,
-            const enums::reduction method
-        )
+            const enums::reduction method)
         {
             constexpr size_t rows_per_task = 16;
             const size_t out_width = level_size(width, 1);
@@ -2976,10 +2946,8 @@ NAMESPACE_COMPRESSED_IMAGE
                         width,
                         y1 - y0,
                         destination.subspan(out_y0 * out_width, (out_y1 - out_y0) * out_width),
-                        method
-                    );
-                }
-            );
+                        method);
+                });
         }
 
 
@@ -3011,4 +2979,4 @@ NAMESPACE_COMPRESSED_IMAGE
         /// How levels are reduced.
         enums::reduction m_reduction = enums::reduction::box;
     };
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

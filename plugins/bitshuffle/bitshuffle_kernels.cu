@@ -1,6 +1,6 @@
-#include <cuda_runtime.h>
-#include <cuda/std/array>
 #include <cstdint>
+#include <cuda/std/array>
+#include <cuda_runtime.h>
 
 #include "common/segments.cuh"
 
@@ -26,7 +26,7 @@ namespace
     constexpr int s_threads_per_block = s_warps_per_block * 32;
 
     /// Plane words of one block: words[k][w] = plane k of the block's w-th 32-element group.
-    template <typename T>
+    template<typename T>
     using plane_words = cuda::std::array<cuda::std::array<uint32_t, s_warps_per_block>, sizeof(T) * 8>;
 
     // ##########################################################################
@@ -45,11 +45,12 @@ namespace
         }
     }
 
-    template <typename T>
-    __global__ void bitshuffle_forward_kernel(const uint8_t* __restrict__ d_input,
-                                              uint8_t* __restrict__ d_output,
-                                              const plugin::segments segs,
-                                              const size_t first)
+    template<typename T>
+    __global__ void bitshuffle_forward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ plane_words<T> words;
@@ -99,11 +100,12 @@ namespace
         }
     }
 
-    template <typename T>
-    __global__ void bitshuffle_backward_kernel(const uint8_t* __restrict__ d_input,
-                                               uint8_t* __restrict__ d_output,
-                                               const plugin::segments segs,
-                                               const size_t first)
+    template<typename T>
+    __global__ void bitshuffle_backward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first)
     {
         constexpr int bits = sizeof(T) * 8;
         __shared__ plane_words<T> words;
@@ -152,91 +154,112 @@ namespace
     // Launch
     // ##########################################################################
 
-    template <typename T>
-    cudaError_t launch_bitshuffle(const uint8_t* d_input,
-                                  uint8_t* d_output,
-                                  const plugin::segments& segs,
-                                  size_t max_length,
-                                  bool forward,
-                                  cudaStream_t stream)
+    template<typename T>
+    cudaError_t launch_bitshuffle(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        bool forward,
+        cudaStream_t stream)
     {
         const unsigned int blocks = plugin::blocks_for(max_length / sizeof(T) / 32, s_warps_per_block);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            if (forward)
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
             {
-                bitshuffle_forward_kernel<T><<<dim3(blocks, n), s_threads_per_block, 0, stream>>>(
-                    d_input, d_output, segs, first);
-            }
-            else
-            {
-                bitshuffle_backward_kernel<T><<<dim3(blocks, n), s_threads_per_block, 0, stream>>>(
-                    d_input, d_output, segs, first);
-            }
-        });
+                if (forward)
+                {
+                    bitshuffle_forward_kernel<T>
+                        <<<dim3(blocks, n), s_threads_per_block, 0, stream>>>(d_input, d_output, segs, first);
+                }
+                else
+                {
+                    bitshuffle_backward_kernel<T>
+                        <<<dim3(blocks, n), s_threads_per_block, 0, stream>>>(d_input, d_output, segs, first);
+                }
+            });
     }
 
-    cudaError_t run_bitshuffle(const uint8_t* d_input,
-                               uint8_t* d_output,
-                               const plugin::segments& segs,
-                               size_t max_length,
-                               size_t type_size,
-                               bool forward,
-                               cudaStream_t stream)
+    cudaError_t run_bitshuffle(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t type_size,
+        bool forward,
+        cudaStream_t stream)
     {
         switch (type_size)
         {
-        case 1: return launch_bitshuffle<uint8_t>(d_input, d_output, segs, max_length, forward, stream);
-        case 2: return launch_bitshuffle<uint16_t>(d_input, d_output, segs, max_length, forward, stream);
-        case 4: return launch_bitshuffle<uint32_t>(d_input, d_output, segs, max_length, forward, stream);
-        case 8: return launch_bitshuffle<uint64_t>(d_input, d_output, segs, max_length, forward, stream);
-        default: return cudaErrorInvalidValue;
+        case 1:
+            return launch_bitshuffle<uint8_t>(d_input, d_output, segs, max_length, forward, stream);
+        case 2:
+            return launch_bitshuffle<uint16_t>(d_input, d_output, segs, max_length, forward, stream);
+        case 4:
+            return launch_bitshuffle<uint32_t>(d_input, d_output, segs, max_length, forward, stream);
+        case 8:
+            return launch_bitshuffle<uint64_t>(d_input, d_output, segs, max_length, forward, stream);
+        default:
+            return cudaErrorInvalidValue;
         }
     }
 
-}
+} // namespace
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
 
-extern "C" {
-
-/// Every segment of a batch buffer in one launch (see plugin::segments).
-PLUGIN_EXPORT cudaError_t run_bitshuffle_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
+extern "C"
 {
-    (void)span;
-    (void)row_stride;
-    return run_bitshuffle(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                          /*forward=*/true, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments).
+    PLUGIN_EXPORT cudaError_t run_bitshuffle_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_bitshuffle(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            /*forward=*/true,
+            stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_bitshuffle_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)span;
-    (void)row_stride;
-    return run_bitshuffle(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                          /*forward=*/false, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_bitshuffle_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_bitshuffle(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            /*forward=*/false,
+            stream);
+    }
 
 } // extern "C"

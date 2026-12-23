@@ -1,9 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
-#include <atomic>
 
 #include "compressed/cuda/hooks/cuda_hook.h"
 
@@ -24,8 +24,7 @@ public:
                 // Exact high-water mark: every device allocation passes through here, so no sample can miss it.
                 auto& peak = get_peak_bytes_ref();
                 peak.store(std::max(peak.load(std::memory_order_relaxed), total), std::memory_order_relaxed);
-            }
-        );
+            });
 
         api.set_free_callback(
             [](void* ptr)
@@ -38,8 +37,7 @@ public:
                     get_total_bytes().fetch_sub(it->second, std::memory_order_relaxed);
                     map.erase(it);
                 }
-            }
-        );
+            });
     }
 
     static size_t get_bytes_used()

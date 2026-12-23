@@ -1,15 +1,13 @@
 // Include doctest and configure our own main function
 #define DOCTEST_CONFIG_IMPLEMENT
-#include "doctest.h"
-
-
 #include <filesystem>
-#include <vector>
-#include <memory>
 #include <format>
+#include <memory>
 #include <mutex>
+#include <vector>
 
 #include "compressed/detail/scoped_timer.h"
+#include "doctest.h"
 
 struct test_log_reporter : public doctest::ConsoleReporter
 {
@@ -38,7 +36,8 @@ struct test_log_reporter : public doctest::ConsoleReporter
         std::vector<subcase_node> children;
     };
 
-    test_log_reporter(const doctest::ContextOptions& opt) : doctest::ConsoleReporter(opt)
+    test_log_reporter(const doctest::ContextOptions& opt)
+        : doctest::ConsoleReporter(opt)
     {
     }
 
@@ -60,7 +59,8 @@ struct test_log_reporter : public doctest::ConsoleReporter
     void test_case_end(const doctest::CurrentTestCaseStats& in) override
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!tc) return;
+        if (!tc)
+            return;
 
         // Track the root parent test case
         test_durations.push_back({std::string(tc->m_name), in.seconds});
@@ -75,17 +75,18 @@ struct test_log_reporter : public doctest::ConsoleReporter
         if (!in.testCaseSuccess)
         {
             std::string reason = "Assertion failure";
-            if (in.failure_flags & doctest::TestCaseFailureReason::Exception) reason = "Unhandled Exception";
-            else if (in.failure_flags & doctest::TestCaseFailureReason::Crash) reason = "Crash";
+            if (in.failure_flags & doctest::TestCaseFailureReason::Exception)
+                reason = "Unhandled Exception";
+            else if (in.failure_flags & doctest::TestCaseFailureReason::Crash)
+                reason = "Crash";
             else if (in.failure_flags & doctest::TestCaseFailureReason::ShouldHaveFailedButDidnt)
                 reason = "Expected failure missing";
 
-            std::cout
-                << gold << "\n===============================================================================\n"
-                << blue << "[doctest]" << reset << " Failure in test case: " << red << tc->m_name << reset
-                << " | Reason: " << gold << reason << "\n"
-                << "===============================================================================\n" << reset
-                << std::endl;
+            std::cout << gold << "\n===============================================================================\n"
+                      << blue << "[doctest]" << reset << " Failure in test case: " << red << tc->m_name << reset
+                      << " | Reason: " << gold << reason << "\n"
+                      << "===============================================================================\n"
+                      << reset << std::endl;
         }
         else
         {
@@ -103,7 +104,8 @@ struct test_log_reporter : public doctest::ConsoleReporter
 
             std::string left_side = std::format("[doctest] {}", display_name);
             int fill_dots = column_width - static_cast<int>(left_side.length() + right_side_plain.length());
-            if (fill_dots < 3) fill_dots = 3;
+            if (fill_dots < 3)
+                fill_dots = 3;
 
             std::cout << left_side << dim_dot << std::string(fill_dots, '.') << reset << right_side << std::endl;
         }
@@ -127,8 +129,7 @@ struct test_log_reporter : public doctest::ConsoleReporter
                 auto it = std::find_if(
                     current_level->begin(),
                     current_level->end(),
-                    [&name](const subcase_node& node) { return node.name == name; }
-                );
+                    [&name](const subcase_node& node) { return node.name == name; });
 
                 if (it == current_level->end())
                 {
@@ -167,7 +168,8 @@ struct test_log_reporter : public doctest::ConsoleReporter
     void subcase_end() override
     {
         auto end_time = std::chrono::high_resolution_clock::now();
-        if (active_subcase_stack.empty()) return;
+        if (active_subcase_stack.empty())
+            return;
 
         auto top = active_subcase_stack.back();
         active_subcase_stack.pop_back();
@@ -183,7 +185,8 @@ struct test_log_reporter : public doctest::ConsoleReporter
 
     void log_assert(const doctest::AssertData& in) override
     {
-        if (!in.m_failed) return;
+        if (!in.m_failed)
+            return;
 
         std::lock_guard<std::mutex> lock(mutex);
         constexpr const char* red = "\033[31m";
@@ -191,17 +194,18 @@ struct test_log_reporter : public doctest::ConsoleReporter
         constexpr const char* reset = "\033[0m";
 
         std::cout << "\n"
-            << red << "  `-- ASSERTION FAILURE:\n" << reset
-            << "      " << gold << "File:   " << reset << in.m_file << ":" << in.m_line << "\n"
-            << "      " << gold << "Expr:   " << reset << in.m_expr << "\n"
-            << "      " << gold << "Decomp: " << red << in.m_decomp << reset << "\n"
-            << std::endl;
+                  << red << "  `-- ASSERTION FAILURE:\n"
+                  << reset << "      " << gold << "File:   " << reset << in.m_file << ":" << in.m_line << "\n"
+                  << "      " << gold << "Expr:   " << reset << in.m_expr << "\n"
+                  << "      " << gold << "Decomp: " << red << in.m_decomp << reset << "\n"
+                  << std::endl;
     }
 
     void test_run_end(const doctest::TestRunStats& /*in*/) override
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (test_durations.empty()) return;
+        if (test_durations.empty())
+            return;
 
         constexpr const char* gold = "\033[33m";
         constexpr const char* reset = "\033[0m";
@@ -209,8 +213,7 @@ struct test_log_reporter : public doctest::ConsoleReporter
         std::sort(
             test_durations.begin(),
             test_durations.end(),
-            [](const auto& a, const auto& b) { return a.second > b.second; }
-        );
+            [](const auto& a, const auto& b) { return a.second > b.second; });
 
         std::cout << "\n" << gold << "Slowest test paths & subcases (Top 10):" << reset << "\n";
 
@@ -226,25 +229,15 @@ struct test_log_reporter : public doctest::ConsoleReporter
         std::cout << std::endl;
     }
 
-    void report_query(const doctest::QueryData&) override
-    {
-    }
+    void report_query(const doctest::QueryData&) override {}
 
-    void test_run_start() override
-    {
-    }
+    void test_run_start() override {}
 
-    void test_case_exception(const doctest::TestCaseException&) override
-    {
-    }
+    void test_case_exception(const doctest::TestCaseException&) override {}
 
-    void log_message(const doctest::MessageData&) override
-    {
-    }
+    void log_message(const doctest::MessageData&) override {}
 
-    void test_case_skipped(const doctest::TestCaseData&) override
-    {
-    }
+    void test_case_skipped(const doctest::TestCaseData&) override {}
 
 private:
     struct subcase_timing
@@ -300,7 +293,8 @@ private:
 
             std::string left_side = std::format("          {}{}{}", prefix, branch, display_name);
             int fill_dots = column_width - static_cast<int>(left_side.length() + right_side_plain.length());
-            if (fill_dots < 3) fill_dots = 3;
+            if (fill_dots < 3)
+                fill_dots = 3;
 
             std::cout << left_side << dim_dot << std::string(fill_dots, '.') << reset << right_side << std::endl;
 
@@ -316,28 +310,38 @@ private:
     {
         if (fixed_width)
         {
-            if (seconds < 0.001) return std::format("{:>8}", "<1ms");
-            if (seconds < 1.0) return std::format("{:>6.1f}ms", seconds * 1000.0);
+            if (seconds < 0.001)
+                return std::format("{:>8}", "<1ms");
+            if (seconds < 1.0)
+                return std::format("{:>6.1f}ms", seconds * 1000.0);
             return std::format("{:>6.2f}s ", seconds);
         }
-        if (seconds < 0.001) return "(<1ms)";
-        if (seconds < 1.0) return std::format("({:.1f}ms)", seconds * 1000.0);
+        if (seconds < 0.001)
+            return "(<1ms)";
+        if (seconds < 1.0)
+            return std::format("({:.1f}ms)", seconds * 1000.0);
         return std::format("({:.2f}s)", seconds);
     }
 
     static std::string get_duration_color(const double seconds)
     {
-        if (seconds < 0.010) return "\033[90m"; // Dim Grey (<10ms)
-        if (seconds < 0.250) return "\033[32m"; // Clean Green (<250ms)
-        if (seconds < 1.000) return "\033[0m"; // Standard Text (<1s)
-        if (seconds < 3.000) return "\033[33m"; // Warning Yellow (<3s)
-        return "\033[1;31m"; // Bold Panic Red (>=3s)
+        if (seconds < 0.010)
+            return "\033[90m"; // Dim Grey (<10ms)
+        if (seconds < 0.250)
+            return "\033[32m"; // Clean Green (<250ms)
+        if (seconds < 1.000)
+            return "\033[0m"; // Standard Text (<1s)
+        if (seconds < 3.000)
+            return "\033[33m"; // Warning Yellow (<3s)
+        return "\033[1;31m";   // Bold Panic Red (>=3s)
     }
 
     static std::string truncate_string(const std::string& str, size_t max_len)
     {
-        if (str.length() <= max_len) return str;
-        if (max_len <= 3) return "...";
+        if (str.length() <= max_len)
+            return str;
+        if (max_len <= 3)
+            return "...";
         return str.substr(0, max_len - 3) + "...";
     }
 };

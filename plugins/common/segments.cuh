@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cuda_runtime.h>
 #include <cstddef>
 #include <cstdint>
+#include <cuda_runtime.h>
 
 // ##########################################################################
 // Segments (shared by the filter plugins)
@@ -61,7 +61,7 @@ namespace plugin
 
     /// \brief Call `launch(first, n)` for consecutive slices of at most s_max_grid_y segments; stops at the first
     /// error. `launch` enqueues one kernel with grid.y == n whose segment index is first + blockIdx.y.
-    template <typename Launch>
+    template<typename Launch>
     cudaError_t for_each_slice(const size_t count, Launch&& launch)
     {
         for (size_t first = 0; first < count; first += s_max_grid_y)
@@ -84,10 +84,11 @@ namespace plugin
     }
 
     /// \brief Copy every segment unchanged (a filter whose transform is the identity for this layout).
-    static __global__ void copy_kernel(const uint8_t* __restrict__ input,
-                                       uint8_t* __restrict__ output,
-                                       const segments segs,
-                                       const size_t first)
+    static __global__ void copy_kernel(
+        const uint8_t* __restrict__ input,
+        uint8_t* __restrict__ output,
+        const segments segs,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -97,19 +98,26 @@ namespace plugin
         }
     }
 
-    inline cudaError_t copy_segments(const uint8_t* input,
-                                     uint8_t* output,
-                                     const segments& segs,
-                                     const size_t max_length,
-                                     cudaStream_t stream)
+    inline cudaError_t copy_segments(
+        const uint8_t* input,
+        uint8_t* output,
+        const segments& segs,
+        const size_t max_length,
+        cudaStream_t stream)
     {
         constexpr size_t threads = 256;
-        return for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            copy_kernel<<<dim3(blocks_for(max_length, threads), n), threads, 0, stream>>>(input, output, segs, first);
-        });
+        return for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
+            {
+                copy_kernel<<<dim3(blocks_for(max_length, threads), n), threads, 0, stream>>>(
+                    input,
+                    output,
+                    segs,
+                    first);
+            });
     }
-}
+} // namespace plugin
 
 #if defined(_WIN32)
 #define PLUGIN_EXPORT __declspec(dllexport)

@@ -30,11 +30,10 @@
 #endif
 #endif
 
-#include "compressed/macros.h"
 #include "compressed/blosc2/detail/format.h"
+#include "compressed/macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
@@ -55,25 +54,25 @@ NAMESPACE_COMPRESSED_IMAGE
 
         namespace detail
         {
-            template <typename U>
+            template<typename U>
             constexpr U sign_bit = static_cast<U>(static_cast<U>(1) << (sizeof(U) * 8 - 1));
 
             /// IEEE-754 order map: negative -> flip all bits, positive -> set the sign bit.
-            template <typename U>
+            template<typename U>
             inline U fmap_forward(const U x)
             {
                 const U negative = static_cast<U>(static_cast<U>(0) - static_cast<U>(x >> (sizeof(U) * 8 - 1)));
                 return static_cast<U>(x ^ static_cast<U>(negative | sign_bit<U>));
             }
 
-            template <typename U>
+            template<typename U>
             inline U fmap_backward(const U m)
             {
                 const U positive = static_cast<U>(static_cast<U>(m >> (sizeof(U) * 8 - 1)) - 1);
                 return static_cast<U>(m ^ static_cast<U>(positive | sign_bit<U>));
             }
 
-            template <typename U, bool Fmap>
+            template<typename U, bool Fmap>
             inline U map_value(const U x)
             {
                 if constexpr (Fmap)
@@ -86,7 +85,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            template <typename U, bool Fmap>
+            template<typename U, bool Fmap>
             inline U unmap_value(const U m)
             {
                 if constexpr (Fmap)
@@ -134,7 +133,7 @@ NAMESPACE_COMPRESSED_IMAGE
 #endif
             }
 
-            template <typename U, bool Signmag>
+            template<typename U, bool Signmag>
             inline U fold(const U r)
             {
                 const U negative = static_cast<U>(static_cast<U>(0) - static_cast<U>(r >> (sizeof(U) * 8 - 1)));
@@ -149,7 +148,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            template <typename U, bool Signmag>
+            template<typename U, bool Signmag>
             inline U unfold(const U u)
             {
                 const U negative = static_cast<U>(static_cast<U>(0) - static_cast<U>(u & 1));
@@ -168,19 +167,40 @@ NAMESPACE_COMPRESSED_IMAGE
 
 #if defined(COMPRESSED_RESIDUAL_SSE2)
             /// SSE2 lane ops for 16- and 32-bit elements (8 / 4 per vector).
-            template <typename U>
+            template<typename U>
             struct sse2_lanes;
 
-            template <>
+            template<>
             struct sse2_lanes<uint16_t>
             {
-                static __m128i add(__m128i a, __m128i b) { return _mm_add_epi16(a, b); }
-                static __m128i sub(__m128i a, __m128i b) { return _mm_sub_epi16(a, b); }
-                static __m128i srl(__m128i a, int n) { return _mm_srli_epi16(a, n); }
-                static __m128i sra_sign(__m128i a) { return _mm_srai_epi16(a, 15); }
-                static __m128i sll1(__m128i a) { return _mm_slli_epi16(a, 1); }
-                static __m128i eq(__m128i a, __m128i b) { return _mm_cmpeq_epi16(a, b); }
-                static __m128i set1(uint16_t v) { return _mm_set1_epi16(static_cast<short>(v)); }
+                static __m128i add(__m128i a, __m128i b)
+                {
+                    return _mm_add_epi16(a, b);
+                }
+                static __m128i sub(__m128i a, __m128i b)
+                {
+                    return _mm_sub_epi16(a, b);
+                }
+                static __m128i srl(__m128i a, int n)
+                {
+                    return _mm_srli_epi16(a, n);
+                }
+                static __m128i sra_sign(__m128i a)
+                {
+                    return _mm_srai_epi16(a, 15);
+                }
+                static __m128i sll1(__m128i a)
+                {
+                    return _mm_slli_epi16(a, 1);
+                }
+                static __m128i eq(__m128i a, __m128i b)
+                {
+                    return _mm_cmpeq_epi16(a, b);
+                }
+                static __m128i set1(uint16_t v)
+                {
+                    return _mm_set1_epi16(static_cast<short>(v));
+                }
                 /// Inclusive prefix sum inside the vector.
                 static __m128i scan(__m128i r)
                 {
@@ -196,16 +216,37 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             };
 
-            template <>
+            template<>
             struct sse2_lanes<uint32_t>
             {
-                static __m128i add(__m128i a, __m128i b) { return _mm_add_epi32(a, b); }
-                static __m128i sub(__m128i a, __m128i b) { return _mm_sub_epi32(a, b); }
-                static __m128i srl(__m128i a, int n) { return _mm_srli_epi32(a, n); }
-                static __m128i sra_sign(__m128i a) { return _mm_srai_epi32(a, 31); }
-                static __m128i sll1(__m128i a) { return _mm_slli_epi32(a, 1); }
-                static __m128i eq(__m128i a, __m128i b) { return _mm_cmpeq_epi32(a, b); }
-                static __m128i set1(uint32_t v) { return _mm_set1_epi32(static_cast<int>(v)); }
+                static __m128i add(__m128i a, __m128i b)
+                {
+                    return _mm_add_epi32(a, b);
+                }
+                static __m128i sub(__m128i a, __m128i b)
+                {
+                    return _mm_sub_epi32(a, b);
+                }
+                static __m128i srl(__m128i a, int n)
+                {
+                    return _mm_srli_epi32(a, n);
+                }
+                static __m128i sra_sign(__m128i a)
+                {
+                    return _mm_srai_epi32(a, 31);
+                }
+                static __m128i sll1(__m128i a)
+                {
+                    return _mm_slli_epi32(a, 1);
+                }
+                static __m128i eq(__m128i a, __m128i b)
+                {
+                    return _mm_cmpeq_epi32(a, b);
+                }
+                static __m128i set1(uint32_t v)
+                {
+                    return _mm_set1_epi32(static_cast<int>(v));
+                }
                 static __m128i scan(__m128i r)
                 {
                     r = _mm_add_epi32(r, _mm_slli_si128(r, 4));
@@ -218,7 +259,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// The vector versions of fmap / fold / unfold above, bit for bit.
-            template <typename U, bool Fmap, bool Signmag>
+            template<typename U, bool Fmap, bool Signmag>
             struct sse2_residual
             {
                 using L = sse2_lanes<U>;
@@ -281,7 +322,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 #endif
 
-            template <typename U, bool Fmap, bool Signmag>
+            template<typename U, bool Fmap, bool Signmag>
             void residual_forward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
                 const size_t n = length / sizeof(U);
@@ -323,7 +364,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::memcpy(dest + n * sizeof(U), src + n * sizeof(U), length - n * sizeof(U));
             }
 
-            template <typename U, bool Fmap, bool Signmag>
+            template<typename U, bool Fmap, bool Signmag>
             void residual_backward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
                 const size_t n = length / sizeof(U);
@@ -376,7 +417,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             constexpr size_t s_plane_group = 32;
 
-            template <typename U>
+            template<typename U>
             void to_planes_scalar(const U* r, uint8_t* dest, const size_t first, const size_t n_main)
             {
                 const size_t row = n_main / 8;
@@ -394,7 +435,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
             }
 
-            template <typename U>
+            template<typename U>
             void from_planes_scalar(const uint8_t* src, U* r, const size_t first, const size_t n_main)
             {
                 const size_t row = n_main / 8;
@@ -417,7 +458,7 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// The scalar bit-plane pipeline (any cpu, any typesize): residuals into a scratch block, then planes.
-            template <typename U, bool Fmap, bool Signmag, bool Delta>
+            template<typename U, bool Fmap, bool Signmag, bool Delta>
             void planes_forward_scalar(const uint8_t* src, uint8_t* dest, const size_t length)
             {
                 const size_t n_main = length / sizeof(U) / s_plane_group * s_plane_group;
@@ -436,11 +477,14 @@ NAMESPACE_COMPRESSED_IMAGE
                     }
                     residual_forward<U, Fmap, Signmag>(src, scratch.data(), length);
                     to_planes_scalar(reinterpret_cast<const U*>(scratch.data()), dest, 0, n_main);
-                    std::memcpy(dest + n_main * sizeof(U), scratch.data() + n_main * sizeof(U), length - n_main * sizeof(U));
+                    std::memcpy(
+                        dest + n_main * sizeof(U),
+                        scratch.data() + n_main * sizeof(U),
+                        length - n_main * sizeof(U));
                 }
             }
 
-            template <typename U, bool Fmap, bool Signmag, bool Delta>
+            template<typename U, bool Fmap, bool Signmag, bool Delta>
             void planes_backward_scalar(const uint8_t* src, uint8_t* dest, const size_t length)
             {
                 const size_t n_main = length / sizeof(U) / s_plane_group * s_plane_group;
@@ -454,19 +498,30 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Runs `run.template operator()<U, Fmap, Signmag>()` for the `residual` meta bytes `residual_meta` writes
             /// (typesize 1, 2 or 4; fmap with 2 and 4); false for any other.
-            template <typename Run>
+            template<typename Run>
             bool meta_dispatch(const uint8_t meta, Run&& run)
             {
                 switch (meta & (0x0f | s_residual_fmap | s_residual_signmag))
                 {
-                case 1: run.template operator()<uint8_t, false, false>(); return true;
-                case 2 | s_residual_signmag: run.template operator()<uint16_t, false, true>(); return true;
-                case 4 | s_residual_signmag: run.template operator()<uint32_t, false, true>(); return true;
-                case 2 | s_residual_fmap: run.template operator()<uint16_t, true, false>(); return true;
-                case 4 | s_residual_fmap | s_residual_signmag: run.template operator()<uint32_t, true, true>(); return true;
-                default: return false;
+                case 1:
+                    run.template operator()<uint8_t, false, false>();
+                    return true;
+                case 2 | s_residual_signmag:
+                    run.template operator()<uint16_t, false, true>();
+                    return true;
+                case 4 | s_residual_signmag:
+                    run.template operator()<uint32_t, false, true>();
+                    return true;
+                case 2 | s_residual_fmap:
+                    run.template operator()<uint16_t, true, false>();
+                    return true;
+                case 4 | s_residual_fmap | s_residual_signmag:
+                    run.template operator()<uint32_t, true, true>();
+                    return true;
+                default:
+                    return false;
                 }
             }
         } // namespace detail
     } // namespace blosc2
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

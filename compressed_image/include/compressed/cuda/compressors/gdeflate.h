@@ -1,15 +1,13 @@
 #pragma once
 
-#include "compressed/macros.h"
-
-#include "compressed/cuda/hooks/nvcomp_hook.h"
 #include "compressed/cuda/compressors/base.h"
 #include "compressed/cuda/compressors/detail/util.h"
+#include "compressed/cuda/hooks/nvcomp_hook.h"
+#include "compressed/macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE::cuda
+namespace NAMESPACE_COMPRESSED_IMAGE::cuda
 {
-    template <typename T>
+    template<typename T>
     struct gdeflate_compressor final : public detail::compressor<T>
     {
         [[nodiscard]] NAMESPACE_COMPRESSED_IMAGE::enums::codec codec() const noexcept override
@@ -33,7 +31,8 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
             return nvcompGdeflateCompressionMaxAllowedChunkSize;
         };
 
-        /// gdeflate's scratch is ~0.19 MB per 32 KB block (~390 MB per 64 MB batch): 6.9 GB/s vs 5.4 at 16 MB; 128 MB adds ~3% for ~1.2 GB more.
+        /// gdeflate's scratch is ~0.19 MB per 32 KB block (~390 MB per 64 MB batch): 6.9 GB/s vs 5.4 at 16 MB; 128 MB
+        /// adds ~3% for ~1.2 GB more.
         [[nodiscard]] size_t batch_bytes(size_t /*block_size*/) const noexcept override
         {
             return size_t{64} << 20;
@@ -43,8 +42,7 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
         size_t get_temp_bytes(
             size_t block_size,
             size_t num_blocks,
-            std::variant<compression_options, decompression_options> options
-        ) const override
+            std::variant<compression_options, decompression_options> options) const override
         {
             _COMPRESSED_PROFILE_FUNCTION();
             if (std::holds_alternative<compression_options>(options))
@@ -55,17 +53,15 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
                     block_size,
                     std::get<nvcompBatchedGdeflateCompressOpts_t>(std::get<compression_options>(options)),
                     &temp_bytes,
-                    block_size * num_blocks
-                );
+                    block_size * num_blocks);
 
                 if (status != nvcompStatus_t::nvcompSuccess)
                 {
                     throw std::runtime_error(
                         std::format(
-                            "gdeflate: Unable to retrieve the scratch bytes required for compression due to nvcomp error: '{}'",
-                            util::status_t_to_string(status)
-                        )
-                    );
+                            "gdeflate: Unable to retrieve the scratch bytes required for compression due to nvcomp "
+                            "error: '{}'",
+                            util::status_t_to_string(status)));
                 }
 
                 return temp_bytes;
@@ -77,17 +73,15 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
                 block_size,
                 std::get<nvcompBatchedGdeflateDecompressOpts_t>(std::get<decompression_options>(options)),
                 &temp_bytes,
-                block_size * num_blocks
-            );
+                block_size * num_blocks);
 
             if (status != nvcompStatus_t::nvcompSuccess)
             {
                 throw std::runtime_error(
                     std::format(
-                        "gdeflate: Unable to retrieve the scratch bytes required for decompression due to nvcomp error: '{}'",
-                        util::status_t_to_string(status)
-                    )
-                );
+                        "gdeflate: Unable to retrieve the scratch bytes required for decompression due to nvcomp "
+                        "error: '{}'",
+                        util::status_t_to_string(status)));
             }
 
             return temp_bytes;
@@ -101,17 +95,15 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
             const auto status = nvcomp_api::instance().GdeflateCompressGetMaxOutputChunkSize(
                 block_size,
                 std::get<nvcompBatchedGdeflateCompressOpts_t>(options),
-                &max_bytes
-            );
+                &max_bytes);
 
             if (status != nvcompStatus_t::nvcompSuccess)
             {
                 throw std::runtime_error(
                     std::format(
-                        "gdeflate: Unable to retrieve the maximum compressed size for a block due to nvcomp error: '{}'",
-                        util::status_t_to_string(status)
-                    )
-                );
+                        "gdeflate: Unable to retrieve the maximum compressed size for a block due to nvcomp error: "
+                        "'{}'",
+                        util::status_t_to_string(status)));
             }
 
             return max_bytes;
@@ -127,8 +119,7 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
             cuda_device_buffer_async<void*>& compressed_block_ptrs,
             cuda_device_buffer_async<size_t>& compressed_block_sizes,
             cuda_device_buffer_async<nvcompStatus_t>& block_statuses,
-            const compression_options& options
-        ) const override
+            const compression_options& options) const override
         {
             _COMPRESSED_PROFILE_FUNCTION();
             const auto status = nvcomp_api::instance().GdeflateCompressAsync(
@@ -142,17 +133,14 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
                 compressed_block_sizes.get(),
                 std::get<nvcompBatchedGdeflateCompressOpts_t>(options),
                 block_statuses.get(),
-                cudaStreamPerThread
-            );
+                cudaStreamPerThread);
 
             if (status != nvcompStatus_t::nvcompSuccess)
             {
                 throw std::runtime_error(
                     std::format(
                         "gdeflate: nvcompBatchedGdeflateCompressAsync failed to launch due to nvcomp error: '{}'",
-                        util::status_t_to_string(status)
-                    )
-                );
+                        util::status_t_to_string(status)));
             }
         };
 
@@ -164,8 +152,7 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
             cuda_device_buffer_async<void*>& uncompressed_block_ptrs,
             cuda_device_buffer_async<size_t>& uncompressed_block_sizes,
             cuda_device_buffer_async<nvcompStatus_t>& block_statuses,
-            const decompression_options& options
-        ) const override
+            const decompression_options& options) const override
         {
             _COMPRESSED_PROFILE_FUNCTION();
             auto block_sizes_out = cuda::make_device_buffer_async<size_t>(num_blocks);
@@ -181,18 +168,15 @@ NAMESPACE_COMPRESSED_IMAGE::cuda
                 uncompressed_block_ptrs.get(),
                 std::get<nvcompBatchedGdeflateDecompressOpts_t>(options),
                 block_statuses.get(),
-                cudaStreamPerThread
-            );
+                cudaStreamPerThread);
 
             if (status != nvcompStatus_t::nvcompSuccess)
             {
                 throw std::runtime_error(
                     std::format(
                         "gdeflate: nvcompBatchedGdeflateDecompressAsync failed to launch due to nvcomp error: '{}'",
-                        util::status_t_to_string(status)
-                    )
-                );
+                        util::status_t_to_string(status)));
             }
         }
     };
-} // namespace NAMESPACE_COMPRESSED_IMAGE:cuda
+} // namespace NAMESPACE_COMPRESSED_IMAGE::cuda

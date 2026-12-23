@@ -6,22 +6,24 @@ The per-chunk pipeline choice of adaptive cpu contexts (`compress_bytes`): size 
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <utility>
-
-#include "compressed/macros.h"
-#include "compressed/blosc2/detail/format.h"
-#include "compressed/blosc2/kernels/residual.h"
-#include "compressed/blosc2/kernels/predict.h"
 
 #include "blosc2.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+#include "compressed/blosc2/detail/format.h"
+#include "compressed/blosc2/kernels/predict.h"
+#include "compressed/blosc2/kernels/residual.h"
+#include "compressed/enums.h"
+#include "compressed/macros.h"
+
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
@@ -38,7 +40,7 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// Elements equal to their left neighbour, and elements compared, over the first `nbytes` at `src`.
-            template <typename U>
+            template<typename U>
             std::pair<size_t, size_t> equal_left(const std::byte* src, const size_t nbytes)
             {
                 const size_t count = nbytes / sizeof(U);
@@ -56,13 +58,17 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// Whether byte shuffle beats the residual pipeline on a chunk: piecewise-constant data (ids, masks, alpha,
-            /// cryptomatte), seen as the share of elements equal to their left neighbour in the first 4 KB of 1 block in
-            /// 4 (up to 8). Tuned per typesize on the corpus (512-2048 mosaics and Blue/Monza full frames, every cpu
-            /// codec) against compressing each chunk both ways: within 0.6% of that oracle in total bytes for lz4, lz4hc
-            /// and zstd (2-4% on the small, AOV-heavy Opel mosaics; blosclz loses up to 18% on noisy floats). A trial
-            /// compression of sample blocks was as accurate but cost +41% construct time on small images.
-            inline bool prefer_shuffle(const std::byte* src, const size_t nbytes, const size_t block, const size_t typesize,
-                                       const int compcode)
+            /// cryptomatte), seen as the share of elements equal to their left neighbour in the first 4 KB of 1 block
+            /// in 4 (up to 8). Tuned per typesize on the corpus (512-2048 mosaics and Blue/Monza full frames, every cpu
+            /// codec) against compressing each chunk both ways: within 0.6% of that oracle in total bytes for lz4,
+            /// lz4hc and zstd (2-4% on the small, AOV-heavy Opel mosaics; blosclz loses up to 18% on noisy floats). A
+            /// trial compression of sample blocks was as accurate but cost +41% construct time on small images.
+            inline bool prefer_shuffle(
+                const std::byte* src,
+                const size_t nbytes,
+                const size_t block,
+                const size_t typesize,
+                const int compcode)
             {
                 constexpr size_t sample = 4096;
                 const size_t blocks = nbytes / block;
@@ -74,19 +80,20 @@ NAMESPACE_COMPRESSED_IMAGE
                     const size_t index = count == 1 ? blocks / 2 : i * (blocks - 1) / (count - 1);
                     const std::byte* at = src + index * block;
                     const size_t bytes = std::min(sample, block);
-                    const auto [e, n] = typesize == 1 ? equal_left<uint8_t>(at, bytes)
-                                      : typesize == 2 ? equal_left<uint16_t>(at, bytes)
-                                      : typesize == 4 ? equal_left<uint32_t>(at, bytes)
-                                                      : equal_left<uint64_t>(at, bytes);
+                    const auto [e, n] = typesize == 1   ? equal_left<uint8_t>(at, bytes)
+                                        : typesize == 2 ? equal_left<uint16_t>(at, bytes)
+                                        : typesize == 4 ? equal_left<uint32_t>(at, bytes)
+                                                        : equal_left<uint64_t>(at, bytes);
                     equal += e;
                     total += n;
                 }
                 // Share of equal neighbours (per mille) from which byte shuffle wins: 975 for 1-byte, 955 for 2-byte
                 // (915 with lz4, which gains more from shuffle on half-flat beauty), 935 for 4-byte elements; 915 for
                 // 8-byte is extrapolated, not measured.
-                const size_t threshold = typesize == 1 ? 975
-                                       : typesize == 2 ? (compcode == BLOSC_LZ4 ? 915 : 955)
-                                       : typesize == 4 ? 935 : 915;
+                const size_t threshold = typesize == 1   ? 975
+                                         : typesize == 2 ? (compcode == BLOSC_LZ4 ? 915 : 955)
+                                         : typesize == 4 ? 935
+                                                         : 915;
                 return total > 0 && equal * 1000 >= threshold * total;
             }
 
@@ -107,7 +114,7 @@ NAMESPACE_COMPRESSED_IMAGE
             /// Bit-plane statistics of sample values: per-bit set counts (zstd's entropy estimate) and the number of
             /// non-zero plane bytes, i.e. per group of 8 consecutive values the set bits of their OR (the lz codecs,
             /// which only drop all-zero plane bytes).
-            template <typename U>
+            template<typename U>
             struct plane_stats
             {
                 std::array<uint32_t, sizeof(U) * 8> ones{};
@@ -181,7 +188,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Whether the float bit pattern `bits` is a level k * float(1 / N) of an integer image read as float (how
             /// OpenImageIO converts; half: rounded to half), the test of the gpu q heads (`is_quantized`).
-            template <typename U, uint32_t N>
+            template<typename U, uint32_t N>
             bool is_level(const U bits)
             {
                 float f = 0.0f;
@@ -199,7 +206,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     return false;
                 }
-                const float level = static_cast<float>(std::lrint(static_cast<double>(f) * N)) * (1.0f / static_cast<float>(N));
+                const float level =
+                    static_cast<float>(std::lrint(static_cast<double>(f) * N)) * (1.0f / static_cast<float>(N));
                 if constexpr (sizeof(U) == 2)
                 {
                     return Imath::half(level).bits() == bits;
@@ -211,24 +219,25 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// How much smaller (estimated) MED / Bayer residuals must be than the other pipelines' to be picked: their
-            /// extra pass costs ~0.3 ms to encode and ~0.1 ms to decode per MB, about as much as lz4 / zstd themselves on
-            /// small chunks. 10% kept CG and photo_exr within 5% of the 1D pipeline's time (the 46 mosaics of Dec 2026)
-            /// at -1..-3 pt ratio there; photos, camera raw and cryo-EM keep their gains (photo_lin16's +5% goes).
+            /// extra pass costs ~0.3 ms to encode and ~0.1 ms to decode per MB, about as much as lz4 / zstd themselves
+            /// on small chunks. 10% kept CG and photo_exr within 5% of the 1D pipeline's time (the 46 mosaics of Dec
+            /// 2026) at -1..-3 pt ratio there; photos, camera raw and cryo-EM keep their gains (photo_lin16's +5%
+            /// goes).
             constexpr double s_predict_margin = 1.10;
 
             /// \brief Pick the pipeline of a chunk of `n` elements (rows of `width`, 0 unknown) from 8 samples of 1 KB,
             /// for chunks `prefer_shuffle` leaves to the bit-plane pipelines.
             ///
-            /// The cheapest of left delta, raw values, MED and Bayer MED (and byte shuffle for blosclz) by an estimate of
-            /// the compressed size: for zstd the binary entropies of the bit planes, for the lz codecs, which have no
-            /// entropy stage, the non-zero plane bytes (byte shuffle: the byte lanes of 8-value groups that differ from
-            /// the value before anywhere); 2D picks need `s_predict_margin`. Tuned on the 1024 mosaics of the Dec 2026
-            /// corpus (CG renders and AOVs, photos, camera raw, cryo-EM) against compressing every chunk all five ways.
-            /// Byte shuffle by this estimate for zstd / lz4 cost up to +75% compress time (zstd on shuffled alpha) for
-            /// +4% ratio, so they keep the equal-neighbour rule; zstd on floats also weighs shuffle + bytedelta (the
-            /// previous default) by the order-0 entropy of the byte lanes' deltas: noisy float chunks, whose carries
-            /// spread over every bit plane, lost up to 8% to it.
-            template <typename U, bool Fmap, bool Signmag>
+            /// The cheapest of left delta, raw values, MED and Bayer MED (and byte shuffle for blosclz) by an estimate
+            /// of the compressed size: for zstd the binary entropies of the bit planes, for the lz codecs, which have
+            /// no entropy stage, the non-zero plane bytes (byte shuffle: the byte lanes of 8-value groups that differ
+            /// from the value before anywhere); 2D picks need `s_predict_margin`. Tuned on the 1024 mosaics of the Dec
+            /// 2026 corpus (CG renders and AOVs, photos, camera raw, cryo-EM) against compressing every chunk all five
+            /// ways. Byte shuffle by this estimate for zstd / lz4 cost up to +75% compress time (zstd on shuffled
+            /// alpha) for +4% ratio, so they keep the equal-neighbour rule; zstd on floats also weighs shuffle +
+            /// bytedelta (the previous default) by the order-0 entropy of the byte lanes' deltas: noisy float chunks,
+            /// whose carries spread over every bit plane, lost up to 8% to it.
+            template<typename U, bool Fmap, bool Signmag>
             chunk_filter choose_filter(const std::byte* src, const size_t n, const size_t width, const int compcode)
             {
                 constexpr size_t samples = 8;
@@ -294,8 +303,10 @@ NAMESPACE_COMPRESSED_IMAGE
                         if (two_d)
                         {
                             const size_t strip_row = row % s_predict_strip_rows;
-                            p1[k] = fold<U, Signmag>(static_cast<U>(m(i) - predict_at<U, 1>(m, i, width, strip_row, c)));
-                            p2[k] = fold<U, Signmag>(static_cast<U>(m(i) - predict_at<U, 2>(m, i, width, strip_row, c)));
+                            p1[k] =
+                                fold<U, Signmag>(static_cast<U>(m(i) - predict_at<U, 1>(m, i, width, strip_row, c)));
+                            p2[k] =
+                                fold<U, Signmag>(static_cast<U>(m(i) - predict_at<U, 2>(m, i, width, strip_row, c)));
                             if (++c == width)
                             {
                                 c = 0;
@@ -329,14 +340,20 @@ NAMESPACE_COMPRESSED_IMAGE
                 }
                 // Weights from the tuning above: byte shuffle's estimate is on another scale (and blosclz takes it more
                 // often), raw planes get a small bonus (no carries between planes), blosclz never takes Bayer MED.
-                const auto cost = [entropy](const plane_stats<U>& stats) { return entropy ? stats.entropy() : stats.lz_cost(); };
+                const auto cost = [entropy](const plane_stats<U>& stats)
+                { return entropy ? stats.entropy() : stats.lz_cost(); };
                 const double raw_weight = entropy ? 0.95 : compcode == BLOSC_BLOSCLZ ? 1.0 : 0.9;
                 std::array<std::pair<double, chunk_filter>, 5> candidates{{
                     {cost(res), chunk_filter::residual},
                     {cost(raw) * raw_weight, chunk_filter::raw},
-                    {lanes ? shuffle * 6.0 : lane_entropy ? shuffle : std::numeric_limits<double>::max(), chunk_filter::shuffle},
+                    {lanes          ? shuffle * 6.0
+                     : lane_entropy ? shuffle
+                                    : std::numeric_limits<double>::max(),
+                     chunk_filter::shuffle},
                     {two_d ? cost(med) * s_predict_margin : std::numeric_limits<double>::max(), chunk_filter::med},
-                    {two_d && compcode != BLOSC_BLOSCLZ ? cost(bayer) * s_predict_margin : std::numeric_limits<double>::max(), chunk_filter::bayer},
+                    {two_d && compcode != BLOSC_BLOSCLZ ? cost(bayer) * s_predict_margin
+                                                        : std::numeric_limits<double>::max(),
+                     chunk_filter::bayer},
                 }};
                 if (lane_entropy)
                 {
@@ -351,12 +368,15 @@ NAMESPACE_COMPRESSED_IMAGE
                     const double live = planes / static_cast<double>(sizeof(U) * 8);
                     candidates[2].first = q255 || q65535 || std::min(candidates[3].first, candidates[4].first) < planes
                                               ? std::numeric_limits<double>::max()
-                                              : live < 0.5 ? candidates[2].first * (sizeof(U) == 2 ? 1.37 : 1.42)
-                                                           : std::numeric_limits<double>::max();
+                                          : live < 0.5 ? candidates[2].first * (sizeof(U) == 2 ? 1.37 : 1.42)
+                                                       : std::numeric_limits<double>::max();
                 }
-                return std::min_element(candidates.begin(), candidates.end(),
-                                        [](const auto& a, const auto& b) { return a.first < b.first; })->second;
+                return std::min_element(
+                           candidates.begin(),
+                           candidates.end(),
+                           [](const auto& a, const auto& b) { return a.first < b.first; })
+                    ->second;
             }
         } // namespace detail
     } // namespace blosc2
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

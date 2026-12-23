@@ -1,14 +1,14 @@
 #pragma once
 
-#include <atomic>
-#include <thread>
-#include <chrono>
-#include <mutex>
-#include <vector>
-#include <limits>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <mutex>
+#include <thread>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -20,8 +20,8 @@
 
 #include <benchmark/benchmark.h>
 
-#include "memory_tracker.h"
 #include "gpu_memory_tracker.h"
+#include "memory_tracker.h"
 
 namespace bench_util
 {
@@ -41,7 +41,7 @@ namespace bench_util
         // Store relative differences (deltas) instead of absolute values
         inline std::vector<int64_t> g_memory_diffs;
         inline std::vector<int64_t> g_vram_usage;
-    } // detail
+    } // namespace detail
 
     /// CPU seconds consumed by this process (all threads) so far.
     inline double process_cpu_seconds()
@@ -49,7 +49,8 @@ namespace bench_util
 #ifdef _WIN32
         FILETIME create, exit, kernel, user;
         GetProcessTimes(GetCurrentProcess(), &create, &exit, &kernel, &user);
-        auto seconds = [](FILETIME t) { return (static_cast<double>(t.dwHighDateTime) * 4294967296.0 + t.dwLowDateTime) * 1e-7; };
+        auto seconds = [](FILETIME t)
+        { return (static_cast<double>(t.dwHighDateTime) * 4294967296.0 + t.dwLowDateTime) * 1e-7; };
         return seconds(kernel) + seconds(user);
 #else
         timespec ts{};
@@ -84,7 +85,7 @@ namespace bench_util
     }
 
     // Generic function to run a benchmarked function with memory sampling
-    template <typename Func>
+    template<typename Func>
     void run_with_memory_sampling(benchmark::State& state, Func&& func)
     {
         {
@@ -102,7 +103,8 @@ namespace bench_util
         detail::g_sampling = true;
         std::thread mem_thread(memory_profiler); // Start memory profiler
 
-        if (s_print_markers) std::cout << "@@begin" << std::endl;
+        if (s_print_markers)
+            std::cout << "@@begin" << std::endl;
         const double cpu_start = process_cpu_seconds();
         const auto wall_start = std::chrono::steady_clock::now();
         for (auto _ : state)
@@ -122,7 +124,8 @@ namespace bench_util
         }
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall_start).count();
         const double cpu = process_cpu_seconds() - cpu_start;
-        if (s_print_markers) std::cout << "@@end" << std::endl;
+        if (s_print_markers)
+            std::cout << "@@end" << std::endl;
         // Average cores busy over the loop (includes the 1 ms sampler thread, ~negligible).
         state.counters["cpu_cores"] = wall > 0 ? cpu / wall : 0.0;
 
@@ -182,4 +185,4 @@ namespace bench_util
             state.counters["gpu_avg_mb"] = static_cast<double>(total_vram) / (mb_divisor * vram_samples_count);
         }
     }
-} // bench_util
+} // namespace bench_util

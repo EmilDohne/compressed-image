@@ -1,9 +1,9 @@
-#include <cuda_runtime.h>
+#include <cstdint>
 #include <cub/cub.cuh>
 #include <cuda/std/functional>
+#include <cuda_runtime.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
-#include <cstdint>
 
 #include "common/segments.cuh"
 
@@ -18,11 +18,12 @@
 // A named namespace: nvcc warns (C4211) for non-template kernels in an anonymous one.
 namespace bytedelta_detail
 {
-    __global__ void bytedelta_forward_kernel(const uint8_t* __restrict__ d_input,
-                                             uint8_t* __restrict__ d_output,
-                                             const plugin::segments segs,
-                                             const size_t type_size,
-                                             const size_t first)
+    __global__ void bytedelta_forward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t type_size,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t length = segs.bytes(s);
@@ -73,38 +74,56 @@ namespace bytedelta_detail
         }
     };
 
-    cudaError_t run_bytedelta_forward_impl(const uint8_t* d_input,
-                                           uint8_t* d_output,
-                                           const plugin::segments& segs,
-                                           size_t max_length,
-                                           size_t type_size,
-                                           cudaStream_t stream)
+    cudaError_t run_bytedelta_forward_impl(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t type_size,
+        cudaStream_t stream)
     {
         constexpr size_t threads = 256;
         const unsigned int blocks = plugin::blocks_for(max_length, threads);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            bytedelta_forward_kernel<<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, type_size, first);
-        });
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
+            {
+                bytedelta_forward_kernel<<<dim3(blocks, n), threads, 0, stream>>>(
+                    d_input,
+                    d_output,
+                    segs,
+                    type_size,
+                    first);
+            });
     }
 
-    cudaError_t run_bytedelta_backward_impl(const uint8_t* d_input,
-                                            uint8_t* d_output,
-                                            const plugin::segments& segs,
-                                            size_t span,
-                                            size_t type_size,
-                                            cudaStream_t stream)
+    cudaError_t run_bytedelta_backward_impl(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t span,
+        size_t type_size,
+        cudaStream_t stream)
     {
         const size_t count = span;
         if (count == 0)
         {
             return cudaSuccess;
         }
-        const auto keys = thrust::make_transform_iterator(thrust::counting_iterator<size_t>(0), lane_key{segs, type_size});
+        const auto keys =
+            thrust::make_transform_iterator(thrust::counting_iterator<size_t>(0), lane_key{segs, type_size});
 
         size_t temp_bytes = 0;
         cudaError_t err = cub::DeviceScan::InclusiveScanByKey(
-            nullptr, temp_bytes, keys, d_input, d_output, add_mod_256{}, count, cuda::std::equal_to<>{}, stream);
+            nullptr,
+            temp_bytes,
+            keys,
+            d_input,
+            d_output,
+            add_mod_256{},
+            count,
+            cuda::std::equal_to<>{},
+            stream);
         if (err != cudaSuccess)
         {
             return err;
@@ -116,7 +135,15 @@ namespace bytedelta_detail
             return err;
         }
         err = cub::DeviceScan::InclusiveScanByKey(
-            temp, temp_bytes, keys, d_input, d_output, add_mod_256{}, count, cuda::std::equal_to<>{}, stream);
+            temp,
+            temp_bytes,
+            keys,
+            d_input,
+            d_output,
+            add_mod_256{},
+            count,
+            cuda::std::equal_to<>{},
+            stream);
         const cudaError_t free_err = cudaFreeAsync(temp, stream);
         if (err != cudaSuccess)
         {
@@ -124,7 +151,7 @@ namespace bytedelta_detail
         }
         return free_err;
     }
-}
+} // namespace bytedelta_detail
 
 // ##########################################################################
 // C-/C++-API exports
@@ -132,43 +159,53 @@ namespace bytedelta_detail
 
 using namespace bytedelta_detail;
 
-extern "C" {
-
-/// Every segment of a batch buffer in one launch (see plugin::segments); `span` = end of the last segment.
-PLUGIN_EXPORT cudaError_t run_bytedelta_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
+extern "C"
 {
-    (void)span;
-    (void)row_stride;
-    return run_bytedelta_forward_impl(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length,
-                                      type_size, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments); `span` = end of the last segment.
+    PLUGIN_EXPORT cudaError_t run_bytedelta_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_bytedelta_forward_impl(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_bytedelta_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)max_length;
-    (void)row_stride;
-    return run_bytedelta_backward_impl(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, span,
-                                       type_size, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_bytedelta_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)max_length;
+        (void)row_stride;
+        return run_bytedelta_backward_impl(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            span,
+            type_size,
+            stream);
+    }
 
 } // extern "C"

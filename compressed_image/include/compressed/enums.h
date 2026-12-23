@@ -5,12 +5,11 @@
 #include "macros.h"
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
-#include <OpenImageIO/imageio.h>
 #include <OpenImageIO/half.h>
+#include <OpenImageIO/imageio.h>
 #endif
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace enums
     {
@@ -22,17 +21,18 @@ NAMESPACE_COMPRESSED_IMAGE
         /// libraries.
         enum class codec
         {
-            blosclz, ///< Lightweight, fast compression optimized for high-speed decompression.
-            lz4, ///< Extremely fast compression and decompression with moderate compression ratio.
-            lz4hc, ///< High-compression variant of LZ4 with slower compression but similar fast decompression.
-            zstd, ///< Zstandard compression providing high compression ratios with decent speed.
-            lz4_gpu, ///< (cuda) gpu variant of lz4 compression, faster throughput compared to regular lz4
-            snappy_gpu, ///< (cuda) gpu variant of snappy, a fast compression codec with moderate throughput
-            zstd_gpu, ///< (cuda) gpu variant of zstd, faster throughput compared to regular zstd
-            deflate_gpu, ///< (cuda) gpu variant of deflate, faster througput compared to regular deflate
+            blosclz,      ///< Lightweight, fast compression optimized for high-speed decompression.
+            lz4,          ///< Extremely fast compression and decompression with moderate compression ratio.
+            lz4hc,        ///< High-compression variant of LZ4 with slower compression but similar fast decompression.
+            zstd,         ///< Zstandard compression providing high compression ratios with decent speed.
+            lz4_gpu,      ///< (cuda) gpu variant of lz4 compression, faster throughput compared to regular lz4
+            snappy_gpu,   ///< (cuda) gpu variant of snappy, a fast compression codec with moderate throughput
+            zstd_gpu,     ///< (cuda) gpu variant of zstd, faster throughput compared to regular zstd
+            deflate_gpu,  ///< (cuda) gpu variant of deflate, faster througput compared to regular deflate
             gdeflate_gpu, ///< (cuda) a bit-swizzled variant of deflate, optimized for gpu performance.
             cascaded_gpu
-            ///< (cuda) proprietary compression scheme built up by several simple compression schemes like rle, bitpacking and delta
+            ///< (cuda) proprietary compression scheme built up by several simple compression schemes like rle,
+            ///< bitpacking and delta
         };
 
         /// How a 2x2 block of pixels becomes one pixel of the next coarser level.
@@ -59,16 +59,26 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             switch (value)
             {
-            case codec::blosclz: return "blosclz";
-            case codec::lz4: return "lz4";
-            case codec::lz4hc: return "lz4hc";
-            case codec::zstd: return "zstd";
-            case codec::lz4_gpu: return "lz4_gpu";
-            case codec::snappy_gpu: return "snappy_gpu";
-            case codec::zstd_gpu: return "zstd_gpu";
-            case codec::deflate_gpu: return "deflate_gpu";
-            case codec::gdeflate_gpu: return "gdeflate_gpu";
-            case codec::cascaded_gpu: return "cascaded_gpu";
+            case codec::blosclz:
+                return "blosclz";
+            case codec::lz4:
+                return "lz4";
+            case codec::lz4hc:
+                return "lz4hc";
+            case codec::zstd:
+                return "zstd";
+            case codec::lz4_gpu:
+                return "lz4_gpu";
+            case codec::snappy_gpu:
+                return "snappy_gpu";
+            case codec::zstd_gpu:
+                return "zstd_gpu";
+            case codec::deflate_gpu:
+                return "deflate_gpu";
+            case codec::gdeflate_gpu:
+                return "gdeflate_gpu";
+            case codec::cascaded_gpu:
+                return "cascaded_gpu";
             }
 
             return "unknown";
@@ -92,8 +102,7 @@ NAMESPACE_COMPRESSED_IMAGE
             {codec::zstd_gpu, codec::zstd},
             {codec::deflate_gpu, codec::zstd},
             {codec::gdeflate_gpu, codec::zstd},
-            {codec::cascaded_gpu, codec::lz4}
-        };
+            {codec::cascaded_gpu, codec::lz4}};
 
         namespace detail
         {
@@ -117,8 +126,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 {codec::zstd_gpu, compression_library::nvcomp},
                 {codec::deflate_gpu, compression_library::nvcomp},
                 {codec::gdeflate_gpu, compression_library::nvcomp},
-                {codec::cascaded_gpu, compression_library::nvcomp}
-            };
+                {codec::cascaded_gpu, compression_library::nvcomp}};
         } // namespace detail
 
 
@@ -126,7 +134,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// Get the OpenImageIO TypeDesc of the element type T, or OIIO::TypeDesc::UNKNOWN if OpenImageIO has no
         /// matching type.
-        template <typename T>
+        template<typename T>
         constexpr OIIO::TypeDesc get_type_desc()
         {
             if constexpr (std::is_same_v<T, uint8_t>)
@@ -173,4 +181,4 @@ NAMESPACE_COMPRESSED_IMAGE
 
 #endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
     } // namespace enums
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

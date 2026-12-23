@@ -1,9 +1,9 @@
-#include <cuda_runtime.h>
+#include <cstdint>
 #include <cub/cub.cuh>
 #include <cuda/std/functional>
+#include <cuda_runtime.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
-#include <cstdint>
 
 #include "common/segments.cuh"
 
@@ -16,11 +16,12 @@
 
 namespace
 {
-    template <typename T>
-    __global__ void xor_delta_forward_kernel(const uint8_t* __restrict__ d_input,
-                                         uint8_t* __restrict__ d_output,
-                                         const plugin::segments segs,
-                                         const size_t first)
+    template<typename T>
+    __global__ void xor_delta_forward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -44,7 +45,7 @@ namespace
     // buffer on one SM.
     struct xor_op
     {
-        template <typename T>
+        template<typename T>
         __host__ __device__ __forceinline__ T operator()(const T& a, const T& b) const
         {
             return a ^ b;
@@ -64,27 +65,29 @@ namespace
         }
     };
 
-    template <typename T>
-    cudaError_t launch_xor_forward(const uint8_t* d_input,
-                                     uint8_t* d_output,
-                                     const plugin::segments& segs,
-                                     size_t max_length,
-                                     cudaStream_t stream)
+    template<typename T>
+    cudaError_t launch_xor_forward(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        cudaStream_t stream)
     {
         constexpr size_t threads = 256;
         const unsigned int blocks = plugin::blocks_for(max_length / sizeof(T), threads);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            xor_delta_forward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, first);
-        });
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
+            { xor_delta_forward_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, first); });
     }
 
-    template <typename T>
-    cudaError_t launch_xor_backward(const uint8_t* d_input,
-                                      uint8_t* d_output,
-                                      const plugin::segments& segs,
-                                      size_t span,
-                                      cudaStream_t stream)
+    template<typename T>
+    cudaError_t launch_xor_backward(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t span,
+        cudaStream_t stream)
     {
         const auto* in = reinterpret_cast<const T*>(d_input);
         auto* out = reinterpret_cast<T*>(d_output);
@@ -93,12 +96,20 @@ namespace
         {
             return cudaSuccess;
         }
-        const auto keys = thrust::make_transform_iterator(
-            thrust::counting_iterator<size_t>(0), segment_key{segs, sizeof(T)});
+        const auto keys =
+            thrust::make_transform_iterator(thrust::counting_iterator<size_t>(0), segment_key{segs, sizeof(T)});
         const auto scan = [&](void* temp, size_t& temp_bytes)
         {
             return cub::DeviceScan::InclusiveScanByKey(
-                temp, temp_bytes, keys, in, out, xor_op{}, num_elements, cuda::std::equal_to<>{}, stream);
+                temp,
+                temp_bytes,
+                keys,
+                in,
+                out,
+                xor_op{},
+                num_elements,
+                cuda::std::equal_to<>{},
+                stream);
         };
 
         size_t temp_bytes = 0;
@@ -122,77 +133,102 @@ namespace
         return free_err;
     }
 
-    cudaError_t run_xordelta(const uint8_t* d_input,
-                          uint8_t* d_output,
-                          const plugin::segments& segs,
-                          size_t max_length,
-                          size_t span,
-                          size_t type_size,
-                          bool forward,
-                          cudaStream_t stream)
+    cudaError_t run_xordelta(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        bool forward,
+        cudaStream_t stream)
     {
         if (forward)
         {
             switch (type_size)
             {
-            case 1: return launch_xor_forward<uint8_t>(d_input, d_output, segs, max_length, stream);
-            case 2: return launch_xor_forward<uint16_t>(d_input, d_output, segs, max_length, stream);
-            case 4: return launch_xor_forward<uint32_t>(d_input, d_output, segs, max_length, stream);
-            case 8: return launch_xor_forward<uint64_t>(d_input, d_output, segs, max_length, stream);
-            default: return cudaErrorInvalidValue;
+            case 1:
+                return launch_xor_forward<uint8_t>(d_input, d_output, segs, max_length, stream);
+            case 2:
+                return launch_xor_forward<uint16_t>(d_input, d_output, segs, max_length, stream);
+            case 4:
+                return launch_xor_forward<uint32_t>(d_input, d_output, segs, max_length, stream);
+            case 8:
+                return launch_xor_forward<uint64_t>(d_input, d_output, segs, max_length, stream);
+            default:
+                return cudaErrorInvalidValue;
             }
         }
         switch (type_size)
         {
-        case 1: return launch_xor_backward<uint8_t>(d_input, d_output, segs, span, stream);
-        case 2: return launch_xor_backward<uint16_t>(d_input, d_output, segs, span, stream);
-        case 4: return launch_xor_backward<uint32_t>(d_input, d_output, segs, span, stream);
-        case 8: return launch_xor_backward<uint64_t>(d_input, d_output, segs, span, stream);
-        default: return cudaErrorInvalidValue;
+        case 1:
+            return launch_xor_backward<uint8_t>(d_input, d_output, segs, span, stream);
+        case 2:
+            return launch_xor_backward<uint16_t>(d_input, d_output, segs, span, stream);
+        case 4:
+            return launch_xor_backward<uint32_t>(d_input, d_output, segs, span, stream);
+        case 8:
+            return launch_xor_backward<uint64_t>(d_input, d_output, segs, span, stream);
+        default:
+            return cudaErrorInvalidValue;
         }
     }
 
-}
+} // namespace
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
 
-extern "C" {
-
-/// Every segment of a batch buffer in one launch (see plugin::segments); `span` = end of the last segment.
-PLUGIN_EXPORT cudaError_t run_xordelta_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
+extern "C"
 {
-    (void)row_stride;
-    return run_xordelta(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, span, type_size,
-                     /*forward=*/true, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments); `span` = end of the last segment.
+    PLUGIN_EXPORT cudaError_t run_xordelta_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)row_stride;
+        return run_xordelta(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            span,
+            type_size,
+            /*forward=*/true,
+            stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_xordelta_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)row_stride;
-    return run_xordelta(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, span, type_size,
-                     /*forward=*/false, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_xordelta_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)row_stride;
+        return run_xordelta(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            span,
+            type_size,
+            /*forward=*/false,
+            stream);
+    }
 
 } // extern "C"

@@ -1,17 +1,15 @@
 #pragma once
 
-#include "compressed/macros.h"
-
-#include "compressed/cuda/hooks/nvcomp_hook.h"
 #include "compressed/cuda/compressors/base.h"
 #include "compressed/cuda/compressors/detail/util.h"
+#include "compressed/cuda/hooks/nvcomp_hook.h"
+#include "compressed/macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        template <typename T>
+        template<typename T>
         struct snappy_compressor final : public detail::compressor<T>
         {
             [[nodiscard]] NAMESPACE_COMPRESSED_IMAGE::enums::codec codec() const noexcept override
@@ -44,8 +42,7 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t get_temp_bytes(
                 size_t block_size,
                 size_t num_blocks,
-                std::variant<compression_options, decompression_options> options
-            ) const override
+                std::variant<compression_options, decompression_options> options) const override
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 if (std::holds_alternative<compression_options>(options))
@@ -56,17 +53,15 @@ NAMESPACE_COMPRESSED_IMAGE
                         block_size,
                         std::get<nvcompBatchedSnappyCompressOpts_t>(std::get<compression_options>(options)),
                         &temp_bytes,
-                        block_size * num_blocks
-                    );
+                        block_size * num_blocks);
 
                     if (status != nvcompStatus_t::nvcompSuccess)
                     {
                         throw std::runtime_error(
                             std::format(
-                                "snappy: Unable to retrieve the scratch bytes required for compression due to nvcomp error: '{}'",
-                                util::status_t_to_string(status)
-                            )
-                        );
+                                "snappy: Unable to retrieve the scratch bytes required for compression due to nvcomp "
+                                "error: '{}'",
+                                util::status_t_to_string(status)));
                     }
 
                     return temp_bytes;
@@ -78,17 +73,15 @@ NAMESPACE_COMPRESSED_IMAGE
                     block_size,
                     std::get<nvcompBatchedSnappyDecompressOpts_t>(std::get<decompression_options>(options)),
                     &temp_bytes,
-                    block_size * num_blocks
-                );
+                    block_size * num_blocks);
 
                 if (status != nvcompStatus_t::nvcompSuccess)
                 {
                     throw std::runtime_error(
                         std::format(
-                            "snappy: Unable to retrieve the scratch bytes required for decompression due to nvcomp error: '{}'",
-                            util::status_t_to_string(status)
-                        )
-                    );
+                            "snappy: Unable to retrieve the scratch bytes required for decompression due to nvcomp "
+                            "error: '{}'",
+                            util::status_t_to_string(status)));
                 }
 
                 return temp_bytes;
@@ -102,17 +95,15 @@ NAMESPACE_COMPRESSED_IMAGE
                 const auto status = nvcomp_api::instance().SnappyCompressGetMaxOutputChunkSize(
                     block_size,
                     std::get<nvcompBatchedSnappyCompressOpts_t>(options),
-                    &max_bytes
-                );
+                    &max_bytes);
 
                 if (status != nvcompStatus_t::nvcompSuccess)
                 {
                     throw std::runtime_error(
                         std::format(
-                            "snappy: Unable to retrieve the maximum compressed size for a block due to nvcomp error: '{}'",
-                            util::status_t_to_string(status)
-                        )
-                    );
+                            "snappy: Unable to retrieve the maximum compressed size for a block due to nvcomp error: "
+                            "'{}'",
+                            util::status_t_to_string(status)));
                 }
 
                 return max_bytes;
@@ -128,8 +119,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 cuda_device_buffer_async<void*>& compressed_block_ptrs,
                 cuda_device_buffer_async<size_t>& compressed_block_sizes,
                 cuda_device_buffer_async<nvcompStatus_t>& block_statuses,
-                const compression_options& options
-            ) const override
+                const compression_options& options) const override
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 const auto status = nvcomp_api::instance().SnappyCompressAsync(
@@ -143,17 +133,14 @@ NAMESPACE_COMPRESSED_IMAGE
                     compressed_block_sizes.get(),
                     std::get<nvcompBatchedSnappyCompressOpts_t>(options),
                     block_statuses.get(),
-                    cudaStreamPerThread
-                );
+                    cudaStreamPerThread);
 
                 if (status != nvcompStatus_t::nvcompSuccess)
                 {
                     throw std::runtime_error(
                         std::format(
                             "snappy: nvcompBatchedSnappyCompressAsync failed to launch due to nvcomp error: '{}'",
-                            util::status_t_to_string(status)
-                        )
-                    );
+                            util::status_t_to_string(status)));
                 }
             };
 
@@ -165,8 +152,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 cuda_device_buffer_async<void*>& uncompressed_block_ptrs,
                 cuda_device_buffer_async<size_t>& uncompressed_block_sizes,
                 cuda_device_buffer_async<nvcompStatus_t>& block_statuses,
-                const decompression_options& options
-            ) const override
+                const decompression_options& options) const override
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 auto block_sizes_out = cuda::make_device_buffer_async<size_t>(num_blocks);
@@ -182,17 +168,14 @@ NAMESPACE_COMPRESSED_IMAGE
                     uncompressed_block_ptrs.get(),
                     std::get<nvcompBatchedSnappyDecompressOpts_t>(options),
                     block_statuses.get(),
-                    cudaStreamPerThread
-                );
+                    cudaStreamPerThread);
 
                 if (status != nvcompStatus_t::nvcompSuccess)
                 {
                     throw std::runtime_error(
                         std::format(
                             "snappy: nvcompBatchedSnappyDecompressAsync failed to launch due to nvcomp error: '{}'",
-                            util::status_t_to_string(status)
-                        )
-                    );
+                            util::status_t_to_string(status)));
                 }
             }
         };

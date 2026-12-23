@@ -1,5 +1,5 @@
-#include <cuda_runtime.h>
 #include <cstdint>
+#include <cuda_runtime.h>
 
 #include "common/quant.cuh"
 #include "common/segments.cuh"
@@ -14,11 +14,12 @@
 
 namespace
 {
-    template <uint32_t N, typename U>
-    __global__ void quant_kernel(const uint8_t* __restrict__ d_input,
-                                 uint8_t* __restrict__ d_output,
-                                 const plugin::segments segs,
-                                 const size_t first)
+    template<uint32_t N, typename U>
+    __global__ void quant_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -30,27 +31,29 @@ namespace
         }
     }
 
-    template <uint32_t N, typename U>
-    void launch(const uint8_t* d_input,
-                uint8_t* d_output,
-                const plugin::segments& segs,
-                const size_t first,
-                const unsigned int blocks,
-                const unsigned int count,
-                cudaStream_t stream)
+    template<uint32_t N, typename U>
+    void launch(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        const size_t first,
+        const unsigned int blocks,
+        const unsigned int count,
+        cudaStream_t stream)
     {
         constexpr unsigned int threads = 256;
         quant_kernel<N, U><<<dim3(blocks, count), threads, 0, stream>>>(d_input, d_output, segs, first);
     }
 
     /// Forward and backward are the same involution.
-    template <uint32_t N>
-    cudaError_t run_quant(const uint8_t* d_input,
-                          uint8_t* d_output,
-                          const plugin::segments& segs,
-                          size_t max_length,
-                          size_t type_size,
-                          cudaStream_t stream)
+    template<uint32_t N>
+    cudaError_t run_quant(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t type_size,
+        cudaStream_t stream)
     {
         if (type_size != 2 && type_size != 4)
         {
@@ -58,79 +61,115 @@ namespace
         }
         constexpr size_t threads = 256;
         const unsigned int blocks = plugin::blocks_for(max_length / type_size, threads);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            if (type_size == 2)
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
             {
-                launch<N, uint16_t>(d_input, d_output, segs, first, blocks, n, stream);
-            }
-            else
-            {
-                launch<N, uint32_t>(d_input, d_output, segs, first, blocks, n, stream);
-            }
-        });
+                if (type_size == 2)
+                {
+                    launch<N, uint16_t>(d_input, d_output, segs, first, blocks, n, stream);
+                }
+                else
+                {
+                    launch<N, uint32_t>(d_input, d_output, segs, first, blocks, n, stream);
+                }
+            });
     }
 
-    template <uint32_t N>
-    cudaError_t run_quant_segments(const uint8_t* d_input,
-                                   uint8_t* d_output,
-                                   const size_t* d_offsets,
-                                   const size_t* d_lengths,
-                                   size_t count,
-                                   size_t max_length,
-                                   size_t type_size,
-                                   cudaStream_t stream)
+    template<uint32_t N>
+    cudaError_t run_quant_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t type_size,
+        cudaStream_t stream)
     {
-        return run_quant<N>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length,
-                            type_size, stream);
+        return run_quant<N>(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            stream);
     }
-}
+} // namespace
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
 
-extern "C" {
-
-/// Every segment of a batch buffer in one launch (see plugin::segments).
-PLUGIN_EXPORT cudaError_t run_q255_forward_segments(const uint8_t* d_input, uint8_t* d_output, const size_t* d_offsets,
-                                                    const size_t* d_lengths, size_t count, size_t max_length,
-                                                    size_t span, size_t type_size, size_t row_stride,
-                                                    cudaStream_t stream)
+extern "C"
 {
-    (void)span;
-    (void)row_stride;
-    return run_quant_segments<255>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments).
+    PLUGIN_EXPORT cudaError_t run_q255_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_quant_segments<255>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_q255_backward_segments(const uint8_t* d_input, uint8_t* d_output, const size_t* d_offsets,
-                                                     const size_t* d_lengths, size_t count, size_t max_length,
-                                                     size_t span, size_t type_size, size_t row_stride,
-                                                     cudaStream_t stream)
-{
-    (void)span;
-    (void)row_stride;
-    return run_quant_segments<255>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_q255_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_quant_segments<255>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_q65535_forward_segments(const uint8_t* d_input, uint8_t* d_output,
-                                                      const size_t* d_offsets, const size_t* d_lengths, size_t count,
-                                                      size_t max_length, size_t span, size_t type_size,
-                                                      size_t row_stride, cudaStream_t stream)
-{
-    (void)span;
-    (void)row_stride;
-    return run_quant_segments<65535>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_q65535_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_quant_segments<65535>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_q65535_backward_segments(const uint8_t* d_input, uint8_t* d_output,
-                                                       const size_t* d_offsets, const size_t* d_lengths, size_t count,
-                                                       size_t max_length, size_t span, size_t type_size,
-                                                       size_t row_stride, cudaStream_t stream)
-{
-    (void)span;
-    (void)row_stride;
-    return run_quant_segments<65535>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_q65535_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        (void)row_stride;
+        return run_quant_segments<65535>(d_input, d_output, d_offsets, d_lengths, count, max_length, type_size, stream);
+    }
 
 } // extern "C"

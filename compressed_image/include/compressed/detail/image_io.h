@@ -5,15 +5,13 @@ Declared and documented in image.h, which includes this file at its end in OIIO 
 
 #pragma once
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
-    template <typename T>
+    template<typename T>
     image<T> image<T>::read(
         const std::filesystem::path& filepath,
         const read_options& options,
-        const params& compression
-    )
+        const params& compression)
     {
         // One input per reader thread: an ImageInput decodes one call at a time, and the line blocks of one call
         // leave OpenEXR's pool idle at its tail (Monza zips half: one input 950-1030 ms, two 860-880).
@@ -25,12 +23,11 @@ NAMESPACE_COMPRESSED_IMAGE
         return image<T>::read_inputs(std::move(inputs), options, compression);
     }
 
-    template <typename T>
+    template<typename T>
     image<T> image<T>::read(
         std::unique_ptr<OIIO::ImageInput> input_ptr,
         const read_options& options,
-        const params& compression
-    )
+        const params& compression)
     {
         if (!input_ptr)
         {
@@ -41,13 +38,12 @@ NAMESPACE_COMPRESSED_IMAGE
         return image<T>::read_inputs(std::move(inputs), options, compression);
     }
 
-    template <typename T>
+    template<typename T>
     image<T> image<T>::read_from_memory(
         std::span<const std::byte> buffer,
         const std::string& format,
         const read_options& options,
-        const params& compression
-    )
+        const params& compression)
     {
         _COMPRESSED_PROFILE_FUNCTION();
 
@@ -56,7 +52,8 @@ NAMESPACE_COMPRESSED_IMAGE
         // IOMemReader only reads from the buffer; the const_cast keeps this compatible with
         // OpenImageIO versions whose constructor takes a non-const void*.
         OIIO::Filesystem::IOMemReader memreader(
-            const_cast<void*>(static_cast<const void*>(buffer.data())), buffer.size());
+            const_cast<void*>(static_cast<const void*>(buffer.data())),
+            buffer.size());
         OIIO::Filesystem::IOProxy* proxy = &memreader;
 
         OIIO::ImageSpec config;
@@ -67,25 +64,24 @@ NAMESPACE_COMPRESSED_IMAGE
         if (!input_ptr)
         {
             throw std::runtime_error(
-                std::format("Unable to decode in-memory image (format hint '{}'): {}",
-                            format, OIIO::geterror()));
+                std::format("Unable to decode in-memory image (format hint '{}'): {}", format, OIIO::geterror()));
         }
         return image<T>::read(std::move(input_ptr), options, compression);
     }
 
-    template <typename T>
+    template<typename T>
     json_ordered image<T>::read_oiio_metadata(const OIIO::ImageSpec& spec)
     {
         return detail::param_value::to_json(spec.extra_attribs);
     }
 
-    template <typename T>
+    template<typename T>
     json_ordered image<T>::read_oiio_metadata(const std::filesystem::path& filepath)
     {
         return detail::param_value::to_json(detail::open_input(filepath)->spec().extra_attribs);
     }
 
-    template <typename T>
+    template<typename T>
     void image<T>::write(const std::filesystem::path& filepath) const
     {
         _COMPRESSED_PROFILE_FUNCTION();
@@ -103,8 +99,10 @@ NAMESPACE_COMPRESSED_IMAGE
         if (!out)
         {
             throw std::runtime_error(
-                std::format("Unable to create an image writer for '{}': {}",
-                            detail::utf8_path(filepath), OIIO::geterror()));
+                std::format(
+                    "Unable to create an image writer for '{}': {}",
+                    detail::utf8_path(filepath),
+                    OIIO::geterror()));
         }
 
         const int width = static_cast<int>(this->width());
@@ -128,12 +126,17 @@ NAMESPACE_COMPRESSED_IMAGE
         // Bands of whole chunk (or tile) rows keep the region reads on their direct path for scanline chunks.
         const size_t row_elems = static_cast<size_t>(width) * static_cast<size_t>(nchannels);
         const size_t unit_rows = m_channels.front().band_unit_rows();
-        const size_t band_rows = std::max(unit_rows, s_sub_band_bytes / std::max<size_t>(1, row_elems * sizeof(T)) / unit_rows * unit_rows);
+        const size_t band_rows =
+            std::max(unit_rows, s_sub_band_bytes / std::max<size_t>(1, row_elems * sizeof(T)) / unit_rows * unit_rows);
         std::vector<std::vector<T>> per_channel(static_cast<size_t>(nchannels));
         std::vector<T> band;
         for (size_t y = 0; y < this->height(); y += band_rows)
         {
-            const region area{.x = 0, .y = y, .width = this->width(), .height = std::min(band_rows, this->height() - y)};
+            const region area{
+                .x = 0,
+                .y = y,
+                .width = this->width(),
+                .height = std::min(band_rows, this->height() - y)};
             std::vector<std::span<const T>> views;
             for (size_t c = 0; c < per_channel.size(); ++c)
             {
@@ -157,13 +160,12 @@ NAMESPACE_COMPRESSED_IMAGE
         }
     }
 
-    template <typename T>
+    template<typename T>
     void image<T>::convert_native(
         std::span<const std::byte> native,
         std::span<const OIIO::TypeDesc> formats,
         std::span<T* const> outputs,
-        const size_t stride
-    )
+        const size_t stride)
     {
         _COMPRESSED_PROFILE_FUNCTION();
         std::vector<size_t> offsets;
@@ -221,12 +223,17 @@ NAMESPACE_COMPRESSED_IMAGE
                     T* dst = outputs[channel] + first * stride;
                     T* converted_ptr = stride == 1 ? dst : converted.data();
                     if (!OIIO::convert_pixel_values(
-                        formats[channel], packed.data(), enums::get_type_desc<T>(), converted_ptr, static_cast<int>(count)))
+                            formats[channel],
+                            packed.data(),
+                            enums::get_type_desc<T>(),
+                            converted_ptr,
+                            static_cast<int>(count)))
                     {
                         throw std::runtime_error(
-                            std::format("Cannot convert channel format {} to {}", formats[channel].c_str(),
-                                        enums::get_type_desc<T>().c_str())
-                        );
+                            std::format(
+                                "Cannot convert channel format {} to {}",
+                                formats[channel].c_str(),
+                                enums::get_type_desc<T>().c_str()));
                     }
                     if (stride != 1)
                     {
@@ -236,28 +243,24 @@ NAMESPACE_COMPRESSED_IMAGE
                         }
                     }
                 }
-            }
-        );
+            });
     }
 
-    template <typename T>
+    template<typename T>
     image<T> image<T>::read_inputs(
         std::vector<std::unique_ptr<OIIO::ImageInput>> inputs,
         const read_options& options,
-        const params& compression
-    )
+        const params& compression)
     {
         _COMPRESSED_PROFILE_FUNCTION();
         static_assert(
             enums::get_type_desc<T>() != OIIO::TypeDesc::UNKNOWN,
-            "OpenImageIO cannot read into this element type"
-        );
+            "OpenImageIO cannot read into this element type");
         std::unique_ptr<OIIO::ImageInput>& input_ptr = inputs.front();
         if (!options.channel_names.empty() && !options.channel_indices.empty())
         {
             throw std::invalid_argument(
-                "compressed::image::read: pass either channel_names or channel_indices, not both."
-            );
+                "compressed::image::read: pass either channel_names or channel_indices, not both.");
         }
         // Seek to the right subimage before getting the spec.
         for (const auto& input : inputs)
@@ -265,11 +268,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (!input->seek_subimage(options.subimage, 0))
             {
                 throw std::out_of_range(
-                    std::format(
-                        "File does not have a subimage {}, cannot seek to it",
-                        options.subimage
-                    )
-                );
+                    std::format("File does not have a subimage {}, cannot seek to it", options.subimage));
             }
         }
         const OIIO::ImageSpec& spec = input_ptr->spec();
@@ -288,9 +287,10 @@ NAMESPACE_COMPRESSED_IMAGE
             compression,
             enums::codec::lz4,
             detail::layout_hint{
-                static_cast<size_t>(spec.width), static_cast<size_t>(spec.height), channel_names.size(), sizeof(T)
-            }
-        );
+                static_cast<size_t>(spec.width),
+                static_cast<size_t>(spec.height),
+                channel_names.size(),
+                sizeof(T)});
 
         // Align the chunk size to the scanlines and tiles (if applicable), this makes our life considerably
         // easier and allows us to not deal with partial scanlines.
@@ -307,11 +307,7 @@ NAMESPACE_COMPRESSED_IMAGE
         }
         else if (spec.tile_height != 0)
         {
-            chunk_size_aligned = util::align_chunk_to_tile_bytes<T>(
-                spec.width,
-                spec.tile_height,
-                resolved.chunk_bytes
-            );
+            chunk_size_aligned = util::align_chunk_to_tile_bytes<T>(spec.width, spec.tile_height, resolved.chunk_bytes);
         }
         else
         {
@@ -319,10 +315,9 @@ NAMESPACE_COMPRESSED_IMAGE
         }
         // A chunk never needs to be larger than the (tile-row padded) image itself; without this clamp small images
         // still allocate (and on gpu, pin) full-size ring buffers for every channel and slot.
-        const size_t image_rows = spec.tile_height != 0
-                                      ? (static_cast<size_t>(spec.height) + spec.tile_height - 1) / spec.tile_height
-                                      * spec.tile_height
-                                      : static_cast<size_t>(spec.height);
+        const size_t image_rows = spec.tile_height != 0 ? (static_cast<size_t>(spec.height) + spec.tile_height - 1) /
+                                                              spec.tile_height * spec.tile_height
+                                                        : static_cast<size_t>(spec.height);
         chunk_size_aligned = std::min(chunk_size_aligned, image_rows * spec.width * sizeof(T));
 
         // Get a std::vector containing a begin-end pair for all contiguous channels in our channel names.
@@ -344,19 +339,16 @@ NAMESPACE_COMPRESSED_IMAGE
 
         // One band buffer per reader thread (never more than there are bands).
         const size_t max_chunk_size = chunk_size_aligned * max_num_channels;
-        const size_t total_chunk_rows = (image_rows * spec.width * sizeof(T) + chunk_size_aligned - 1) /
-            chunk_size_aligned;
+        const size_t total_chunk_rows =
+            (image_rows * spec.width * sizeof(T) + chunk_size_aligned - 1) / chunk_size_aligned;
         const size_t chunks_per_band = band_chunk_rows(resolved.codec, max_chunk_size, total_chunk_rows);
         const size_t band_size_aligned = chunk_size_aligned * chunks_per_band;
-        ring_buffer_t ring_buffer(
-            std::min(s_readers, (total_chunk_rows + chunks_per_band - 1) / chunks_per_band)
-        );
+        ring_buffer_t ring_buffer(std::min(s_readers, (total_chunk_rows + chunks_per_band - 1) / chunks_per_band));
         ring_buffer_slot::resize(
             ring_buffer,
             max_num_channels,
             max_chunk_size,
-            slot_bytes(band_size_aligned, static_cast<size_t>(spec.width), resolved)
-        );
+            slot_bytes(band_size_aligned, static_cast<size_t>(spec.width), resolved));
 
         // Read and compress the channel pairs in chunks
         // -----------------------------------------------------------------------------------
@@ -387,8 +379,7 @@ NAMESPACE_COMPRESSED_IMAGE
             stored_names,
             metadata,
             stored_names.size(),
-            chunk_size_aligned / (static_cast<size_t>(spec.width) * sizeof(T))
-        );
+            chunk_size_aligned / (static_cast<size_t>(spec.width) * sizeof(T)));
 
         // Iterate all the pair and extract them, refitting the buffers as needed.
         // This is where the actual work of reading start.
@@ -404,16 +395,13 @@ NAMESPACE_COMPRESSED_IMAGE
                 .width = static_cast<size_t>(spec.width),
                 .height = static_cast<size_t>(spec.height),
                 .tile_width = resolved.tile_width,
-                .tile_height = resolved.tile_height
-            };
+                .tile_height = resolved.tile_height};
             for ([[maybe_unused]] auto _ : std::views::iota(0, nchannels))
             {
-                auto schunk = tiled
-                    ? detail::schunk<T>(resolved.block_bytes, grid.tile_elems() * sizeof(T))
-                    : detail::schunk<T>(resolved.block_bytes, chunk_size_aligned);
-                size_t total_chunks = tiled
-                    ? grid.count()
-                    : (spec.height + scanlines_per_chunk - 1) / scanlines_per_chunk;
+                auto schunk = tiled ? detail::schunk<T>(resolved.block_bytes, grid.tile_elems() * sizeof(T))
+                                    : detail::schunk<T>(resolved.block_bytes, chunk_size_aligned);
+                size_t total_chunks =
+                    tiled ? grid.count() : (spec.height + scanlines_per_chunk - 1) / scanlines_per_chunk;
                 schunk.resize(total_chunks);
 
                 schunks.push_back(std::move(schunk));
@@ -434,8 +422,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     schunks,
                     options.postprocess,
                     levels.get(),
-                    channels.size()
-                );
+                    channels.size());
             }
             else
             {
@@ -451,8 +438,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     schunks,
                     options.postprocess,
                     levels.get(),
-                    channels.size()
-                );
+                    channels.size());
             }
 
             for (const auto channel_idx : std::views::iota(0, nchannels))
@@ -463,9 +449,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::move(schunks[channel_idx]),
                         spec.width,
                         spec.height,
-                        resolved.as_params()
-                    )
-                );
+                        resolved.as_params()));
             }
 
             for (auto channel_idx : std::views::iota(chbegin, chend))
@@ -474,20 +458,15 @@ NAMESPACE_COMPRESSED_IMAGE
             }
         }
 
-        auto img = NAMESPACE_COMPRESSED_IMAGE::image<T>(
-            std::move(channels),
-            spec.width,
-            spec.height,
-            new_channelnames
-        );
+        auto img = NAMESPACE_COMPRESSED_IMAGE::image<T>(std::move(channels), spec.width, spec.height, new_channelnames);
         img.metadata(metadata);
         img.link_colour_groups(resolved);
         img.finish_levels(resolved, levels.get());
         return img;
     }
 
-    template <typename T>
-    template <bool read_tiles>
+    template<typename T>
+    template<bool read_tiles>
     void image<T>::read_contiguous_channels_impl(
         std::span<const std::unique_ptr<OIIO::ImageInput>> inputs,
         const int subimage,
@@ -500,8 +479,7 @@ NAMESPACE_COMPRESSED_IMAGE
         std::vector<detail::schunk<T>>& schunks,
         const std::function<void(size_t, std::span<T>)>& postprocess,
         detail::gpu_levels<T>* levels,
-        const size_t first_channel
-    )
+        const size_t first_channel)
     {
         _COMPRESSED_PROFILE_FUNCTION();
 
@@ -515,10 +493,9 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             throw std::runtime_error(
                 std::format(
-                    "read_contiguous_channels_impl: passed number of channels is less than one. This should not happen. Got {}",
-                    nchannels
-                )
-            );
+                    "read_contiguous_channels_impl: passed number of channels is less than one. This should not "
+                    "happen. Got {}",
+                    nchannels));
         }
 
         // Each band is read in sub-bands of s_sub_band_bytes that are deinterleaved straight into the slot's planar
@@ -537,7 +514,8 @@ NAMESPACE_COMPRESSED_IMAGE
         if (resolved.cross_channel)
         {
             const std::vector<std::string> names(
-                spec.channelnames.begin() + chbegin, spec.channelnames.begin() + chend);
+                spec.channelnames.begin() + chbegin,
+                spec.channelnames.begin() + chend);
             colour_groups = detail::colour_groups(names);
             if (enums::is_gpu_codec(resolved.codec) && resolved.predict_layers)
             {
@@ -572,8 +550,9 @@ NAMESPACE_COMPRESSED_IMAGE
             native_formats.push_back(spec.channelformat(channel_idx));
             native_pixel_bytes += native_formats.back().size();
         }
-        const bool convert = spec.get_string_attribute("compression", "none") != "none" && std::ranges::any_of(
-            native_formats, [&](const OIIO::TypeDesc& format) { return format != typedesc; });
+        const bool convert =
+            spec.get_string_attribute("compression", "none") != "none" &&
+            std::ranges::any_of(native_formats, [&](const OIIO::TypeDesc& format) { return format != typedesc; });
         const OIIO::TypeDesc read_format = convert ? OIIO::TypeDesc(OIIO::TypeDesc::UNKNOWN) : typedesc;
 
         // Compress the band in `slot` (`band_rows` rows) into the chunks from `first_chunk` on.
@@ -585,8 +564,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 .width = channel_width,
                 .height = band_rows,
                 .tile_width = resolved.tile_width,
-                .tile_height = resolved.tile_height
-            };
+                .tile_height = resolved.tile_height};
             const size_t chunk_elements = tiled ? band_tiles.tile_elems() : scanlines_per_chunk * channel_width;
             const size_t read_elements = tiled ? band_tiles.count() * chunk_elements : band_rows * channel_width;
             const size_t band_chunks = (read_elements + chunk_elements - 1) / chunk_elements;
@@ -601,8 +579,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 if (tiled)
                 {
                     detail::pad_tiles<T>(
-                        channel_span, channel_width, band_rows, resolved.tile_width, resolved.tile_height
-                    );
+                        channel_span,
+                        channel_width,
+                        band_rows,
+                        resolved.tile_width,
+                        resolved.tile_height);
                 }
                 if (postprocess)
                 {
@@ -620,8 +601,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     resolved.codec,
                     resolved.gpu_device,
                     resolved.block_bytes,
-                    row_width
-                );
+                    row_width);
                 // Every chunk of every channel in the band, channel-major.
                 std::vector<std::span<const T>> inputs_spans;
                 inputs_spans.reserve(channel_spans.size() * band_chunks);
@@ -630,25 +610,24 @@ NAMESPACE_COMPRESSED_IMAGE
                     for (size_t offset = 0; offset < read_elements; offset += chunk_elements)
                     {
                         inputs_spans.push_back(
-                            channel_span.subspan(offset, std::min(chunk_elements, read_elements - offset))
-                        );
+                            channel_span.subspan(offset, std::min(chunk_elements, read_elements - offset)));
                     }
                 }
                 cuda::batch_tap tap;
                 if (levels)
                 {
-                    tap = [&](const std::span<const size_t> indices, const std::span<const std::byte* const> device_chunks)
+                    tap = [&](const std::span<const size_t> indices,
+                              const std::span<const std::byte* const> device_chunks)
                     {
                         std::vector<typename detail::gpu_levels<T>::chunk_ref> refs;
                         for (size_t k = 0; k < indices.size(); ++k)
                         {
                             const size_t idx = indices[k];
-                            refs.push_back({
-                                first_channel + idx / band_chunks,
-                                first_chunk + idx % band_chunks,
-                                device_chunks[k],
-                                device_chunks[k] == nullptr ? inputs_spans[idx][0] : T{}
-                            });
+                            refs.push_back(
+                                {first_channel + idx / band_chunks,
+                                 first_chunk + idx % band_chunks,
+                                 device_chunks[k],
+                                 device_chunks[k] == nullptr ? inputs_spans[idx][0] : T{}});
                         }
                         levels->reduce(refs);
                     };
@@ -670,19 +649,16 @@ NAMESPACE_COMPRESSED_IMAGE
                             0,
                             std::nullopt,
                             groups,
-                            tap
-                        );
+                            tap);
                     },
-                    compressor
-                );
+                    compressor);
                 for (auto channel_idx : std::views::iota(0, nchannels))
                 {
                     for (size_t band_chunk = 0; band_chunk < band_chunks; ++band_chunk)
                     {
                         schunks[channel_idx].set_chunk(
                             std::move(chunks[static_cast<size_t>(channel_idx) * band_chunks + band_chunk]),
-                            first_chunk + band_chunk
-                        );
+                            first_chunk + band_chunk);
                     }
                 }
                 return;
@@ -698,8 +674,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 resolved.level,
                 resolved.block_bytes,
                 0,
-                row_width
-            );
+                row_width);
             auto& cpu_context = std::get<cpu_compression_context>(context).compression_ctx;
             // Colour groups: members 0 and 2 (R, B / X, Z) may store their difference to member 1, compressed first.
             std::vector<int> parent_of(static_cast<size_t>(nchannels), -1);
@@ -729,11 +704,11 @@ NAMESPACE_COMPRESSED_IMAGE
                                 values,
                                 channel_spans[static_cast<size_t>(parent)].subspan(offset, count),
                                 schunks[static_cast<size_t>(parent)],
-                                first_chunk + band_chunk
-                            );
+                                first_chunk + band_chunk);
                             continue;
                         }
-                        schunks[channel_idx].set_chunk(cpu_context, values, first_chunk + band_chunk, false /* validate_chunk_sizes */);
+                        schunks[channel_idx]
+                            .set_chunk(cpu_context, values, first_chunk + band_chunk, false /* validate_chunk_sizes */);
                     }
                 }
             }
@@ -774,16 +749,32 @@ NAMESPACE_COMPRESSED_IMAGE
                             {
                                 _COMPRESSED_PROFILE_SCOPE("read tiles");
                                 read_successful = input.read_tiles(
-                                    subimage, 0, spec.x, spec.x + spec.width, y0, y1, 0, 1, chbegin, chend, read_format,
-                                    read_target
-                                );
+                                    subimage,
+                                    0,
+                                    spec.x,
+                                    spec.x + spec.width,
+                                    y0,
+                                    y1,
+                                    0,
+                                    1,
+                                    chbegin,
+                                    chend,
+                                    read_format,
+                                    read_target);
                             }
                             else
                             {
                                 _COMPRESSED_PROFILE_SCOPE("read scanlines");
                                 read_successful = input.read_scanlines(
-                                    subimage, 0, y0, y1, 0, chbegin, chend, read_format, read_target
-                                );
+                                    subimage,
+                                    0,
+                                    y0,
+                                    y1,
+                                    0,
+                                    chbegin,
+                                    chend,
+                                    read_format,
+                                    read_target);
                             }
                         }
                         if (!read_successful)
@@ -795,9 +786,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                     y1,
                                     chbegin,
                                     chend,
-                                    input.geterror()
-                                )
-                            );
+                                    input.geterror()));
                         }
 
                         _COMPRESSED_PROFILE_SCOPE("deinterleave");
@@ -809,15 +798,16 @@ NAMESPACE_COMPRESSED_IMAGE
                             for (int idx = 0; idx < nchannels; ++idx)
                             {
                                 outputs.push_back(
-                                    tiled ? sub.data() + idx : slot.deinterleaved_buffer[idx].data() + row * channel_width
-                                );
+                                    tiled ? sub.data() + idx
+                                          : slot.deinterleaved_buffer[idx].data() + row * channel_width);
                             }
                             convert_native(
-                                std::span<const std::byte>(native_band.data(), rows * channel_width * native_pixel_bytes),
+                                std::span<const std::byte>(
+                                    native_band.data(),
+                                    rows * channel_width * native_pixel_bytes),
                                 native_formats,
                                 outputs,
-                                tiled ? static_cast<size_t>(nchannels) : size_t{1}
-                            );
+                                tiled ? static_cast<size_t>(nchannels) : size_t{1});
                             if (!tiled)
                             {
                                 continue;
@@ -831,9 +821,13 @@ NAMESPACE_COMPRESSED_IMAGE
                                 planes.push_back(slot.deinterleaved_buffer[idx].data());
                             }
                             detail::deinterleave_tiles<T>(
-                                std::span<const T>(sub), static_cast<size_t>(nchannels), channel_width, row,
-                                resolved.tile_width, resolved.tile_height, std::span<T* const>(planes)
-                            );
+                                std::span<const T>(sub),
+                                static_cast<size_t>(nchannels),
+                                channel_width,
+                                row,
+                                resolved.tile_width,
+                                resolved.tile_height,
+                                std::span<T* const>(planes));
                         }
                         else
                         {
@@ -841,8 +835,8 @@ NAMESPACE_COMPRESSED_IMAGE
                             for (int idx = 0; idx < nchannels; ++idx)
                             {
                                 planar_views.emplace_back(
-                                    slot.deinterleaved_buffer[idx].data() + row * channel_width, rows * channel_width
-                                );
+                                    slot.deinterleaved_buffer[idx].data() + row * channel_width,
+                                    rows * channel_width);
                             }
                             image_algo::deinterleave(std::span<const T>(sub), planar_views);
                         }
@@ -873,7 +867,8 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             catch (const std::exception& e)
             {
-                NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(std::format("Exception caught from a reader thread: {}", e.what()));
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->error(
+                    std::format("Exception caught from a reader thread: {}", e.what()));
                 if (!error)
                 {
                     error = std::current_exception();
@@ -891,4 +886,4 @@ NAMESPACE_COMPRESSED_IMAGE
             schunk.validate_chunk_sizes();
         }
     }
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

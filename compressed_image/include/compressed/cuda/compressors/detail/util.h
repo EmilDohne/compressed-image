@@ -1,20 +1,20 @@
 #pragma once
 
+#include <cstdint>
+#include <nvcomp.h>
+#include <string_view>
+#include <type_traits>
+
+#include "compressed/enums.h"
 #include "compressed/macros.h"
 
-#include <nvcomp.h>
-#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
-#include <OpenImageIO/imageio.h>
-#endif
-
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
         namespace util
         {
-            template <typename T>
+            template<typename T>
             constexpr nvcompType_t to_nvcomp_type()
             {
                 if constexpr (std::is_same_v<T, char> || std::is_same_v<T, int8_t>)

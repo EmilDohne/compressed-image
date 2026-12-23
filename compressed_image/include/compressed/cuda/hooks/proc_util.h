@@ -1,9 +1,10 @@
 /*
-Header for various procutils such as finding symbols in a file and raising the appropriate error if it cannot be located.
+Header for various procutils such as finding symbols in a file and raising the appropriate error if it cannot be
+located.
 
-Note: This expects windows/linux as it is part of the cuda subfolder which only support windows and linux. It is not 
-	  intended to be a generic dll/so module. It is an implementation detail of compressed-image and should not be used
-	  outside of it!
+Note: This expects windows/linux as it is part of the cuda subfolder which only support windows and linux. It is not
+      intended to be a generic dll/so module. It is an implementation detail of compressed-image and should not be used
+      outside of it!
 */
 
 #pragma once
@@ -24,12 +25,12 @@ Note: This expects windows/linux as it is part of the cuda subfolder which only 
 #include <link.h>
 #endif
 
-#include "compressed/macros.h"
 #include "compressed/cuda/exceptions.h"
+#include "compressed/logger.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -48,7 +49,8 @@ NAMESPACE_COMPRESSED_IMAGE
             {
                 void operator()(library_handle_impl_ handle) const
                 {
-                    if (!handle) return;
+                    if (!handle)
+                        return;
 #if defined(_WIN32)
                     FreeLibrary(handle);
 #else
@@ -126,11 +128,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 std::string buffer(MAX_PATH, '\0');
                 while (true)
                 {
-                    const DWORD written = GetModuleFileNameA(
-                        handle.get(),
-                        buffer.data(),
-                        static_cast<DWORD>(buffer.size())
-                    );
+                    const DWORD written =
+                        GetModuleFileNameA(handle.get(), buffer.data(), static_cast<DWORD>(buffer.size()));
                     if (written == 0)
                     {
                         return std::nullopt;
@@ -161,7 +160,7 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \param handle The library handle to load the symbol from
             /// \param symbol_name The symbol name to load
             /// \param object_name The name of the library handle. may be left empty, only used for error messages.
-            template <typename func_sig>
+            template<typename func_sig>
             func_sig get_symbol(library_handle& handle, std::string symbol_name, std::string object_name)
             {
                 if (!handle)
@@ -170,9 +169,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::format(
                             "Internal: passed empty library handle while retrieving symbol of name {} from object {}",
                             symbol_name,
-                            object_name
-                        )
-                    );
+                            object_name));
                 }
 
 #if defined(_WIN32)
@@ -185,9 +182,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::format(
                         "Unable to find symbol {} in library {} as we are on an unsupported platform for CUDA.",
                         symbol_name,
-                        object_name
-                    )
-                );
+                        object_name));
 #endif
 
                 if (!func_ptr)
@@ -196,9 +191,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         std::format(
                             "Unable to find symbol {} in library {} while dynamically loading it.",
                             symbol_name,
-                            object_name
-                        )
-                    );
+                            object_name));
                 }
                 return func_ptr;
             }

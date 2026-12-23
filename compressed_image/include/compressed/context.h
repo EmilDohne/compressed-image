@@ -3,11 +3,11 @@
 #include <variant>
 
 #include "blosc2/wrapper.h"
-#include "compressed/macros.h"
 #include "cuda/compressors/chunk.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+#include "compressed/macros.h"
+
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     struct cpu_compression_context
     {
@@ -23,4 +23,4 @@ NAMESPACE_COMPRESSED_IMAGE
     };
 
     using compression_context_var = std::variant<cpu_compression_context, gpu_compression_context>;
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

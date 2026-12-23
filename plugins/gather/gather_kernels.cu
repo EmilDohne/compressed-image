@@ -1,6 +1,6 @@
-#include <cuda_runtime.h>
-#include <cub/cub.cuh>
 #include <cstdint>
+#include <cub/cub.cuh>
+#include <cuda_runtime.h>
 
 // ##########################################################################
 // gather: many device-to-device copies in one kernel
@@ -22,7 +22,7 @@
 namespace
 {
     /// Copy every row of one rectangle (`item`: dst, src, dst pitch, src pitch, row bytes, rows) in units of W.
-    template <typename W>
+    template<typename W>
     __device__ void copy_rows(const size_t* item, const size_t first, const size_t stride)
     {
         auto* dst = reinterpret_cast<uint8_t*>(item[0]);
@@ -66,44 +66,50 @@ namespace
             copy_rows<uint8_t>(item, first, stride);
         }
     }
-}
+} // namespace
 
-extern "C" {
-/// Copy `sizes[i]` bytes from `srcs[i]` to `dsts[i]` for every i < count. All three arrays live in device memory.
-PLUGIN_EXPORT cudaError_t run_gather(
-    const uint8_t* const* d_srcs,
-    uint8_t* const* d_dsts,
-    const size_t* d_sizes,
-    size_t count,
-    cudaStream_t stream)
+extern "C"
 {
-    if (count == 0) return cudaSuccess;
-    const auto n = static_cast<::cuda::std::int64_t>(count);
-    size_t temp_bytes = 0;
-    cudaError_t err = cub::DeviceMemcpy::Batched(nullptr, temp_bytes, d_srcs, d_dsts, d_sizes, n, stream);
-    if (err != cudaSuccess) return err;
-    void* temp = nullptr;
-    err = cudaMallocAsync(&temp, temp_bytes, stream);
-    if (err != cudaSuccess) return err;
-    err = cub::DeviceMemcpy::Batched(temp, temp_bytes, d_srcs, d_dsts, d_sizes, n, stream);
-    const cudaError_t free_err = cudaFreeAsync(temp, stream);
-    return err != cudaSuccess ? err : free_err;
-}
-
-/// Copy `count` rectangles (6 size_t per item in device memory: dst, src, dst pitch, src pitch, row bytes, rows) in
-/// one launch per 65535 items. `max_bytes`: the largest rectangle's bytes, which sizes the grid.
-PLUGIN_EXPORT cudaError_t run_gather_2d(const size_t* d_items, size_t count, size_t max_bytes, cudaStream_t stream)
-{
-    constexpr unsigned int threads = 256;
-    constexpr size_t bytes_per_block = 16 * threads * 4;  // ~4 uint4 per thread
-    const size_t blocks = (max_bytes + bytes_per_block - 1) / bytes_per_block;
-    const dim3 block(threads);
-    for (size_t first = 0; first < count; first += 65535)
+    /// Copy `sizes[i]` bytes from `srcs[i]` to `dsts[i]` for every i < count. All three arrays live in device memory.
+    PLUGIN_EXPORT cudaError_t run_gather(
+        const uint8_t* const* d_srcs,
+        uint8_t* const* d_dsts,
+        const size_t* d_sizes,
+        size_t count,
+        cudaStream_t stream)
     {
-        const size_t items = count - first < 65535 ? count - first : 65535;
-        const dim3 grid(static_cast<unsigned int>(blocks < 1 ? 1 : (blocks > 4096 ? 4096 : blocks)), static_cast<unsigned int>(items));
-        gather_2d_kernel<<<grid, block, 0, stream>>>(d_items, first);
+        if (count == 0)
+            return cudaSuccess;
+        const auto n = static_cast<::cuda::std::int64_t>(count);
+        size_t temp_bytes = 0;
+        cudaError_t err = cub::DeviceMemcpy::Batched(nullptr, temp_bytes, d_srcs, d_dsts, d_sizes, n, stream);
+        if (err != cudaSuccess)
+            return err;
+        void* temp = nullptr;
+        err = cudaMallocAsync(&temp, temp_bytes, stream);
+        if (err != cudaSuccess)
+            return err;
+        err = cub::DeviceMemcpy::Batched(temp, temp_bytes, d_srcs, d_dsts, d_sizes, n, stream);
+        const cudaError_t free_err = cudaFreeAsync(temp, stream);
+        return err != cudaSuccess ? err : free_err;
     }
-    return cudaGetLastError();
-}
+
+    /// Copy `count` rectangles (6 size_t per item in device memory: dst, src, dst pitch, src pitch, row bytes, rows) in
+    /// one launch per 65535 items. `max_bytes`: the largest rectangle's bytes, which sizes the grid.
+    PLUGIN_EXPORT cudaError_t run_gather_2d(const size_t* d_items, size_t count, size_t max_bytes, cudaStream_t stream)
+    {
+        constexpr unsigned int threads = 256;
+        constexpr size_t bytes_per_block = 16 * threads * 4; // ~4 uint4 per thread
+        const size_t blocks = (max_bytes + bytes_per_block - 1) / bytes_per_block;
+        const dim3 block(threads);
+        for (size_t first = 0; first < count; first += 65535)
+        {
+            const size_t items = count - first < 65535 ? count - first : 65535;
+            const dim3 grid(
+                static_cast<unsigned int>(blocks < 1 ? 1 : (blocks > 4096 ? 4096 : blocks)),
+                static_cast<unsigned int>(items));
+            gather_2d_kernel<<<grid, block, 0, stream>>>(d_items, first);
+        }
+        return cudaGetLastError();
+    }
 }

@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cuda_runtime.h>
-#include <cuda_fp16.h>
 #include <cstdint>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
 
 // ##########################################################################
 // quant: the involutions over float32 / half bit patterns shared by the q255 / q65535 filters and the cross plugin.
@@ -21,13 +21,13 @@
 
 namespace plugin::quant
 {
-    template <uint32_t N, typename U>
+    template<uint32_t N, typename U>
     __device__ __forceinline__ constexpr uint32_t limit()
     {
         return (sizeof(U) == 2 && N > 255u) ? 255u : N;
     }
 
-    template <uint32_t N, typename U>
+    template<uint32_t N, typename U>
     __device__ __forceinline__ U table(const uint32_t k)
     {
         const float value = __fmul_rn(static_cast<float>(k), 1.0f / static_cast<float>(N));
@@ -42,7 +42,7 @@ namespace plugin::quant
     }
 
     /// The involution itself: forward == backward. U is uint16_t (half) or uint32_t (float32).
-    template <uint32_t N, typename U>
+    template<uint32_t N, typename U>
     __device__ __forceinline__ U apply(const U x)
     {
         constexpr uint32_t k_max = limit<N, U>();
@@ -70,4 +70,4 @@ namespace plugin::quant
         }
         return x;
     }
-}
+} // namespace plugin::quant

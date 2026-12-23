@@ -8,12 +8,11 @@
 #include <stdexcept>
 #include <vector>
 
-#include "compressed/macros.h"
 #include "compressed/cuda/memory.h"
 #include "compressed/cuda/plugins/filters.h"
+#include "compressed/macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -28,7 +27,8 @@ NAMESPACE_COMPRESSED_IMAGE
         {
         public:
             segment_table(std::vector<size_t> offsets, std::vector<size_t> lengths)
-                : m_offsets(std::move(offsets)), m_lengths(std::move(lengths))
+                : m_offsets(std::move(offsets))
+                , m_lengths(std::move(lengths))
             {
                 // The plugins see the buffers from the first segment on (offsets relative to it), so a scan never
                 // touches data in front of the table.
@@ -85,12 +85,14 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             /// \brief Whether `filter` leaves a buffer of this layout unchanged, so it need not run at all.
             ///
-            /// hilbert leaves a chunk of fewer than two rows in place, med / med2 pass data of unknown width through. Both are the identity in either direction, so skipping them writes the same bytes as
-            /// running them (which used to cost one device-to-device copy per chunk).
-            [[nodiscard]] inline bool is_identity(const gpu_filter& filter,
-                                                  const size_t length,
-                                                  const size_t type_size,
-                                                  const size_t row_stride)
+            /// hilbert leaves a chunk of fewer than two rows in place, med / med2 pass data of unknown width through.
+            /// Both are the identity in either direction, so skipping them writes the same bytes as running them (which
+            /// used to cost one device-to-device copy per chunk).
+            [[nodiscard]] inline bool is_identity(
+                const gpu_filter& filter,
+                const size_t length,
+                const size_t type_size,
+                const size_t row_stride)
             {
                 if (filter.type == enums::filter::hilbert)
                 {
@@ -103,68 +105,90 @@ NAMESPACE_COMPRESSED_IMAGE
                 return false;
             }
 
-            template <typename Plugin>
+            template<typename Plugin>
             [[nodiscard]] bool plugin_available(const Plugin& inst, const bool forward)
             {
                 if (inst.available())
                 {
                     return true;
                 }
-                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(std::format(
-                    "CUDA {} filter unavailable, likely because of a missing shared library. Skipping this filter{}.",
-                    enums::to_string(Plugin::filter_type()),
-                    forward ? "" : " in backward pipeline"
-                ));
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
+                    std::format(
+                        "CUDA {} filter unavailable, likely because of a missing shared library. Skipping this "
+                        "filter{}.",
+                        enums::to_string(Plugin::filter_type()),
+                        forward ? "" : " in backward pipeline"));
                 return false;
             }
 
-            /// \brief Run one filter over every segment of `table` in one launch; false (logged) if its plugin is not loaded.
-            [[nodiscard]] inline bool apply_filter(const gpu_filter& filter,
-                                                   const bool forward,
-                                                   const uint8_t* input,
-                                                   uint8_t* output,
-                                                   const segment_table& table,
-                                                   const size_t type_size,
-                                                   const size_t row_stride,
-                                                   const cudaStream_t stream)
+            /// \brief Run one filter over every segment of `table` in one launch; false (logged) if its plugin is not
+            /// loaded.
+            [[nodiscard]] inline bool apply_filter(
+                const gpu_filter& filter,
+                const bool forward,
+                const uint8_t* input,
+                uint8_t* output,
+                const segment_table& table,
+                const size_t type_size,
+                const size_t row_stride,
+                const cudaStream_t stream)
             {
                 // A partial element would leave the element-wise filters an untransformed tail.
                 if (std::ranges::any_of(table.lengths(), [&](const size_t length) { return length % type_size != 0; }))
                 {
-                    throw std::invalid_argument(std::format("The {} filter got a chunk that is not a whole number of "
-                                                            "{}-byte elements.", enums::to_string(filter.type), type_size));
+                    throw std::invalid_argument(
+                        std::format(
+                            "The {} filter got a chunk that is not a whole number of "
+                            "{}-byte elements.",
+                            enums::to_string(filter.type),
+                            type_size));
                 }
-                return with_plugin(filter, [&](const auto& inst)
-                {
-                    if (!plugin_available(inst, forward))
+                return with_plugin(
+                    filter,
+                    [&](const auto& inst)
                     {
-                        return false;
-                    }
-                    const uint8_t* first_input = input + table.base();
-                    uint8_t* first_output = output + table.base();
-                    if (forward)
-                    {
-                        inst.forward_segments(first_input, first_output, table.device(), type_size, row_stride, stream);
-                    }
-                    else
-                    {
-                        inst.backward_segments(first_input, first_output, table.device(), type_size, row_stride, stream);
-                    }
-                    return true;
-                });
+                        if (!plugin_available(inst, forward))
+                        {
+                            return false;
+                        }
+                        const uint8_t* first_input = input + table.base();
+                        uint8_t* first_output = output + table.base();
+                        if (forward)
+                        {
+                            inst.forward_segments(
+                                first_input,
+                                first_output,
+                                table.device(),
+                                type_size,
+                                row_stride,
+                                stream);
+                        }
+                        else
+                        {
+                            inst.backward_segments(
+                                first_input,
+                                first_output,
+                                table.device(),
+                                type_size,
+                                row_stride,
+                                stream);
+                        }
+                        return true;
+                    });
             }
 
-            [[nodiscard]] inline bool is_identity(const gpu_filter& filter,
-                                                  const segment_table& table,
-                                                  const size_t type_size,
-                                                  const size_t row_stride)
+            [[nodiscard]] inline bool is_identity(
+                const gpu_filter& filter,
+                const segment_table& table,
+                const size_t type_size,
+                const size_t row_stride)
             {
-                return std::all_of(table.lengths().begin(), table.lengths().end(), [&](const size_t length)
-                {
-                    return is_identity(filter, length, type_size, row_stride);
-                });
+                return std::all_of(
+                    table.lengths().begin(),
+                    table.lengths().end(),
+                    [&](const size_t length) { return is_identity(filter, length, type_size, row_stride); });
             }
-        }
+        } // namespace detail
 
 
         namespace detail
@@ -172,19 +196,20 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief Run `filters` in the given order and direction, ping-ponging between the two buffers.
             ///
             /// No temporary buffer and no copies: each successful filter writes into the buffer that is not holding
-            /// the current data. `a` holds the input and is clobbered. Every chunk of `layout` is filtered in one launch
-            /// per filter.
+            /// the current data. `a` holds the input and is clobbered. Every chunk of `layout` is filtered in one
+            /// launch per filter.
             ///
             /// \return whichever of `a` / `b` holds the final result (`a` if no filter ran).
-            template <typename T, typename It>
-            void* ping_pong(It begin,
-                            It end,
-                            const bool forward,
-                            void* a,
-                            void* b,
-                            const segment_table& layout,
-                            const size_t row_stride,
-                            const cudaStream_t stream)
+            template<typename T, typename It>
+            void* ping_pong(
+                It begin,
+                It end,
+                const bool forward,
+                void* a,
+                void* b,
+                const segment_table& layout,
+                const size_t row_stride,
+                const cudaStream_t stream)
             {
                 void* src = a;
                 void* dst = b;
@@ -195,32 +220,47 @@ NAMESPACE_COMPRESSED_IMAGE
                         continue;
                     }
                     // Filters that fail to load are skipped (logged inside `apply_filter`); the data stays where it is.
-                    if (apply_filter(*it, forward, static_cast<const uint8_t*>(src), static_cast<uint8_t*>(dst), layout,
-                                     sizeof(T), row_stride, stream))
+                    if (apply_filter(
+                            *it,
+                            forward,
+                            static_cast<const uint8_t*>(src),
+                            static_cast<uint8_t*>(dst),
+                            layout,
+                            sizeof(T),
+                            row_stride,
+                            stream))
                     {
                         std::swap(src, dst);
                     }
                 }
                 return src;
             }
-        }
+        } // namespace detail
 
 
         /// \brief Apply the forward filter pipeline to every segment (chunk) of a batch buffer, one launch per filter.
         ///
         /// Every segment is filtered like a buffer of its own; every segment shares `row_stride`. Returns the buffer
         /// (`input` or `output`) that holds the filtered data of every segment.
-        template <typename T>
-        void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
-                                     void* input,
-                                     void* output,
-                                     const segment_table& segments,
-                                     size_t row_stride = 0,
-                                     cudaStream_t stream = cudaStreamPerThread)
+        template<typename T>
+        void* apply_forward_pipeline(
+            const std::vector<gpu_filter>& filters,
+            void* input,
+            void* output,
+            const segment_table& segments,
+            size_t row_stride = 0,
+            cudaStream_t stream = cudaStreamPerThread)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            return detail::ping_pong<T>(filters.begin(), filters.end(), true, input, output, segments, row_stride,
-                                        stream);
+            return detail::ping_pong<T>(
+                filters.begin(),
+                filters.end(),
+                true,
+                input,
+                output,
+                segments,
+                row_stride,
+                stream);
         }
 
 
@@ -238,7 +278,9 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief Position of the `med` the per-chunk choice replaces: a med followed by a sign fold (zigzag /
         /// signmag), with a known width and the med plugin loaded. nullopt otherwise.
-        inline std::optional<size_t> predictor_choice_at(const std::vector<gpu_filter>& filters, const size_t row_stride)
+        inline std::optional<size_t> predictor_choice_at(
+            const std::vector<gpu_filter>& filters,
+            const size_t row_stride)
         {
             if (row_stride == 0 || !filter::med::instance().available() || !filter::med2::instance().available())
             {
@@ -246,8 +288,8 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             for (size_t i = 0; i + 1 < filters.size(); ++i)
             {
-                if (filters[i].type == enums::filter::med
-                    && (filters[i + 1].type == enums::filter::zigzag || filters[i + 1].type == enums::filter::signmag))
+                if (filters[i].type == enums::filter::med &&
+                    (filters[i + 1].type == enums::filter::zigzag || filters[i + 1].type == enums::filter::signmag))
                 {
                     return i;
                 }
@@ -256,8 +298,10 @@ NAMESPACE_COMPRESSED_IMAGE
         }
 
         /// \brief The filter list a chunk records for `mode` (`filters` itself for med).
-        inline std::vector<gpu_filter> chosen_pipeline(std::vector<gpu_filter> filters, const size_t row_stride,
-                                                       const predictor mode)
+        inline std::vector<gpu_filter> chosen_pipeline(
+            std::vector<gpu_filter> filters,
+            const size_t row_stride,
+            const predictor mode)
         {
             const auto at = predictor_choice_at(filters, row_stride);
             if (!at || mode == predictor::med)
@@ -266,8 +310,9 @@ NAMESPACE_COMPRESSED_IMAGE
             }
             if (mode == predictor::none)
             {
-                filters.erase(filters.begin() + static_cast<std::ptrdiff_t>(*at),
-                              filters.begin() + static_cast<std::ptrdiff_t>(*at + 2));
+                filters.erase(
+                    filters.begin() + static_cast<std::ptrdiff_t>(*at),
+                    filters.begin() + static_cast<std::ptrdiff_t>(*at + 2));
             }
             else
             {
@@ -281,17 +326,19 @@ NAMESPACE_COMPRESSED_IMAGE
         /// Where predictor_choice_at finds a place, med::select_forward estimates every segment from the data reaching
         /// med, writes its mode to `modes` (device, one per segment, read back with the compressed sizes) and runs the
         /// chosen med / med2 forward; the sign fold then runs over the predicted segments only (the others have length
-        /// 0 in its table), so segments without a predictor never move and land in the same buffer as the rest. Each segment
-        /// gets the bytes chosen_pipeline(filters, row_stride, mode) writes on its own. Elsewhere `modes` is filled
-        /// with med and this is apply_forward_pipeline. Returns the buffer (`input` or `output`) holding the result.
-        template <typename T>
-        void* apply_forward_pipeline(const std::vector<gpu_filter>& filters,
-                                     void* input,
-                                     void* output,
-                                     const segment_table& segments,
-                                     const size_t row_stride,
-                                     int8_t* modes,
-                                     const cudaStream_t stream = cudaStreamPerThread)
+        /// 0 in its table), so segments without a predictor never move and land in the same buffer as the rest. Each
+        /// segment gets the bytes chosen_pipeline(filters, row_stride, mode) writes on its own. Elsewhere `modes` is
+        /// filled with med and this is apply_forward_pipeline. Returns the buffer (`input` or `output`) holding the
+        /// result.
+        template<typename T>
+        void* apply_forward_pipeline(
+            const std::vector<gpu_filter>& filters,
+            void* input,
+            void* output,
+            const segment_table& segments,
+            const size_t row_stride,
+            int8_t* modes,
+            const cudaStream_t stream = cudaStreamPerThread)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             const auto at = predictor_choice_at(filters, row_stride);
@@ -300,8 +347,15 @@ NAMESPACE_COMPRESSED_IMAGE
                 cuda_api::instance().memset_async(modes, 0, segments.size());
                 return apply_forward_pipeline<T>(filters, input, output, segments, row_stride, stream);
             }
-            void* src = detail::ping_pong<T>(filters.begin(), filters.begin() + static_cast<std::ptrdiff_t>(*at), true,
-                                             input, output, segments, row_stride, stream);
+            void* src = detail::ping_pong<T>(
+                filters.begin(),
+                filters.begin() + static_cast<std::ptrdiff_t>(*at),
+                true,
+                input,
+                output,
+                segments,
+                row_stride,
+                stream);
             void* dst = src == input ? output : input;
             const size_t count = segments.size();
             // One scratch buffer: 3 estimate sums, then the fold's length table.
@@ -311,55 +365,88 @@ NAMESPACE_COMPRESSED_IMAGE
             auto folded_segments = segments.device();
             folded_segments.lengths = scratch.get() + count * 3;
             static_assert(sizeof(size_t) == sizeof(unsigned long long));
-            filter::med::instance().select_forward(src_bytes, dst_bytes, segments.device(), sizeof(T), row_stride,
-                                                   reinterpret_cast<unsigned long long*>(scratch.get()), modes,
-                                                   scratch.get() + count * 3, stream);
-            const bool folded = detail::with_plugin(filters[*at + 1], [&](const auto& fold)
-            {
-                if (fold.available())
+            filter::med::instance().select_forward(
+                src_bytes,
+                dst_bytes,
+                segments.device(),
+                sizeof(T),
+                row_stride,
+                reinterpret_cast<unsigned long long*>(scratch.get()),
+                modes,
+                scratch.get() + count * 3,
+                stream);
+            const bool folded = detail::with_plugin(
+                filters[*at + 1],
+                [&](const auto& fold)
                 {
-                    fold.forward_segments(dst_bytes, src_bytes, folded_segments, sizeof(T), row_stride, stream);
-                }
-                return fold.available();
-            });
+                    if (fold.available())
+                    {
+                        fold.forward_segments(dst_bytes, src_bytes, folded_segments, sizeof(T), row_stride, stream);
+                    }
+                    return fold.available();
+                });
             if (!folded)
             {
                 throw std::runtime_error("The sign fold after med is unavailable for the predictor choice.");
             }
-            return detail::ping_pong<T>(filters.begin() + static_cast<std::ptrdiff_t>(*at + 2), filters.end(), true,
-                                        src, dst, segments, row_stride, stream);
+            return detail::ping_pong<T>(
+                filters.begin() + static_cast<std::ptrdiff_t>(*at + 2),
+                filters.end(),
+                true,
+                src,
+                dst,
+                segments,
+                row_stride,
+                stream);
         }
 
 
         namespace detail
         {
             /// \brief Run one elementwise filter forward over segments [first, last) of `table`, in one launch: the
-            /// device table sliced (`lengths` replaces its lengths if given, e.g. the fold table of the predictor choice).
-            inline void apply_slice(const gpu_filter& filter, const void* input, void* output, const segment_table& table,
-                                    const size_t first, const size_t last, const size_t* lengths, const size_t type_size,
-                                    const size_t row_stride, const cudaStream_t stream)
+            /// device table sliced (`lengths` replaces its lengths if given, e.g. the fold table of the predictor
+            /// choice).
+            inline void apply_slice(
+                const gpu_filter& filter,
+                const void* input,
+                void* output,
+                const segment_table& table,
+                const size_t first,
+                const size_t last,
+                const size_t* lengths,
+                const size_t type_size,
+                const size_t row_stride,
+                const cudaStream_t stream)
             {
                 auto slice = table.device();
                 slice.offsets += first;
                 slice.lengths = (lengths ? lengths : slice.lengths) + first;
                 slice.count = last - first;
-                const bool done = with_plugin(filter, [&](const auto& inst)
-                {
-                    if (inst.available())
+                const bool done = with_plugin(
+                    filter,
+                    [&](const auto& inst)
                     {
-                        inst.forward_segments(static_cast<const uint8_t*>(input) + table.base(),
-                                              static_cast<uint8_t*>(output) + table.base(), slice, type_size,
-                                              row_stride, stream);
-                    }
-                    return inst.available();
-                });
+                        if (inst.available())
+                        {
+                            inst.forward_segments(
+                                static_cast<const uint8_t*>(input) + table.base(),
+                                static_cast<uint8_t*>(output) + table.base(),
+                                slice,
+                                type_size,
+                                row_stride,
+                                stream);
+                        }
+                        return inst.available();
+                    });
                 if (!done)
                 {
-                    throw std::runtime_error(std::format("The {} filter (segmented) is unavailable for a mixed batch.",
-                                                         enums::to_string(filter.type)));
+                    throw std::runtime_error(
+                        std::format(
+                            "The {} filter (segmented) is unavailable for a mixed batch.",
+                            enums::to_string(filter.type)));
                 }
             }
-        }
+        } // namespace detail
 
         /// \brief The segmented forward pipeline where segment s takes `pipelines[s]`, all of which differ only in
         /// elementwise stages (the per-chunk variants: the head before med and the sign fold after it).
@@ -369,21 +456,27 @@ NAMESPACE_COMPRESSED_IMAGE
         /// run of segments sharing it; with `modes` (device, one per segment) med is chosen per segment in one select
         /// launch as in the single-pipeline call, and the folds run per run over its fold table. Each segment gets
         /// the bytes its own pipeline writes on its own (chosen_pipeline for its mode). Returns `input` or `output`.
-        template <typename T>
-        void* apply_forward_pipelines(std::span<const std::vector<gpu_filter>* const> pipelines,
-                                      void* input,
-                                      void* output,
-                                      const segment_table& segments,
-                                      const size_t row_stride,
-                                      int8_t* modes,
-                                      const cudaStream_t stream = cudaStreamPerThread)
+        template<typename T>
+        void* apply_forward_pipelines(
+            std::span<const std::vector<gpu_filter>* const> pipelines,
+            void* input,
+            void* output,
+            const segment_table& segments,
+            const size_t row_stride,
+            int8_t* modes,
+            const cudaStream_t stream = cudaStreamPerThread)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             const auto& first = *pipelines.front();
-            const bool uniform = std::ranges::all_of(pipelines, [&](const auto* p)
-            {
-                return std::ranges::equal(*p, first, [](const gpu_filter& a, const gpu_filter& b) { return a.type == b.type; });
-            });
+            const bool uniform = std::ranges::all_of(
+                pipelines,
+                [&](const auto* p)
+                {
+                    return std::ranges::equal(
+                        *p,
+                        first,
+                        [](const gpu_filter& a, const gpu_filter& b) { return a.type == b.type; });
+                });
             if (uniform)
             {
                 return modes ? apply_forward_pipeline<T>(first, input, output, segments, row_stride, modes, stream)
@@ -424,36 +517,70 @@ NAMESPACE_COMPRESSED_IMAGE
                     auto scratch = make_device_buffer_async<size_t>(count * 4);
                     static_assert(sizeof(size_t) == sizeof(unsigned long long));
                     filter::med::instance().select_forward(
-                        static_cast<uint8_t*>(src) + segments.base(), static_cast<uint8_t*>(dst) + segments.base(),
-                        segments.device(), sizeof(T), row_stride, reinterpret_cast<unsigned long long*>(scratch.get()),
-                        modes, scratch.get() + count * 3, stream);
-                    for_each_run(stage + 1, [&](const gpu_filter& fold, const size_t start, const size_t end)
-                    {
-                        detail::apply_slice(fold, dst, src, segments, start, end, scratch.get() + count * 3, sizeof(T),
-                                            row_stride, stream);
-                    });
+                        static_cast<uint8_t*>(src) + segments.base(),
+                        static_cast<uint8_t*>(dst) + segments.base(),
+                        segments.device(),
+                        sizeof(T),
+                        row_stride,
+                        reinterpret_cast<unsigned long long*>(scratch.get()),
+                        modes,
+                        scratch.get() + count * 3,
+                        stream);
+                    for_each_run(
+                        stage + 1,
+                        [&](const gpu_filter& fold, const size_t start, const size_t end)
+                        {
+                            detail::apply_slice(
+                                fold,
+                                dst,
+                                src,
+                                segments,
+                                start,
+                                end,
+                                scratch.get() + count * 3,
+                                sizeof(T),
+                                row_stride,
+                                stream);
+                        });
                     ++stage;
                     continue;
                 }
-                const bool common = std::ranges::all_of(pipelines, [&](const auto* p)
-                {
-                    return (*p)[stage].type == first[stage].type;
-                });
+                const bool common = std::ranges::all_of(
+                    pipelines,
+                    [&](const auto* p) { return (*p)[stage].type == first[stage].type; });
                 if (common)
                 {
-                    if (detail::ping_pong<T>(first.begin() + static_cast<std::ptrdiff_t>(stage),
-                                             first.begin() + static_cast<std::ptrdiff_t>(stage + 1), true, src, dst,
-                                             segments, row_stride, stream) == dst)
+                    if (detail::ping_pong<T>(
+                            first.begin() + static_cast<std::ptrdiff_t>(stage),
+                            first.begin() + static_cast<std::ptrdiff_t>(stage + 1),
+                            true,
+                            src,
+                            dst,
+                            segments,
+                            row_stride,
+                            stream) == dst)
                     {
                         std::swap(src, dst);
                     }
                     continue;
                 }
                 // A differing stage is elementwise (never an identity), so every run moves to `dst`.
-                for_each_run(stage, [&](const gpu_filter& filter, const size_t start, const size_t end)
-                {
-                    detail::apply_slice(filter, src, dst, segments, start, end, nullptr, sizeof(T), row_stride, stream);
-                });
+                for_each_run(
+                    stage,
+                    [&](const gpu_filter& filter, const size_t start, const size_t end)
+                    {
+                        detail::apply_slice(
+                            filter,
+                            src,
+                            dst,
+                            segments,
+                            start,
+                            end,
+                            nullptr,
+                            sizeof(T),
+                            row_stride,
+                            stream);
+                    });
                 std::swap(src, dst);
             }
             return src;
@@ -464,17 +591,25 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// The inverse of the segmented apply_forward_pipeline; returns the buffer (`input` or `output`) that holds
         /// the unfiltered data of every segment.
-        template <typename T>
-        void* apply_backward_pipeline(const std::vector<gpu_filter>& filters,
-                                      void* input,
-                                      void* output,
-                                      const segment_table& segments,
-                                      size_t row_stride = 0,
-                                      cudaStream_t stream = cudaStreamPerThread)
+        template<typename T>
+        void* apply_backward_pipeline(
+            const std::vector<gpu_filter>& filters,
+            void* input,
+            void* output,
+            const segment_table& segments,
+            size_t row_stride = 0,
+            cudaStream_t stream = cudaStreamPerThread)
         {
             _COMPRESSED_PROFILE_FUNCTION();
-            return detail::ping_pong<T>(filters.rbegin(), filters.rend(), false, input, output, segments, row_stride,
-                                        stream);
+            return detail::ping_pong<T>(
+                filters.rbegin(),
+                filters.rend(),
+                false,
+                input,
+                output,
+                segments,
+                row_stride,
+                stream);
         }
 
 
@@ -503,39 +638,49 @@ NAMESPACE_COMPRESSED_IMAGE
         /// so the blocks of one chunk sit back to back. A segment that would not shrink is stored as is with the plain
         /// block layout (a chunk's block bytes add up to its packed length). Returns false without the plugin
         /// (logged): nothing is packed or written.
-        template <typename T>
-        bool pack_forward(const std::byte* input,
-                          std::byte* output,
-                          const segment_table& segments,
-                          const size_t block_size,
-                          std::span<const size_t> first_block,
-                          void** block_ptrs,
-                          size_t* block_bytes)
+        template<typename T>
+        bool pack_forward(
+            const std::byte* input,
+            std::byte* output,
+            const segment_table& segments,
+            const size_t block_size,
+            std::span<const size_t> first_block,
+            void** block_ptrs,
+            size_t* block_bytes)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             auto& inst = filter::planepack::instance();
             if (!inst.available())
             {
-                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn("CUDA planepack filter unavailable, likely because of a missing shared library. "
-                                   "Skipping this filter.");
+                NAMESPACE_COMPRESSED_IMAGE::get_logger()->warn(
+                    "CUDA planepack filter unavailable, likely because of a missing shared library. "
+                    "Skipping this filter.");
                 return false;
             }
             auto device_first_block = cuda_device_buffer_async<size_t>::from_host(first_block);
             auto packed_lengths = make_device_buffer_async<size_t>(segments.size());
-            inst.pack(reinterpret_cast<const uint8_t*>(input + segments.base()),
-                      reinterpret_cast<uint8_t*>(output + segments.base()),
-                      segments.device(), sizeof(T), packed_lengths.get(), block_size, device_first_block.get(),
-                      block_ptrs, block_bytes, cudaStreamPerThread);
+            inst.pack(
+                reinterpret_cast<const uint8_t*>(input + segments.base()),
+                reinterpret_cast<uint8_t*>(output + segments.base()),
+                segments.device(),
+                sizeof(T),
+                packed_lengths.get(),
+                block_size,
+                device_first_block.get(),
+                block_ptrs,
+                block_bytes,
+                cudaStreamPerThread);
             return true;
         }
 
         /// \brief The inverse of pack_forward: `segments` holds the unpacked lengths, `packed_lengths` the lengths the
         /// codec restored. Returns the buffer holding the unpacked data (`input` if no segment was packed).
-        template <typename T>
-        std::byte* unpack_backward(std::byte* input,
-                                   std::byte* output,
-                                   const segment_table& segments,
-                                   const std::vector<size_t>& packed_lengths)
+        template<typename T>
+        std::byte* unpack_backward(
+            std::byte* input,
+            std::byte* output,
+            const segment_table& segments,
+            const std::vector<size_t>& packed_lengths)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             if (packed_lengths == segments.lengths())
@@ -545,14 +690,19 @@ NAMESPACE_COMPRESSED_IMAGE
             auto& inst = filter::planepack::instance();
             if (!inst.available())
             {
-                throw std::runtime_error("Data packed with planepack needs the planepack plugin to decompress, but it "
-                                         "is not loaded.");
+                throw std::runtime_error(
+                    "Data packed with planepack needs the planepack plugin to decompress, but it "
+                    "is not loaded.");
             }
             auto device_packed = cuda_device_buffer_async<size_t>::from_host(std::span<const size_t>(packed_lengths));
-            inst.unpack(reinterpret_cast<const uint8_t*>(input + segments.base()),
-                        reinterpret_cast<uint8_t*>(output + segments.base()),
-                        segments.device(), sizeof(T), device_packed.get(), cudaStreamPerThread);
+            inst.unpack(
+                reinterpret_cast<const uint8_t*>(input + segments.base()),
+                reinterpret_cast<uint8_t*>(output + segments.base()),
+                segments.device(),
+                sizeof(T),
+                device_packed.get(),
+                cudaStreamPerThread);
             return output;
         }
-    }
-}
+    } // namespace cuda
+} // namespace NAMESPACE_COMPRESSED_IMAGE

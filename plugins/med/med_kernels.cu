@@ -1,7 +1,7 @@
-#include <cuda_runtime.h>
+#include <cstdint>
 #include <cuda/std/array>
 #include <cuda/std/type_traits>
-#include <cstdint>
+#include <cuda_runtime.h>
 
 #include "common/segments.cuh"
 
@@ -41,7 +41,7 @@ namespace
     constexpr uint32_t s_warps_per_block = 4;
     constexpr uint32_t s_prefetch = 8;
 
-    template <typename T>
+    template<typename T>
     __device__ __forceinline__ T med_predict(T w, T n, T nw)
     {
         const T lo = w < n ? w : n;
@@ -58,7 +58,7 @@ namespace
     }
 
     /// Prediction for (row, col) given its neighbours; the neighbours are only read where the rule uses them.
-    template <typename T>
+    template<typename T>
     __device__ __forceinline__ T predict(size_t row, size_t col, T w, T n, T nw)
     {
         const bool strip_first = col % s_strip == 0;
@@ -78,7 +78,7 @@ namespace
     // ##########################################################################
 
     /// Prediction for element i at (row, col) of a buffer `width` wide, over the Stride x Stride phase planes.
-    template <typename T, uint32_t Stride>
+    template<typename T, uint32_t Stride>
     __device__ __forceinline__ T predict_at(const T* input, size_t i, size_t row, size_t col, size_t width)
     {
         const size_t plane_row = row / Stride;
@@ -89,12 +89,13 @@ namespace
         return predict(plane_row, plane_col, w, n, nw);
     }
 
-    template <typename T, uint32_t Stride>
-    __global__ void med_forward_kernel(const uint8_t* __restrict__ d_input,
-                                       uint8_t* __restrict__ d_output,
-                                       const plugin::segments segs,
-                                       const size_t width,
-                                       const size_t first)
+    template<typename T, uint32_t Stride>
+    __global__ void med_forward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t width,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t num_elements = segs.bytes(s) / sizeof(T);
@@ -108,38 +109,39 @@ namespace
     }
 
     /// Four adjacent elements of a lane in one aligned load / store (s_lane_columns == 4); none for 8-byte elements.
-    template <typename T>
+    template<typename T>
     struct lane_vector
     {
         using type = void;
     };
 
-    template <>
+    template<>
     struct lane_vector<uint8_t>
     {
         using type = uint32_t;
     };
 
-    template <>
+    template<>
     struct lane_vector<uint16_t>
     {
         using type = uint2;
     };
 
-    template <>
+    template<>
     struct lane_vector<uint32_t>
     {
         using type = uint4;
     };
 
     /// One warp per strip of a phase plane: `strips` per plane, Stride * Stride planes.
-    template <typename T, uint32_t Stride>
-    __global__ void med_backward_kernel(const uint8_t* __restrict__ d_input,
-                                        uint8_t* __restrict__ d_output,
-                                        const plugin::segments segs,
-                                        const size_t width,
-                                        const size_t strips,
-                                        const size_t first)
+    template<typename T, uint32_t Stride>
+    __global__ void med_backward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const size_t width,
+        const size_t strips,
+        const size_t first)
     {
         using lane_values = cuda::std::array<T, s_lane_columns>;
         using vector = typename lane_vector<T>::type;
@@ -178,8 +180,13 @@ namespace
         const uint32_t lane = threadIdx.x % 32;
         const size_t first_col = strip * s_strip + lane * s_lane_columns;
         // This lane's columns inside a full row and inside the last (possibly partial) row.
-        const uint32_t cols = first_col < plane_width ? static_cast<uint32_t>(plane_width - first_col < s_lane_columns ? plane_width - first_col : s_lane_columns) : 0;
-        const uint32_t last_cols = first_col < last_row ? static_cast<uint32_t>(last_row - first_col < cols ? last_row - first_col : cols) : 0;
+        const uint32_t cols =
+            first_col < plane_width
+                ? static_cast<uint32_t>(
+                      plane_width - first_col < s_lane_columns ? plane_width - first_col : s_lane_columns)
+                : 0;
+        const uint32_t last_cols =
+            first_col < last_row ? static_cast<uint32_t>(last_row - first_col < cols ? last_row - first_col : cols) : 0;
         // Column first_col starts a strip (predicts from N) only for lane 0; the row start is aligned for vectors when
         // the width is a multiple of the lane's four columns (segments are 256-byte aligned). med2 loads strided.
         const bool strip_first = lane == 0;
@@ -303,43 +310,55 @@ namespace
     // Launch
     // ##########################################################################
 
-    template <typename T, uint32_t Stride>
-    cudaError_t launch_med(const uint8_t* d_input,
-                           uint8_t* d_output,
-                           const plugin::segments& segs,
-                           size_t max_length,
-                           size_t width,
-                           bool forward,
-                           cudaStream_t stream)
+    template<typename T, uint32_t Stride>
+    cudaError_t launch_med(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t width,
+        bool forward,
+        cudaStream_t stream)
     {
         if (forward)
         {
             constexpr size_t threads = 256;
             const unsigned int blocks = plugin::blocks_for(max_length / sizeof(T), threads);
-            return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-            {
-                med_forward_kernel<T, Stride><<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, width, first);
-            });
+            return plugin::for_each_slice(
+                segs.count,
+                [&](const size_t first, const unsigned int n)
+                {
+                    med_forward_kernel<T, Stride>
+                        <<<dim3(blocks, n), threads, 0, stream>>>(d_input, d_output, segs, width, first);
+                });
         }
         // Every segment has the same width, so the same strips; a row count per segment is derived in the kernel.
         const size_t strips = ((width + Stride - 1) / Stride + s_strip - 1) / s_strip;
         const unsigned int blocks = plugin::blocks_for(strips * Stride * Stride, s_warps_per_block);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            med_backward_kernel<T, Stride><<<dim3(blocks, n), s_warps_per_block * 32, 0, stream>>>(
-                d_input, d_output, segs, width, strips, first);
-        });
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
+            {
+                med_backward_kernel<T, Stride><<<dim3(blocks, n), s_warps_per_block * 32, 0, stream>>>(
+                    d_input,
+                    d_output,
+                    segs,
+                    width,
+                    strips,
+                    first);
+            });
     }
 
-    template <uint32_t Stride>
-    cudaError_t run_med(const uint8_t* d_input,
-                        uint8_t* d_output,
-                        const plugin::segments& segs,
-                        size_t max_length,
-                        size_t type_size,
-                        size_t row_stride,
-                        bool forward,
-                        cudaStream_t stream)
+    template<uint32_t Stride>
+    cudaError_t run_med(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        size_t max_length,
+        size_t type_size,
+        size_t row_stride,
+        bool forward,
+        cudaStream_t stream)
     {
         if (row_stride == 0)
         {
@@ -347,11 +366,16 @@ namespace
         }
         switch (type_size)
         {
-        case 1: return launch_med<uint8_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
-        case 2: return launch_med<uint16_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
-        case 4: return launch_med<uint32_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
-        case 8: return launch_med<uint64_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
-        default: return cudaErrorInvalidValue;
+        case 1:
+            return launch_med<uint8_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        case 2:
+            return launch_med<uint16_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        case 4:
+            return launch_med<uint32_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        case 8:
+            return launch_med<uint64_t, Stride>(d_input, d_output, segs, max_length, row_stride, forward, stream);
+        default:
+            return cudaErrorInvalidValue;
         }
     }
 
@@ -377,7 +401,7 @@ namespace
     constexpr size_t s_select_first_row = 2;
     constexpr size_t s_select_group = 8;
 
-    template <typename T>
+    template<typename T>
     __device__ __forceinline__ T fold(const T r)
     {
         using S = cuda::std::make_signed_t<T>;
@@ -385,7 +409,7 @@ namespace
         return static_cast<T>(static_cast<T>(static_cast<T>(r) << 1) ^ static_cast<T>(v >> (sizeof(T) * 8 - 1)));
     }
 
-    template <typename T>
+    template<typename T>
     __device__ __forceinline__ unsigned int bit_length(const T v)
     {
         if constexpr (sizeof(T) == 8)
@@ -403,12 +427,13 @@ namespace
         return rows > s_select_first_row ? (rows - s_select_first_row + s_select_row_step - 1) / s_select_row_step : 0;
     }
 
-    template <typename T>
-    __global__ void estimate_kernel(const uint8_t* __restrict__ d_input,
-                                    const plugin::segments segs,
-                                    const size_t width,
-                                    unsigned long long* __restrict__ sums,
-                                    const size_t first)
+    template<typename T>
+    __global__ void estimate_kernel(
+        const uint8_t* __restrict__ d_input,
+        const plugin::segments segs,
+        const size_t width,
+        unsigned long long* __restrict__ sums,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const size_t num_elements = segs.bytes(s) / sizeof(T);
@@ -450,10 +475,11 @@ namespace
         }
     }
 
-    __global__ void choose_kernel(const unsigned long long* __restrict__ sums,
-                                  const plugin::segments segs,
-                                  int8_t* __restrict__ modes,
-                                  size_t* __restrict__ fold_lengths)
+    __global__ void choose_kernel(
+        const unsigned long long* __restrict__ sums,
+        const plugin::segments segs,
+        int8_t* __restrict__ modes,
+        size_t* __restrict__ fold_lengths)
     {
         const size_t s = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
         if (s >= segs.count)
@@ -480,13 +506,14 @@ namespace
     }
 
     /// med_forward_kernel with each segment's chosen stride (med: 1, med2: 2); segments without prediction return.
-    template <typename T>
-    __global__ void chosen_forward_kernel(const uint8_t* __restrict__ d_input,
-                                          uint8_t* __restrict__ d_output,
-                                          const plugin::segments segs,
-                                          const int8_t* __restrict__ modes,
-                                          const size_t width,
-                                          const size_t first)
+    template<typename T>
+    __global__ void chosen_forward_kernel(
+        const uint8_t* __restrict__ d_input,
+        uint8_t* __restrict__ d_output,
+        const plugin::segments segs,
+        const int8_t* __restrict__ modes,
+        const size_t width,
+        const size_t first)
     {
         const size_t s = first + blockIdx.y;
         const int8_t mode = modes[s];
@@ -500,21 +527,22 @@ namespace
         T* output = reinterpret_cast<T*>(d_output + segs.offset(s));
         const size_t row = i / width;
         const size_t col = i % width;
-        const T prediction = mode == 2 ? predict_at<T, 2>(input, i, row, col, width)
-                                       : predict_at<T, 1>(input, i, row, col, width);
+        const T prediction =
+            mode == 2 ? predict_at<T, 2>(input, i, row, col, width) : predict_at<T, 1>(input, i, row, col, width);
         output[i] = static_cast<T>(input[i] - prediction);
     }
 
-    template <typename T>
-    cudaError_t launch_select(const uint8_t* d_input,
-                              uint8_t* d_output,
-                              const plugin::segments& segs,
-                              const size_t max_length,
-                              const size_t width,
-                              unsigned long long* sums,
-                              int8_t* modes,
-                              size_t* fold_lengths,
-                              cudaStream_t stream)
+    template<typename T>
+    cudaError_t launch_select(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        const size_t max_length,
+        const size_t width,
+        unsigned long long* sums,
+        int8_t* modes,
+        size_t* fold_lengths,
+        cudaStream_t stream)
     {
         if (const cudaError_t err = cudaMemsetAsync(sums, 0, segs.count * 3 * sizeof(unsigned long long), stream);
             err != cudaSuccess)
@@ -526,12 +554,12 @@ namespace
         const size_t max_samples = max_rows > s_select_first_row
                                        ? (max_rows - s_select_first_row + s_select_row_step - 1) / s_select_row_step
                                        : 0;
-        const unsigned int blocks = plugin::blocks_for(max_samples * ((width + s_select_group - 1) / s_select_group),
-                                                       threads);
-        if (const cudaError_t err = plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-            {
-                estimate_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, segs, width, sums, first);
-            });
+        const unsigned int blocks =
+            plugin::blocks_for(max_samples * ((width + s_select_group - 1) / s_select_group), threads);
+        if (const cudaError_t err = plugin::for_each_slice(
+                segs.count,
+                [&](const size_t first, const unsigned int n)
+                { estimate_kernel<T><<<dim3(blocks, n), threads, 0, stream>>>(d_input, segs, width, sums, first); });
             err != cudaSuccess)
         {
             return err;
@@ -542,23 +570,26 @@ namespace
             return err;
         }
         const unsigned int forward_blocks = plugin::blocks_for(max_length / sizeof(T), threads);
-        return plugin::for_each_slice(segs.count, [&](const size_t first, const unsigned int n)
-        {
-            chosen_forward_kernel<T><<<dim3(forward_blocks, n), threads, 0, stream>>>(d_input, d_output, segs, modes,
-                                                                                       width, first);
-        });
+        return plugin::for_each_slice(
+            segs.count,
+            [&](const size_t first, const unsigned int n)
+            {
+                chosen_forward_kernel<T>
+                    <<<dim3(forward_blocks, n), threads, 0, stream>>>(d_input, d_output, segs, modes, width, first);
+            });
     }
 
-    cudaError_t run_select(const uint8_t* d_input,
-                           uint8_t* d_output,
-                           const plugin::segments& segs,
-                           const size_t max_length,
-                           const size_t type_size,
-                           const size_t width,
-                           unsigned long long* sums,
-                           int8_t* modes,
-                           size_t* fold_lengths,
-                           cudaStream_t stream)
+    cudaError_t run_select(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const plugin::segments& segs,
+        const size_t max_length,
+        const size_t type_size,
+        const size_t width,
+        unsigned long long* sums,
+        int8_t* modes,
+        size_t* fold_lengths,
+        cudaStream_t stream)
     {
         if (width == 0 || segs.count == 0)
         {
@@ -566,110 +597,156 @@ namespace
         }
         switch (type_size)
         {
-        case 1: return launch_select<uint8_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
-        case 2: return launch_select<uint16_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
-        case 4: return launch_select<uint32_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
-        case 8: return launch_select<uint64_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
-        default: return cudaErrorInvalidValue;
+        case 1:
+            return launch_select<
+                uint8_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
+        case 2:
+            return launch_select<
+                uint16_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
+        case 4:
+            return launch_select<
+                uint32_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
+        case 8:
+            return launch_select<
+                uint64_t>(d_input, d_output, segs, max_length, width, sums, modes, fold_lengths, stream);
+        default:
+            return cudaErrorInvalidValue;
         }
     }
-}
+} // namespace
 
 // ##########################################################################
 // C-/C++-API exports
 // ##########################################################################
 
-extern "C" {
-
-/// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
-PLUGIN_EXPORT cudaError_t run_med_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
+extern "C"
 {
-    (void)span;
-    return run_med<1>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                       row_stride, /*forward=*/true, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
+    PLUGIN_EXPORT cudaError_t run_med_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        return run_med<1>(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            row_stride,
+            /*forward=*/true,
+            stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_med_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)span;
-    return run_med<1>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                       row_stride, /*forward=*/false, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_med_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        return run_med<1>(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            row_stride,
+            /*forward=*/false,
+            stream);
+    }
 
-/// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
-PLUGIN_EXPORT cudaError_t run_med2_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)span;
-    return run_med<2>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                       row_stride, /*forward=*/true, stream);
-}
+    /// Every segment of a batch buffer in one launch (see plugin::segments); all segments share `row_stride`.
+    PLUGIN_EXPORT cudaError_t run_med2_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        return run_med<2>(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            row_stride,
+            /*forward=*/true,
+            stream);
+    }
 
-PLUGIN_EXPORT cudaError_t run_med2_backward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t span,
-    size_t type_size,
-    size_t row_stride,
-    cudaStream_t stream)
-{
-    (void)span;
-    return run_med<2>(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                       row_stride, /*forward=*/false, stream);
-}
+    PLUGIN_EXPORT cudaError_t run_med2_backward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t span,
+        size_t type_size,
+        size_t row_stride,
+        cudaStream_t stream)
+    {
+        (void)span;
+        return run_med<2>(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            row_stride,
+            /*forward=*/false,
+            stream);
+    }
 
-/// The predictor of every segment and its forward pass (see choose_kernel): `sums` is scratch of 3 * count, `modes`
-/// gets count entries (0 med, 1 none, 2 med2), `fold_lengths` count (the length of a predicted segment, else 0).
-/// Segments without prediction are not written to `d_output`.
-PLUGIN_EXPORT cudaError_t run_med_select_forward_segments(
-    const uint8_t* d_input,
-    uint8_t* d_output,
-    const size_t* d_offsets,
-    const size_t* d_lengths,
-    size_t count,
-    size_t max_length,
-    size_t type_size,
-    size_t row_stride,
-    unsigned long long* d_sums,
-    int8_t* d_modes,
-    size_t* d_fold_lengths,
-    cudaStream_t stream)
-{
-    return run_select(d_input, d_output, plugin::segments{d_offsets, d_lengths, count}, max_length, type_size,
-                      row_stride, d_sums, d_modes, d_fold_lengths, stream);
-}
+    /// The predictor of every segment and its forward pass (see choose_kernel): `sums` is scratch of 3 * count, `modes`
+    /// gets count entries (0 med, 1 none, 2 med2), `fold_lengths` count (the length of a predicted segment, else 0).
+    /// Segments without prediction are not written to `d_output`.
+    PLUGIN_EXPORT cudaError_t run_med_select_forward_segments(
+        const uint8_t* d_input,
+        uint8_t* d_output,
+        const size_t* d_offsets,
+        const size_t* d_lengths,
+        size_t count,
+        size_t max_length,
+        size_t type_size,
+        size_t row_stride,
+        unsigned long long* d_sums,
+        int8_t* d_modes,
+        size_t* d_fold_lengths,
+        cudaStream_t stream)
+    {
+        return run_select(
+            d_input,
+            d_output,
+            plugin::segments{d_offsets, d_lengths, count},
+            max_length,
+            type_size,
+            row_stride,
+            d_sums,
+            d_modes,
+            d_fold_lengths,
+            stream);
+    }
 
 } // extern "C"

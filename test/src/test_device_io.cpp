@@ -1,14 +1,11 @@
-#include "doctest.h"
-
+#include <OpenImageIO/half.h>
 #include <array>
+#include <compressed/cuda/compression.h>
+#include <compressed/image.h>
 #include <cstring>
 #include <vector>
 
-#include <OpenImageIO/half.h>
-
-#include <compressed/image.h>
-#include <compressed/cuda/compression.h>
-
+#include "doctest.h"
 #include "util.h"
 
 // Compressing from and decompressing into device (gpu) memory must be bit-exact with the host paths, for every
@@ -19,10 +16,13 @@ namespace
     using compressed::cuda::device_span;
 
     constexpr std::array s_device_codecs = {
-        compressed::enums::codec::lz4_gpu, compressed::enums::codec::snappy_gpu, compressed::enums::codec::zstd_gpu,
-        compressed::enums::codec::deflate_gpu, compressed::enums::codec::gdeflate_gpu,
+        compressed::enums::codec::lz4_gpu,
+        compressed::enums::codec::snappy_gpu,
+        compressed::enums::codec::zstd_gpu,
+        compressed::enums::codec::deflate_gpu,
+        compressed::enums::codec::gdeflate_gpu,
         compressed::enums::codec::cascaded_gpu,
-        compressed::enums::codec::lz4  // cpu codec: download/upload fallback
+        compressed::enums::codec::lz4 // cpu codec: download/upload fallback
     };
 
     constexpr size_t s_width = 700;
@@ -37,7 +37,7 @@ namespace
     }
 
     /// Smooth ramp with noise and a sprinkling of raw bit patterns (NaN payloads, -0, denormals for floats).
-    template <typename T>
+    template<typename T>
     std::vector<T> make_pattern(const size_t count, const uint32_t seed)
     {
         std::vector<T> data(count);
@@ -47,14 +47,15 @@ namespace
             state = state * 1664525u + 1013904223u;
             if constexpr (sizeof(T) == 4)
             {
-                uint32_t bits = (i % 97 == 0) ? 0x7FC00000u + (state & 0xFF) : (i % 89 == 0) ? 0x80000000u
-                    : static_cast<uint32_t>(0x3F800000u + (i * 13) + (state & 0x3F));
+                uint32_t bits = (i % 97 == 0)   ? 0x7FC00000u + (state & 0xFF)
+                                : (i % 89 == 0) ? 0x80000000u
+                                                : static_cast<uint32_t>(0x3F800000u + (i * 13) + (state & 0x3F));
                 std::memcpy(&data[i], &bits, sizeof(T));
             }
             else if constexpr (sizeof(T) == 2)
             {
                 uint16_t bits = (i % 97 == 0) ? static_cast<uint16_t>(0x7E00 + (state & 0x1F))
-                    : static_cast<uint16_t>(0x3C00 + (i % 2048) + (state & 0x7));
+                                              : static_cast<uint16_t>(0x3C00 + (i % 2048) + (state & 0x7));
                 std::memcpy(static_cast<void*>(&data[i]), &bits, sizeof(T));
             }
             else
@@ -66,7 +67,7 @@ namespace
     }
 
     /// A constant whose bytes are not all equal (exercises the doubling-copy device fill).
-    template <typename T>
+    template<typename T>
     T mixed_byte_constant()
     {
         if constexpr (sizeof(T) == 1)
@@ -84,35 +85,37 @@ namespace
 
     using test_util::bit_equal;
 
-    template <typename T>
+    template<typename T>
     compressed::cuda::cuda_device_buffer<T> upload(const std::vector<T>& host)
     {
         auto device = compressed::cuda::make_device_buffer<T>(host.size());
-        compressed::cuda::cuda_api::instance().memcpy(device.get(), host.data(), host.size() * sizeof(T), cudaMemcpyHostToDevice);
+        compressed::cuda::cuda_api::instance()
+            .memcpy(device.get(), host.data(), host.size() * sizeof(T), cudaMemcpyHostToDevice);
         return device;
     }
 
-    template <typename T>
+    template<typename T>
     std::vector<T> download(const compressed::cuda::cuda_device_buffer<T>& device)
     {
         std::vector<T> host(device.size);
-        compressed::cuda::cuda_api::instance().memcpy(host.data(), device.get(), device.bytes(), cudaMemcpyDeviceToHost);
+        compressed::cuda::cuda_api::instance()
+            .memcpy(host.data(), device.get(), device.bytes(), cudaMemcpyDeviceToHost);
         return host;
     }
 
-    template <typename T>
+    template<typename T>
     device_span<T> span_of(compressed::cuda::cuda_device_buffer<T>& buffer)
     {
         return device_span<T>(buffer.get(), buffer.size);
     }
 
-    template <typename T>
+    template<typename T>
     device_span<const T> const_span_of(compressed::cuda::cuda_device_buffer<T>& buffer)
     {
         return device_span<const T>(buffer.get(), buffer.size);
     }
 
-    template <typename T>
+    template<typename T>
     void channel_round_trip()
     {
         const auto source = make_pattern<T>(s_width * s_height, 1234u);
@@ -120,9 +123,7 @@ namespace
         for (const auto codec : s_device_codecs)
         {
             INFO("codec ", compressed::enums::to_string(codec), " type ", typeid(T).name());
-            compressed::channel<T> channel(
-                const_span_of(device_source), s_width, s_height, params_for(codec)
-            );
+            compressed::channel<T> channel(const_span_of(device_source), s_width, s_height, params_for(codec));
             CHECK(bit_equal(channel.get_decompressed(), source));
 
             auto device_out = compressed::cuda::make_device_buffer<T>(source.size());
@@ -137,7 +138,7 @@ namespace
         }
     }
 
-    template <typename T>
+    template<typename T>
     void image_round_trip()
     {
         const size_t count = s_width * s_height;
@@ -186,7 +187,7 @@ namespace
             }
         }
     }
-}
+} // namespace
 
 
 TEST_CASE("Device I/O: channel round trip through device memory")
@@ -229,8 +230,7 @@ TEST_CASE("Device I/O: host memory and wrong sizes are rejected")
     std::vector<float> host(s_width * s_height, 1.0f);
     CHECK_THROWS_AS(
         compressed::channel<float>(device_span<const float>(host.data(), host.size()), s_width, s_height),
-        std::invalid_argument
-    );
+        std::invalid_argument);
 
     auto device = upload(host);
     compressed::channel<float> channel(const_span_of(device), s_width, s_height);
@@ -240,16 +240,13 @@ TEST_CASE("Device I/O: host memory and wrong sizes are rejected")
     // The device constructors compress on `gpu_device`, so an invalid one is rejected rather than ignored.
     const compressed::params invalid_device{
         .codec = compressed::enums::codec::zstd_gpu,
-        .gpu_device = compressed::cuda::device_count()
-    };
+        .gpu_device = compressed::cuda::device_count()};
     CHECK_THROWS_AS(
         compressed::channel<float>(const_span_of(device), s_width, s_height, invalid_device),
-        std::invalid_argument
-    );
+        std::invalid_argument);
     CHECK_THROWS_AS(
         compressed::image<float>(std::vector{const_span_of(device)}, s_width, s_height, {}, invalid_device),
-        std::invalid_argument
-    );
+        std::invalid_argument);
 }
 
 
@@ -290,8 +287,7 @@ TEST_CASE("gpu_settings rejects invalid values, and one lane with small batches 
         s_width,
         s_height,
         {},
-        {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = s_chunk_size}
-    );
+        {.codec = compressed::enums::codec::zstd_gpu, .chunk_bytes = s_chunk_size});
     for (const auto& decompressed : image.get_decompressed())
     {
         CHECK(bit_equal(decompressed, source));

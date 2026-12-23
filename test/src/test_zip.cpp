@@ -1,9 +1,8 @@
-#include "doctest.h"
-
-#include <vector>
 #include <algorithm>
 #include <compressed/ranges.h>
+#include <vector>
 
+#include "doctest.h"
 #include "util.h"
 
 
@@ -29,10 +28,8 @@ TEST_CASE("compressed::ranges::zip sequenced loops")
                     CHECK(a == static_cast<T>(25));
                     CHECK(b == static_cast<T>(50));
                     CHECK(c == static_cast<T>(75));
-                }
-            );
-        }
-    );
+                });
+        });
 }
 
 // -----------------------------------------------------------------------------------
@@ -57,10 +54,8 @@ TEST_CASE("compressed::ranges::zip parallel loops")
                     CHECK(a == static_cast<T>(25));
                     CHECK(b == static_cast<T>(50));
                     CHECK(c == static_cast<T>(75));
-                }
-            );
-        }
-    );
+                });
+        });
 }
 
 
@@ -81,8 +76,7 @@ TEST_CASE("compressed::ranges::zip regular for loop")
                 CHECK(b == static_cast<T>(50));
                 CHECK(c == static_cast<T>(75));
             }
-        }
-    );
+        });
 }
 
 
@@ -110,10 +104,8 @@ TEST_CASE("compressed::ranges::zip serial mismatched sizes")
                     CHECK(a == static_cast<T>(25));
                     CHECK(b == static_cast<T>(50));
                     CHECK(c == static_cast<T>(75));
-                }
-            );
-        }
-    );
+                });
+        });
 }
 
 
@@ -141,10 +133,8 @@ TEST_CASE("compressed::ranges::zip parallel mismatched sizes")
                     CHECK(a == static_cast<T>(25));
                     CHECK(b == static_cast<T>(50));
                     CHECK(c == static_cast<T>(75));
-                }
-            );
-        }
-    );
+                });
+        });
 }
 
 
@@ -169,8 +159,7 @@ TEST_CASE("compressed::ranges::zip regular for loop mismatched sizes")
                 ++count;
             }
             CHECK(count == 25);
-        }
-    );
+        });
 }
 
 
@@ -202,8 +191,7 @@ TEST_CASE("compressed::ranges::zip parallel mismatched sizes modify")
                     a = 75;
                     b = 49;
                     c = 25;
-                }
-            );
+                });
 
             auto gen_2 = compressed::ranges::zip(data_a, data_b, data_c);
             std::for_each(
@@ -216,10 +204,8 @@ TEST_CASE("compressed::ranges::zip parallel mismatched sizes modify")
                     CHECK(a == static_cast<T>(75));
                     CHECK(b == static_cast<T>(49));
                     CHECK(c == static_cast<T>(25));
-                }
-            );
-        }
-    );
+                });
+        });
 }
 
 
@@ -251,8 +237,7 @@ TEST_CASE("compressed::ranges::zip serial mismatched sizes modify")
                     a = 75;
                     b = 49;
                     c = 25;
-                }
-            );
+                });
 
             auto gen_2 = compressed::ranges::zip(data_a, data_b, data_c);
             std::for_each(
@@ -265,10 +250,8 @@ TEST_CASE("compressed::ranges::zip serial mismatched sizes modify")
                     CHECK(a == static_cast<T>(75));
                     CHECK(b == static_cast<T>(49));
                     CHECK(c == static_cast<T>(25));
-                }
-            );
-        }
-    );
+                });
+        });
 }
 
 
@@ -319,6 +302,5 @@ TEST_CASE("compressed::ranges::zip regular for loop mismatched sizes modify")
                 }
                 ++count_2;
             }
-        }
-    );
+        });
 }

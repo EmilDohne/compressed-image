@@ -24,6 +24,7 @@ pinned_staging
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <cuda_runtime.h>
 #include <execution>
 #include <format>
 #include <memory>
@@ -35,15 +36,12 @@ pinned_staging
 #include <string>
 #include <vector>
 
-#include <cuda_runtime.h>
-
+#include "compressed/cuda/hooks/cuda_hook.h"
 #include "compressed/macros.h"
 #include "compressed/util.h"
-#include "compressed/cuda/hooks/cuda_hook.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -119,7 +117,8 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t bytes = 0;
 
             scoped_host_pinner(void* p, const size_t b, const unsigned int flags = cudaHostRegisterDefault)
-                : ptr(p), bytes(b)
+                : ptr(p)
+                , bytes(b)
             {
                 if (ptr && bytes > 0)
                 {
@@ -147,7 +146,8 @@ NAMESPACE_COMPRESSED_IMAGE
             scoped_host_pinner& operator=(const scoped_host_pinner&) = delete;
 
             scoped_host_pinner(scoped_host_pinner&& other) noexcept
-                : ptr(std::exchange(other.ptr, nullptr)), bytes(std::exchange(other.bytes, 0))
+                : ptr(std::exchange(other.ptr, nullptr))
+                , bytes(std::exchange(other.bytes, 0))
             {
             }
 
@@ -157,7 +157,10 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     if (ptr && bytes > 0)
                     {
-                        try { cuda_api::instance().host_unregister(ptr); }
+                        try
+                        {
+                            cuda_api::instance().host_unregister(ptr);
+                        }
                         catch (...)
                         {
                         }
@@ -179,11 +182,11 @@ NAMESPACE_COMPRESSED_IMAGE
         // ##########################################################################
         // Allocation helpers (typed)
         // ##########################################################################
-        template <typename T>
+        template<typename T>
         using cuda_device_ptr = std::unique_ptr<T, detail::device_deleter>;
 
         /// \brief RAII wrapper around a gpu memory buffer allocated using synchronous APIs.
-        template <typename T>
+        template<typename T>
         struct cuda_device_buffer
         {
             /// \brief the underlying raw device ptr.
@@ -191,19 +194,34 @@ NAMESPACE_COMPRESSED_IMAGE
             /// \brief the number of elements in the device buffer (expressed as a multiple of T)
             size_t size{};
 
-            T* get() noexcept { return this->data.get(); }
-            const T* get() const noexcept { return this->data.get(); }
-            void* get_raw() noexcept { return static_cast<void*>(this->get()); }
-            [[nodiscard]] const void* get_raw() const noexcept { return static_cast<const void*>(this->get()); }
+            T* get() noexcept
+            {
+                return this->data.get();
+            }
+            const T* get() const noexcept
+            {
+                return this->data.get();
+            }
+            void* get_raw() noexcept
+            {
+                return static_cast<void*>(this->get());
+            }
+            [[nodiscard]] const void* get_raw() const noexcept
+            {
+                return static_cast<const void*>(this->get());
+            }
 
-            [[nodiscard]] size_t bytes() const noexcept { return this->size * sizeof(T); }
+            [[nodiscard]] size_t bytes() const noexcept
+            {
+                return this->size * sizeof(T);
+            }
         };
 
-        template <typename T>
+        template<typename T>
         using cuda_device_ptr_async = std::unique_ptr<T, detail::device_deleter_async>;
 
         /// \brief RAII wrapper around a gpu memory buffer allocated using synchronous APIs.
-        template <typename T>
+        template<typename T>
         struct cuda_device_buffer_async
         {
             /// \brief the underlying raw device ptr.
@@ -219,26 +237,17 @@ NAMESPACE_COMPRESSED_IMAGE
                 _COMPRESSED_PROFILE_FUNCTION();
                 void* raw = nullptr;
 
-                cuda_api::instance().malloc_async(
-                    raw,
-                    buffer.size() * sizeof(T),
-                    cudaStreamPerThread
-                );
+                cuda_api::instance().malloc_async(raw, buffer.size() * sizeof(T), cudaStreamPerThread);
 
                 auto gpu_buffer = cuda_device_buffer_async<T>{
-                    cuda_device_ptr_async<T>(
-                        static_cast<T*>(raw),
-                        detail::device_deleter_async{cudaStreamPerThread}
-                    ),
-                    buffer.size()
-                };
+                    cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{cudaStreamPerThread}),
+                    buffer.size()};
 
                 cuda_api::instance().memcpy_async(
                     static_cast<void*>(gpu_buffer.data.get()),
                     buffer.data(),
                     gpu_buffer.bytes(),
-                    cudaMemcpyHostToDevice
-                );
+                    cudaMemcpyHostToDevice);
 
                 return gpu_buffer;
             }
@@ -263,19 +272,11 @@ NAMESPACE_COMPRESSED_IMAGE
                 cuda_api::instance().malloc_async(raw, this->bytes(), cudaStreamPerThread);
 
                 auto copy = cuda_device_buffer_async<T>{
-                    cuda_device_ptr_async<T>(
-                        static_cast<T*>(raw),
-                        detail::device_deleter_async{cudaStreamPerThread}
-                    ),
-                    this->size
-                };
+                    cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{cudaStreamPerThread}),
+                    this->size};
 
-                cuda_api::instance().memcpy_async(
-                    copy.get_raw(),
-                    this->get_raw(),
-                    this->bytes(),
-                    cudaMemcpyDeviceToDevice
-                );
+                cuda_api::instance()
+                    .memcpy_async(copy.get_raw(), this->get_raw(), this->bytes(), cudaMemcpyDeviceToDevice);
 
                 return copy;
             }
@@ -290,20 +291,18 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     throw std::invalid_argument(
                         std::format(
-                            "Cuda: Invalid buffer passed to `to_host` function. Expected exactly {} elements but instead"
+                            "Cuda: Invalid buffer passed to `to_host` function. Expected exactly {} elements but "
+                            "instead"
                             " got {}.",
                             this->size,
-                            buffer.size()
-                        )
-                    );
+                            buffer.size()));
                 }
 
                 cuda_api::instance().memcpy_async(
                     static_cast<void*>(buffer.data()),
                     this->get_raw(),
                     this->size * sizeof(T),
-                    cudaMemcpyDeviceToHost
-                );
+                    cudaMemcpyDeviceToHost);
             }
 
             /// \brief allocate and memcpy the compressed data back to the host.
@@ -314,39 +313,78 @@ NAMESPACE_COMPRESSED_IMAGE
                 return buffer;
             }
 
-            T* get() noexcept { return this->data.get(); }
-            const T* get() const noexcept { return this->data.get(); }
-            void* get_raw() noexcept { return static_cast<void*>(this->get()); }
-            [[nodiscard]] const void* get_raw() const noexcept { return static_cast<const void*>(this->get()); }
+            T* get() noexcept
+            {
+                return this->data.get();
+            }
+            const T* get() const noexcept
+            {
+                return this->data.get();
+            }
+            void* get_raw() noexcept
+            {
+                return static_cast<void*>(this->get());
+            }
+            [[nodiscard]] const void* get_raw() const noexcept
+            {
+                return static_cast<const void*>(this->get());
+            }
 
-            [[nodiscard]] size_t bytes() const noexcept { return this->size * sizeof(T); }
+            [[nodiscard]] size_t bytes() const noexcept
+            {
+                return this->size * sizeof(T);
+            }
         };
 
-        template <typename T>
+        template<typename T>
         using cuda_host_ptr = std::unique_ptr<T, detail::host_deleter>;
 
         /// \brief A non-owning view of `size()` elements of T in device (gpu) memory.
         ///
         /// Deliberately a different type from std::span: device memory must never be passed where host memory is
         /// expected, so the overloads taking a device_span are the explicit way in and out of gpu memory.
-        template <typename T>
+        template<typename T>
         struct device_span
         {
             T* ptr = nullptr;
             size_t count = 0;
 
             device_span() = default;
-            device_span(T* data, size_t size) noexcept : ptr(data), count(size) {}
+            device_span(T* data, size_t size) noexcept
+                : ptr(data)
+                , count(size)
+            {
+            }
 
             /// A device_span<T> converts to a device_span<const T>.
-            template <typename U> requires std::is_same_v<const U, T> && (!std::is_same_v<U, T>)
-            device_span(device_span<U> other) noexcept : ptr(other.data()), count(other.size()) {}
+            template<typename U>
+                requires std::is_same_v<const U, T> && (!std::is_same_v<U, T>)
+            device_span(device_span<U> other) noexcept
+                : ptr(other.data())
+                , count(other.size())
+            {
+            }
 
-            [[nodiscard]] T* data() const noexcept { return ptr; }
-            [[nodiscard]] size_t size() const noexcept { return count; }
-            [[nodiscard]] size_t size_bytes() const noexcept { return count * sizeof(T); }
-            [[nodiscard]] bool empty() const noexcept { return count == 0; }
-            [[nodiscard]] device_span subspan(size_t offset, size_t n) const noexcept { return {ptr + offset, n}; }
+            [[nodiscard]] T* data() const noexcept
+            {
+                return ptr;
+            }
+            [[nodiscard]] size_t size() const noexcept
+            {
+                return count;
+            }
+            [[nodiscard]] size_t size_bytes() const noexcept
+            {
+                return count * sizeof(T);
+            }
+            [[nodiscard]] bool empty() const noexcept
+            {
+                return count == 0;
+            }
+            [[nodiscard]] device_span subspan(size_t offset, size_t n) const noexcept
+            {
+                return {ptr + offset, n};
+            }
         };
 
         /// \brief One chunk that is a rectangle of a larger row-major buffer (host memory, see device_pitched_span).
@@ -356,7 +394,7 @@ NAMESPACE_COMPRESSED_IMAGE
         /// padding: compression repeats the last column and then the last row into it, decompression drops it.
         /// This is how a tile of a tiled channel is cut from (and put back into) the channel's scanlines inside the
         /// copies the engine makes anyway, with no tiled copy of the image.
-        template <typename T>
+        template<typename T>
         struct pitched_span
         {
             T* data = nullptr;
@@ -372,9 +410,18 @@ NAMESPACE_COMPRESSED_IMAGE
                 return {begin, count, 1, count, count, 1};
             }
 
-            [[nodiscard]] size_t size() const noexcept { return width * height; }
-            [[nodiscard]] size_t size_bytes() const noexcept { return this->size() * sizeof(T); }
-            [[nodiscard]] bool empty() const noexcept { return this->size() == 0; }
+            [[nodiscard]] size_t size() const noexcept
+            {
+                return width * height;
+            }
+            [[nodiscard]] size_t size_bytes() const noexcept
+            {
+                return this->size() * sizeof(T);
+            }
+            [[nodiscard]] bool empty() const noexcept
+            {
+                return this->size() == 0;
+            }
             /// Whether the chunk is exactly `size()` consecutive elements at `data`.
             [[nodiscard]] bool is_contiguous() const noexcept
             {
@@ -383,7 +430,7 @@ NAMESPACE_COMPRESSED_IMAGE
         };
 
         /// \brief A pitched_span over device (gpu) memory. A separate type for the same reason as device_span.
-        template <typename T>
+        template<typename T>
         struct device_pitched_span : pitched_span<T>
         {
         };
@@ -392,27 +439,28 @@ NAMESPACE_COMPRESSED_IMAGE
         ///
         /// \throws std::invalid_argument if the size is not `expected_size` or the memory is not device memory
         ///         (a host pointer here would otherwise mean silent memory corruption).
-        template <typename T>
+        template<typename T>
         void validate_device_span(const device_span<T>& span, const size_t expected_size, std::string_view what)
         {
             if (span.size() != expected_size)
             {
                 throw std::invalid_argument(
-                    std::format("{}: expected a device buffer of {} elements, got {}", what, expected_size, span.size())
-                );
+                    std::format(
+                        "{}: expected a device buffer of {} elements, got {}",
+                        what,
+                        expected_size,
+                        span.size()));
             }
             if (expected_size > 0 && !cuda_api::instance().is_device_pointer(span.data()))
             {
-                throw std::invalid_argument(
-                    std::format("{}: the buffer is not device (gpu) memory", what)
-                );
+                throw std::invalid_argument(std::format("{}: the buffer is not device (gpu) memory", what));
             }
         }
 
         // ##########################################################################
         // Factory functions, use these whenever possible!
         // ##########################################################################
-        template <typename T = void>
+        template<typename T = void>
         inline cuda_device_ptr<T> make_device_mem(size_t count)
         {
             void* raw = nullptr;
@@ -420,7 +468,7 @@ NAMESPACE_COMPRESSED_IMAGE
             return cuda_device_ptr<T>(static_cast<T*>(raw));
         }
 
-        template <typename T = void>
+        template<typename T = void>
         inline cuda_device_buffer<T> make_device_buffer(size_t count)
         {
             _COMPRESSED_PROFILE_FUNCTION();
@@ -428,7 +476,7 @@ NAMESPACE_COMPRESSED_IMAGE
             return cuda_device_buffer<T>{std::move(managed_ptr), count};
         }
 
-        template <typename T = void>
+        template<typename T = void>
         inline cuda_device_ptr_async<T> make_device_mem_async(size_t count, cudaStream_t stream = cudaStreamPerThread)
         {
             void* raw = nullptr;
@@ -436,16 +484,17 @@ NAMESPACE_COMPRESSED_IMAGE
             return cuda_device_ptr_async<T>(static_cast<T*>(raw), detail::device_deleter_async{stream});
         }
 
-        template <typename T = void>
-        inline cuda_device_buffer_async<T> make_device_buffer_async(size_t count,
-                                                                    cudaStream_t stream = cudaStreamPerThread)
+        template<typename T = void>
+        inline cuda_device_buffer_async<T> make_device_buffer_async(
+            size_t count,
+            cudaStream_t stream = cudaStreamPerThread)
         {
             _COMPRESSED_PROFILE_FUNCTION();
             auto managed_ptr = make_device_mem_async<T>(count, stream);
             return cuda_device_buffer_async<T>{std::move(managed_ptr), count};
         }
 
-        template <typename T = void>
+        template<typename T = void>
         inline cuda_host_ptr<T> make_host_mem(size_t count)
         {
             void* raw = nullptr;
@@ -458,13 +507,14 @@ NAMESPACE_COMPRESSED_IMAGE
         /// The defaults were tuned on an RTX 5080 and may need further tweaking on smaller GPUs or multi-gpu setups
         struct gpu_settings
         {
-            /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd, less for all others)
-            /// plus about 3x its batch in device memory.
-            /// With two, one batch uploads and filters while the other's kernels run which allows for efficient overlap.
+            /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd, less for all
+            /// others) plus about 3x its batch in device memory. With two, one batch uploads and filters while the
+            /// other's kernels run which allows for efficient overlap.
             size_t lanes = 2;
             /// Input bytes per batched compress call.
             /// When unset:
-            ///     per codec (zstd 128 MB, lz4 4096 blocks up to 128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16 MB).
+            ///     per codec (zstd 128 MB, lz4 4096 blocks up to 128 MB, snappy/deflate/gdeflate 64 MB, cascaded 16
+            ///     MB).
             std::optional<size_t> compress_batch_bytes;
             /// Output bytes per batched decompress call.
             size_t decompress_batch_bytes = size_t{64} << 20;
@@ -475,9 +525,10 @@ NAMESPACE_COMPRESSED_IMAGE
             /// take `f2h` instead of `fmap` at the head of the pipeline, decided per colour group (see compress_group).
             /// Off: every chunk takes the default pipeline. Decoding f2h chunks needs the f2h plugin.
             bool f2h = true;
-            /// Float host chunks holding an integer image read as float or half (all of 4096 sampled elements are levels
-            /// k * float(1 / N), N = 255 or 65535, see plugins/common/quant.cuh) take `q255` / `q65535` instead of `fmap`
-            /// (and zigzag instead of signmag), decided per colour group. Off: never. Decoding them needs the quant plugin.
+            /// Float host chunks holding an integer image read as float or half (all of 4096 sampled elements are
+            /// levels k * float(1 / N), N = 255 or 65535, see plugins/common/quant.cuh) take `q255` / `q65535` instead
+            /// of `fmap` (and zigzag instead of signmag), decided per colour group. Off: never. Decoding them needs the
+            /// quant plugin.
             bool quant = true;
             /// Device bytes of decoded cross-channel parents kept for the next batches that need them (reading a colour
             /// group one channel per call, the channel iterator's write-backs). 0 turns the cache off. Held until
@@ -526,7 +577,8 @@ NAMESPACE_COMPRESSED_IMAGE
         {
             if (settings.lanes < 1 || settings.lanes > 4)
             {
-                throw std::invalid_argument(std::format("gpu_settings: lanes must be between 1 and 4, got {}.", settings.lanes));
+                throw std::invalid_argument(
+                    std::format("gpu_settings: lanes must be between 1 and 4, got {}.", settings.lanes));
             }
             if (settings.compress_batch_bytes == size_t{0} || settings.decompress_batch_bytes == 0 ||
                 settings.staging_bytes == 0)
@@ -538,8 +590,7 @@ NAMESPACE_COMPRESSED_IMAGE
             if (state.staging_allocated && settings.staging_bytes != state.settings.staging_bytes)
             {
                 throw std::invalid_argument(
-                    "gpu_settings: the staging size cannot change once the staging slots are allocated."
-                );
+                    "gpu_settings: the staging size cannot change once the staging slots are allocated.");
             }
             state.settings = settings;
         }
@@ -606,17 +657,21 @@ NAMESPACE_COMPRESSED_IMAGE
             /// Each slot mirrors a window of the device buffer: every piece overlapping the window is copied in at its
             /// offset (in parallel), then the window goes up in one DMA. Gaps between pieces are sent as-is (the
             /// destination is padding). Returns once the last window is enqueued, the sources may be reused then.
-            void upload(std::byte* device_base, const size_t total_bytes, std::span<const piece> pieces, cudaStream_t stream)
+            void upload(
+                std::byte* device_base,
+                const size_t total_bytes,
+                std::span<const piece> pieces,
+                cudaStream_t stream)
             {
                 auto& api = cuda_api::instance();
-                size_t first = 0;  // first piece that may still overlap the current window
+                size_t first = 0; // first piece that may still overlap the current window
                 std::vector<copy_task> tasks;
 
                 for (size_t window = 0; window < total_bytes; window += m_slot_bytes)
                 {
                     const size_t window_end = std::min(window + m_slot_bytes, total_bytes);
                     auto& slot = m_slots[m_next++ % m_slots.size()];
-                    api.event_synchronize(slot.drained);  // its previous upload has left the slot
+                    api.event_synchronize(slot.drained); // its previous upload has left the slot
                     tasks.clear();
                     size_t used = 0;
                     for (size_t i = first; i < pieces.size() && pieces[i].offset < window_end; ++i)
@@ -634,8 +689,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 slot.data + (begin - window),
                                 pieces[i].data + (begin - pieces[i].offset),
                                 end - begin,
-                                tasks
-                                );
+                                tasks);
                         }
                         else
                         {
@@ -646,8 +700,7 @@ NAMESPACE_COMPRESSED_IMAGE
                                 begin - pieces[i].offset,
                                 end - begin,
                                 true,
-                                tasks
-                            );
+                                tasks);
                         }
                         used = end - window;
                         if (end == pieces[i].offset + pieces[i].bytes)
@@ -670,7 +723,11 @@ NAMESPACE_COMPRESSED_IMAGE
             /// The mirror of upload: each window of the device buffer comes down in one DMA, then the pieces
             /// overlapping it are copied out in parallel while the next window is in flight. Returns once every host
             /// piece is complete.
-            void download(const std::byte* device_base, const size_t total_bytes, std::span<const out_piece> pieces, cudaStream_t stream)
+            void download(
+                const std::byte* device_base,
+                const size_t total_bytes,
+                std::span<const out_piece> pieces,
+                cudaStream_t stream)
             {
                 auto& api = cuda_api::instance();
                 const size_t windows = (total_bytes + m_slot_bytes - 1) / m_slot_bytes;
@@ -678,13 +735,17 @@ NAMESPACE_COMPRESSED_IMAGE
                 {
                     auto& slot = m_slots[w % m_slots.size()];
                     const size_t begin = w * m_slot_bytes;
-                    api.memcpy_async(slot.data, device_base + begin, std::min(m_slot_bytes, total_bytes - begin),
-                                     cudaMemcpyDeviceToHost, stream);
+                    api.memcpy_async(
+                        slot.data,
+                        device_base + begin,
+                        std::min(m_slot_bytes, total_bytes - begin),
+                        cudaMemcpyDeviceToHost,
+                        stream);
                     api.event_record(slot.drained, stream);
                 };
                 for (size_t w = 0; w < windows && w < m_slots.size(); ++w)
                 {
-                    api.event_synchronize(m_slots[w % m_slots.size()].drained);  // a pending upload from this slot
+                    api.event_synchronize(m_slots[w % m_slots.size()].drained); // a pending upload from this slot
                     enqueue(w);
                 }
                 // The gpu is still decompressing this batch: take the host outputs' page faults meanwhile.
@@ -703,14 +764,22 @@ NAMESPACE_COMPRESSED_IMAGE
                         const size_t end = std::min(pieces[i].offset + pieces[i].bytes, window_end);
                         if (end > begin && pieces[i].layout.row_bytes == 0)
                         {
-                            this->split_task(pieces[i].data + (begin - pieces[i].offset), slot.data + (begin - window), end - begin, tasks);
+                            this->split_task(
+                                pieces[i].data + (begin - pieces[i].offset),
+                                slot.data + (begin - window),
+                                end - begin,
+                                tasks);
                         }
                         else if (end > begin)
                         {
                             this->split_task_2d(
-                                pieces[i].data, slot.data + (begin - window), pieces[i].layout, begin - pieces[i].offset,
-                                end - begin, false, tasks
-                            );
+                                pieces[i].data,
+                                slot.data + (begin - window),
+                                pieces[i].layout,
+                                begin - pieces[i].offset,
+                                end - begin,
+                                false,
+                                tasks);
                         }
                         if (end == pieces[i].offset + pieces[i].bytes || end <= begin)
                         {
@@ -758,7 +827,11 @@ NAMESPACE_COMPRESSED_IMAGE
             };
 
             /// Split a copy into <= 1 MB tasks: one thread tops out well below the link speed.
-            static void split_task(std::byte* dst, const std::byte* src, const size_t bytes, std::vector<copy_task>& tasks)
+            static void split_task(
+                std::byte* dst,
+                const std::byte* src,
+                const size_t bytes,
+                std::vector<copy_task>& tasks)
             {
                 constexpr size_t step = size_t{1} << 20;
                 for (size_t done = 0; done < bytes; done += step)
@@ -870,8 +943,7 @@ NAMESPACE_COMPRESSED_IMAGE
                         {
                             bytes[offset] = std::byte{0};
                         }
-                    }
-                );
+                    });
             }
 
             static void run_tasks(const std::vector<copy_task>& tasks)
@@ -899,5 +971,5 @@ NAMESPACE_COMPRESSED_IMAGE
             size_t m_slot_bytes = 0;
             size_t m_next = 0;
         };
-    }
+    } // namespace cuda
 } // namespace NAMESPACE_COMPRESSED_IMAGE

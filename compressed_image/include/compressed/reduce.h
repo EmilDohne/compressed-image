@@ -8,8 +8,8 @@
 #include <span>
 #include <type_traits>
 
-#include "macros.h"
 #include "enums.h"
+#include "macros.h"
 
 namespace NAMESPACE_COMPRESSED_IMAGE
 {
@@ -32,19 +32,26 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return (a * quarter + b * quarter) + (c * quarter + d * quarter);
         }
 
-        template <typename T>
+        template<typename T>
         T box4(const T a, const T b, const T c, const T d) noexcept
         {
             if constexpr (std::is_integral_v<T>)
             {
                 // Rounded half up (signed: an arithmetic shift, i.e. floor of (sum + 2) / 4).
-                using wide = std::conditional_t<std::is_signed_v<T>, int64_t, std::conditional_t<(sizeof(T) < 4), uint32_t, uint64_t>>;
+                using wide = std::conditional_t<
+                    std::is_signed_v<T>,
+                    int64_t,
+                    std::conditional_t<(sizeof(T) < 4), uint32_t, uint64_t>>;
                 return static_cast<T>((wide{a} + wide{b} + wide{c} + wide{d} + 2) >> 2);
             }
             else
             {
                 // half goes through float and back with round-to-nearest-even.
-                const float mean = quarter_sum(static_cast<float>(a), static_cast<float>(b), static_cast<float>(c), static_cast<float>(d));
+                const float mean = quarter_sum(
+                    static_cast<float>(a),
+                    static_cast<float>(b),
+                    static_cast<float>(c),
+                    static_cast<float>(d));
                 if (std::isnan(mean))
                 {
                     T canonical;
@@ -72,14 +79,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         /// One 2x2 step of a width x height image into ceil(width / 2) x ceil(height / 2) pixels. An odd last row or
         /// column is clamped (reused), so the edge pixel is the mean of the pixels that exist.
-        template <typename T>
+        template<typename T>
         void reduce2x(
             const std::span<const T> source,
             const size_t width,
             const size_t height,
             const std::span<T> destination,
-            const enums::reduction method
-        ) noexcept
+            const enums::reduction method) noexcept
         {
             const size_t out_width = (width + 1) / 2;
             const size_t out_height = (height + 1) / 2;
@@ -105,4 +111,4 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
         }
     } // namespace detail
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

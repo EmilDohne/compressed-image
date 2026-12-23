@@ -1,7 +1,7 @@
 #pragma once
 
-#include <cuda_runtime.h>
 #include <cstdint>
+#include <cuda_runtime.h>
 
 // ##########################################################################
 // f2h: the involution over float32 bit patterns shared by the f2h filter and the cross plugin's f2h key.
@@ -62,7 +62,7 @@ namespace plugin::f2h
         }
         else
         {
-            h = sign;  // only +/-0 can match
+            h = sign; // only +/-0 can match
         }
         found = widen(h) == x;
         return h;
@@ -93,4 +93,4 @@ namespace plugin::f2h
         }
         return x;
     }
-}
+} // namespace plugin::f2h

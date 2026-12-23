@@ -9,21 +9,20 @@
 #include <utility>
 #include <vector>
 
-#include "compressed/macros.h"
+#include "blosc2.h"
+
 #include "compressed/blosc2/detail/format.h"
 #include "compressed/blosc2/kernels/residual.h"
 #include "compressed/blosc2/kernels/residual_avx2.h"
+#include "compressed/macros.h"
 
-#include "blosc2.h"
-
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
         namespace detail
         {
-            template <typename U, bool Fmap, bool Signmag, bool Delta = true>
+            template<typename U, bool Fmap, bool Signmag, bool Delta = true>
             void planes_forward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
 #if defined(COMPRESSED_RESIDUAL_AVX2)
@@ -39,7 +38,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 planes_forward_scalar<U, Fmap, Signmag, Delta>(src, dest, length);
             }
 
-            template <typename U, bool Fmap, bool Signmag, bool Delta = true>
+            template<typename U, bool Fmap, bool Signmag, bool Delta = true>
             void planes_backward(const uint8_t* src, uint8_t* dest, const size_t length)
             {
 #if defined(COMPRESSED_RESIDUAL_AVX2)
@@ -55,7 +54,7 @@ NAMESPACE_COMPRESSED_IMAGE
                 planes_backward_scalar<U, Fmap, Signmag, Delta>(src, dest, length);
             }
 
-            template <bool Forward, typename U>
+            template<bool Forward, typename U>
             int residual_dispatch_flags(const uint8_t* src, uint8_t* dest, const size_t length, const uint8_t meta)
             {
                 const bool fmap = (meta & s_residual_fmap) != 0;
@@ -119,7 +118,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Run `residual` over one buffer; the meta byte carries the typesize, since blosc2 hands the backward
             /// callback no typesize.
-            template <bool Forward>
+            template<bool Forward>
             int residual_run(const uint8_t* src, uint8_t* dest, const int32_t length, const uint8_t meta)
             {
                 if (length < 0)
@@ -134,36 +133,61 @@ NAMESPACE_COMPRESSED_IMAGE
                 const auto bytes = static_cast<size_t>(length);
                 switch (meta & 0x0f)
                 {
-                case 1: return residual_dispatch_flags<Forward, uint8_t>(src, dest, bytes, meta);
-                case 2: return residual_dispatch_flags<Forward, uint16_t>(src, dest, bytes, meta);
-                case 4: return residual_dispatch_flags<Forward, uint32_t>(src, dest, bytes, meta);
-                case 8: return residual_dispatch_flags<Forward, uint64_t>(src, dest, bytes, meta);
-                default: return BLOSC2_ERROR_INVALID_PARAM;
+                case 1:
+                    return residual_dispatch_flags<Forward, uint8_t>(src, dest, bytes, meta);
+                case 2:
+                    return residual_dispatch_flags<Forward, uint16_t>(src, dest, bytes, meta);
+                case 4:
+                    return residual_dispatch_flags<Forward, uint32_t>(src, dest, bytes, meta);
+                case 8:
+                    return residual_dispatch_flags<Forward, uint64_t>(src, dest, bytes, meta);
+                default:
+                    return BLOSC2_ERROR_INVALID_PARAM;
                 }
             }
 
-            inline int residual_forward_cb(const uint8_t* src, uint8_t* dest, int32_t length, uint8_t meta,
-                                           blosc2_cparams* /* cparams */, uint8_t /* id */)
+            inline int residual_forward_cb(
+                const uint8_t* src,
+                uint8_t* dest,
+                int32_t length,
+                uint8_t meta,
+                blosc2_cparams* /* cparams */,
+                uint8_t /* id */)
             {
                 return residual_run<true>(src, dest, length, meta);
             }
 
-            inline int residual_backward_cb(const uint8_t* src, uint8_t* dest, int32_t length, uint8_t meta,
-                                            blosc2_dparams* /* dparams */, uint8_t /* id */)
+            inline int residual_backward_cb(
+                const uint8_t* src,
+                uint8_t* dest,
+                int32_t length,
+                uint8_t meta,
+                blosc2_dparams* /* dparams */,
+                uint8_t /* id */)
             {
                 return residual_run<false>(src, dest, length, meta);
             }
 
             /// `s_colour_filter_id`: a copy, the marker only makes older builds refuse the chunk.
-            inline int colour_marker_cb(const uint8_t* src, uint8_t* dest, int32_t length, uint8_t /* meta */,
-                                        blosc2_cparams* /* cparams */, uint8_t /* id */)
+            inline int colour_marker_cb(
+                const uint8_t* src,
+                uint8_t* dest,
+                int32_t length,
+                uint8_t /* meta */,
+                blosc2_cparams* /* cparams */,
+                uint8_t /* id */)
             {
                 std::memcpy(dest, src, static_cast<size_t>(length));
                 return 0;
             }
 
-            inline int colour_backward_cb(const uint8_t* src, uint8_t* dest, int32_t length, uint8_t /* meta */,
-                                          blosc2_dparams* /* dparams */, uint8_t /* id */)
+            inline int colour_backward_cb(
+                const uint8_t* src,
+                uint8_t* dest,
+                int32_t length,
+                uint8_t /* meta */,
+                blosc2_dparams* /* dparams */,
+                uint8_t /* id */)
             {
                 std::memcpy(dest, src, static_cast<size_t>(length));
                 return 0;
@@ -196,13 +220,13 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// The `residual` meta byte for elements of type T: bit planes; fmap for floats; signmag except for 8-bit data
         /// and native half, where zigzag measured equal or better (finding #11).
-        template <typename T>
+        template<typename T>
         constexpr uint8_t residual_meta()
         {
             constexpr bool is_float = !std::is_integral_v<T>;
             constexpr bool zigzag = sizeof(T) == 1 || (is_float && sizeof(T) == 2);
-            return static_cast<uint8_t>(sizeof(T) | s_residual_planes | (is_float ? s_residual_fmap : 0)
-                                        | (zigzag ? 0 : s_residual_signmag));
+            return static_cast<uint8_t>(
+                sizeof(T) | s_residual_planes | (is_float ? s_residual_fmap : 0) | (zigzag ? 0 : s_residual_signmag));
         }
     } // namespace blosc2
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

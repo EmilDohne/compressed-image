@@ -1,20 +1,18 @@
 #pragma once
 
 #include <algorithm>
+#include <cuda_runtime.h>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
-#include <cuda_runtime.h>
-
-#include "compressed/macros.h"
 #include "compressed/cuda/hooks/cuda_hook.h"
 #include "compressed/cuda/plugins/plugin.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -88,8 +86,15 @@ NAMESPACE_COMPRESSED_IMAGE
                     for (size_t i = 0; i < n; ++i)
                     {
                         const size_t* item = items.data() + i * 6;
-                        api.memcpy_2d_async(reinterpret_cast<void*>(item[0]), item[2], reinterpret_cast<const void*>(item[1]),
-                                            item[3], item[4], item[5], cudaMemcpyDeviceToDevice, stream);
+                        api.memcpy_2d_async(
+                            reinterpret_cast<void*>(item[0]),
+                            item[2],
+                            reinterpret_cast<const void*>(item[1]),
+                            item[3],
+                            item[4],
+                            item[5],
+                            cudaMemcpyDeviceToDevice,
+                            stream);
                     }
                     return;
                 }
@@ -110,8 +115,9 @@ NAMESPACE_COMPRESSED_IMAGE
             }
 
         private:
-            using gather_function_t = cudaError_t(*)(const uint8_t* const*, uint8_t* const*, const size_t*, size_t, cudaStream_t);
-            using gather_2d_function_t = cudaError_t(*)(const size_t*, size_t, size_t, cudaStream_t);
+            using gather_function_t =
+                cudaError_t (*)(const uint8_t* const*, uint8_t* const*, const size_t*, size_t, cudaStream_t);
+            using gather_2d_function_t = cudaError_t (*)(const size_t*, size_t, size_t, cudaStream_t);
 
             gather()
                 : plugin_library("gather")
@@ -127,4 +133,4 @@ NAMESPACE_COMPRESSED_IMAGE
             gather_2d_function_t m_gather_2d = nullptr;
         };
     } // namespace cuda
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

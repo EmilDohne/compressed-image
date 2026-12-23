@@ -1,16 +1,15 @@
 #pragma once
 
-#include "macros.h"
-
-#include <spdlog/spdlog.h>
-#include <spdlog/sinks/stdout_color_sinks.h>
 #include <memory>
 #include <mutex>
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 #include <string>
 
+#include "macros.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
@@ -19,7 +18,7 @@ NAMESPACE_COMPRESSED_IMAGE
 
         /// \brief The default logger name used internally if the user does not provide one.
         static inline std::string s_default_logger_name = "compressed_image";
-    }
+    } // namespace detail
 
 
     /// \brief Set the logger instance used by the compressed-image api.
@@ -60,4 +59,4 @@ NAMESPACE_COMPRESSED_IMAGE
         }
         return detail::s_logger;
     }
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

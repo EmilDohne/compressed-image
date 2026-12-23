@@ -6,12 +6,11 @@
 #include <mutex>
 #include <unordered_map>
 
-#include "compressed/macros.h"
 #include "compressed/cuda/memory.h"
+#include "compressed/macros.h"
 
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
@@ -65,7 +64,8 @@ NAMESPACE_COMPRESSED_IMAGE
                 bool has_room(const key& compressed, const size_t bytes, const size_t batch, const size_t budget)
                 {
                     std::lock_guard lock(m_mutex);
-                    if (const auto it = m_entries.find(compressed.get()); it != m_entries.end() && !it->second.compressed.expired())
+                    if (const auto it = m_entries.find(compressed.get());
+                        it != m_entries.end() && !it->second.compressed.expired())
                     {
                         return false;
                     }
@@ -75,7 +75,12 @@ NAMESPACE_COMPRESSED_IMAGE
 
                 /// Keep `decoded` (complete: the caller has synchronized) as the chunk with `compressed` bytes, if the
                 /// budget allows after dropping stale entries.
-                void insert(const key& compressed, const int device, buffer decoded, const size_t batch, const size_t budget)
+                void insert(
+                    const key& compressed,
+                    const int device,
+                    buffer decoded,
+                    const size_t batch,
+                    const size_t budget)
                 {
                     std::lock_guard lock(m_mutex);
                     if (const auto it = m_entries.find(compressed.get()); it != m_entries.end())

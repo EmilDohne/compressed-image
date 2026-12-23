@@ -5,21 +5,19 @@ as this is handled automatically as part of the `channel`/`image` APIs
 
 #pragma once
 
-#include "compressed/enums.h"
-
+#include "compressed/cuda/compressors/cascaded.h"
+#include "compressed/cuda/compressors/deflate.h"
+#include "compressed/cuda/compressors/gdeflate.h"
 #include "compressed/cuda/compressors/lz4.h"
 #include "compressed/cuda/compressors/snappy.h"
 #include "compressed/cuda/compressors/zstd.h"
-#include "compressed/cuda/compressors/deflate.h"
-#include "compressed/cuda/compressors/gdeflate.h"
-#include "compressed/cuda/compressors/cascaded.h"
+#include "compressed/enums.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        template <typename T>
+        template<typename T>
         using compressor_var = std::variant<
             lz4_compressor<T>,
             snappy_compressor<T>,
@@ -29,7 +27,7 @@ NAMESPACE_COMPRESSED_IMAGE
             cascaded_compressor<T>>;
 
 
-        template <typename T>
+        template<typename T>
         compressor_var<T> make_compressor(NAMESPACE_COMPRESSED_IMAGE::enums::codec codec)
         {
             // The nvcomp entry points are function pointers resolved at load time: without nvcomp they are null.
@@ -39,9 +37,7 @@ NAMESPACE_COMPRESSED_IMAGE
                     std::format(
                         "The gpu codec '{}' needs nvcomp, which is not loaded: {}",
                         NAMESPACE_COMPRESSED_IMAGE::enums::to_string(codec),
-                        unavailable_reason().value_or("unknown reason")
-                    )
-                );
+                        unavailable_reason().value_or("unknown reason")));
             }
             switch (codec)
             {
@@ -59,25 +55,23 @@ NAMESPACE_COMPRESSED_IMAGE
                 return cascaded_compressor<T>{};
             default:
                 throw std::invalid_argument(
-                    std::format("Unknown or unsupported gpu codec: {}", static_cast<int>(codec))
-                );
+                    std::format("Unknown or unsupported gpu codec: {}", static_cast<int>(codec)));
             }
         }
 
-        template <typename T>
+        template<typename T>
         compressor_var<T> make_compressor(const cuda::compressed_chunk<T>& chunk)
         {
             return make_compressor<T>(chunk.context.codec);
         }
 
 
-        template <typename T>
+        template<typename T>
         nvcomp_context make_compression_context(
             const NAMESPACE_COMPRESSED_IMAGE::enums::codec codec,
             const int gpu_device,
             const size_t block_size,
-            const size_t row_stride = 0
-        )
+            const size_t row_stride = 0)
         {
             _COMPRESSED_PROFILE_FUNCTION();
 
@@ -94,11 +88,9 @@ NAMESPACE_COMPRESSED_IMAGE
                         .block_size = block_size,
                         .codec = codec,
                         .gpu_device = gpu_device,
-                        .row_stride = row_stride
-                    };
+                        .row_stride = row_stride};
                 },
-                compressor
-            );
+                compressor);
         }
     } // namespace cuda
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

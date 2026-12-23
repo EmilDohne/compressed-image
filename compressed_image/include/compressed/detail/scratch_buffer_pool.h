@@ -10,8 +10,7 @@
 #include "compressed/macros.h"
 #include "compressed/util.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace detail
     {
@@ -37,18 +36,17 @@ NAMESPACE_COMPRESSED_IMAGE
             scratch_buffer_lease(
                 std::shared_ptr<scratch_buffer_pool> pool,
                 util::default_init_vector<std::byte> buffer,
-                const size_t size
-            )
-                : m_pool(std::move(pool)),
-                  m_buffer(std::move(buffer)),
-                  m_size(size)
+                const size_t size)
+                : m_pool(std::move(pool))
+                , m_buffer(std::move(buffer))
+                , m_size(size)
             {
             }
 
             scratch_buffer_lease(scratch_buffer_lease&& other) noexcept
-                : m_pool(std::move(other.m_pool)),
-                  m_buffer(std::move(other.m_buffer)),
-                  m_size(other.m_size)
+                : m_pool(std::move(other.m_pool))
+                , m_buffer(std::move(other.m_buffer))
+                , m_size(other.m_size)
             {
                 other.m_size = 0;
             }
@@ -157,8 +155,9 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Acquire a scratch buffer of at least \p size bytes.
             ///
-            /// This function first attempts to reuse the smallest cached buffer that is large enough. If none is available,
-            /// a new buffer is allocated. The returned lease keeps the pool alive for the duration of the lease.
+            /// This function first attempts to reuse the smallest cached buffer that is large enough. If none is
+            /// available, a new buffer is allocated. The returned lease keeps the pool alive for the duration of the
+            /// lease.
             ///
             /// \param size The minimum scratch buffer size in bytes.
             /// \return A move-only lease containing a scratch buffer with logical size \p size.
@@ -287,8 +286,8 @@ NAMESPACE_COMPRESSED_IMAGE
         public:
             /// Retrieve the current pool or create a new one for channel-owned use.
             ///
-            /// Channels call this to obtain a shared reference to the globally discoverable pool. The registry keeps only
-            /// a weak reference; the returned shared pointer is what keeps the pool alive.
+            /// Channels call this to obtain a shared reference to the globally discoverable pool. The registry keeps
+            /// only a weak reference; the returned shared pointer is what keeps the pool alive.
             ///
             /// \return A shared pointer to the active scratch buffer pool.
             static std::shared_ptr<scratch_buffer_pool> get_or_create_for_channel()
@@ -307,8 +306,8 @@ NAMESPACE_COMPRESSED_IMAGE
 
             /// Retrieve the currently active scratch pool, if one is still alive.
             ///
-            /// Low-level compression wrappers use this to acquire pooled scratch buffers when a channel-owned pool exists.
-            /// If no pool is alive, callers should fall back to local temporary allocation.
+            /// Low-level compression wrappers use this to acquire pooled scratch buffers when a channel-owned pool
+            /// exists. If no pool is alive, callers should fall back to local temporary allocation.
             ///
             /// \return The active pool, or nullptr if no channel-owned pool exists.
             static std::shared_ptr<scratch_buffer_pool> current()
@@ -403,4 +402,4 @@ NAMESPACE_COMPRESSED_IMAGE
     {
         return detail::scratch_pool_registry::cached_buffers();
     }
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

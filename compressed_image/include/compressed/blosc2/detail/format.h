@@ -7,19 +7,19 @@ value means; add a new id or meta bit instead.
 
 #include <cstdint>
 
-#include "compressed/macros.h"
-
 #include "blosc2.h"
 
-namespace
-NAMESPACE_COMPRESSED_IMAGE
+#include "compressed/macros.h"
+
+namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace blosc2
     {
         /// The blosc2 filter id of `residual` (the first user-defined id).
         constexpr inline uint8_t s_residual_filter_id = BLOSC2_USER_REGISTERED_FILTERS_START;
-        /// The same filter under the next id, for chunks whose meta uses `s_residual_raw` or `s_predict_meta`: libraries
-        /// before Dec 2026 do not register it, so blosc2 refuses such chunks there instead of decoding them wrongly.
+        /// The same filter under the next id, for chunks whose meta uses `s_residual_raw` or `s_predict_meta`:
+        /// libraries before Dec 2026 do not register it, so blosc2 refuses such chunks there instead of decoding them
+        /// wrongly.
         constexpr inline uint8_t s_planes_filter_id = BLOSC2_USER_REGISTERED_FILTERS_START + 1;
         /// Marks a chunk that stores the difference to its parent channel's chunk (cross-channel colour prediction,
         /// `cpu_chunk::parent`): ints c - p, floats fmap^-1(fmap(c) - fmap(p)). An identity filter in slot
@@ -35,8 +35,8 @@ NAMESPACE_COMPRESSED_IMAGE
         /// `residual` meta flag: store the residuals as bit planes (see `to_planes_scalar`) instead of as elements.
         constexpr inline uint8_t s_residual_planes = 0x40;
         /// `residual` meta flag (with `s_residual_planes`): store the values themselves as bit planes, no delta and no
-        /// fold (fmap and signmag are ignored). Wins on sparse small integers (counting detectors) and noisy data where a
-        /// delta doubles the noise. Only written under `s_planes_filter_id`.
+        /// fold (fmap and signmag are ignored). Wins on sparse small integers (counting detectors) and noisy data where
+        /// a delta doubles the noise. Only written under `s_planes_filter_id`.
         constexpr inline uint8_t s_residual_raw = 0x80;
 
         /// Filter slot whose meta byte names the 2D predictor of a chunk (`detail::predict_forward_rows`): 0 none, 1
@@ -49,4 +49,4 @@ NAMESPACE_COMPRESSED_IMAGE
         constexpr inline uint8_t s_predict_med = 1;
         constexpr inline uint8_t s_predict_bayer = 2;
     } // namespace blosc2
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE
