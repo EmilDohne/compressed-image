@@ -20,8 +20,8 @@ namespace
     template<typename T>
     using bits_t = compressed::blosc2::detail::colour_bits<T>;
 
-    /// A smooth parent channel, a child that follows it plus small noise (so colour prediction pays), with the
-    /// float IEEE edge patterns sprinkled into both.
+    /// \brief A channel and others that follow it with a little noise, which benefit from colour prediction. All of
+    /// them have the edge cases of floats.
     template<typename T>
     std::array<std::vector<T>, 3> colour_channels(const size_t width, const size_t height, const bool constant_parent)
     {
@@ -37,7 +37,7 @@ namespace
             for (size_t x = 0; x < width; ++x)
             {
                 const size_t i = y * width + x;
-                // The parent is noisy, the children are the parent plus a little noise of their own.
+                // The parent is noisy and the children add a little noise of their own.
                 const double base =
                     constant_parent ? 40.0
                                     : 40.0 + 30.0 * std::sin(0.01 * static_cast<double>(x + 2 * y)) + 4 * noise(rng);
@@ -59,7 +59,7 @@ namespace
         }
         if constexpr (!std::is_integral_v<T>)
         {
-            // NaN payloads, +-Inf, -0.0, denormals, in the children and the parent.
+            // NaNs with different payloads, infinities, -0.0 and denormals.
             const std::array<bits_t<T>, 8> patterns =
                 sizeof(T) == 2
                     ? std::array<bits_t<T>, 8>{0x7C01, 0xFE37, 0x7C00, 0xFC00, 0x8000, 0x0001, 0x83FF, 0x7FFF}
@@ -85,8 +85,8 @@ namespace
 } // namespace
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated channels")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, Imath::half, float>(
@@ -98,7 +98,7 @@ TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated 
                   compressed::enums::codec::lz4hc,
                   compressed::enums::codec::blosclz})
             {
-                // Odd width and height, several chunks and a short last one.
+                // An odd width and height with several chunks and a short last one.
                 for (const bool constant_parent : {false, true})
                 {
                     const size_t width = 1031;
@@ -115,9 +115,9 @@ TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated 
                     for (size_t c = 0; c < 3; ++c)
                     {
                         CHECK(bit_equal(decoded[c], data[c]));
-                        // A single channel decodes on its own (the parent comes along).
+                        // A single channel also decompresses its parent.
                         CHECK(bit_equal(predicted.channel(c).get_decompressed(), data[c]));
-                        // Chunk by chunk too.
+                        // The same for single chunks.
                         size_t offset = 0;
                         for (size_t k = 0; k < predicted.channel(c).num_chunks(); ++k)
                         {
@@ -137,8 +137,8 @@ TEST_CASE("Cpu colour prediction round-trips bit-exactly and shrinks correlated 
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Cpu colour chunks are marked and refuse to decode without their parent")
 {
     using T = uint16_t;
@@ -172,7 +172,7 @@ TEST_CASE("Cpu colour chunks are marked and refuse to decode without their paren
     child.chunk(dctx.get(), std::span<T>(out), 0);
     CHECK(bit_equal(out, data[0]));
 
-    // The bytes alone (an older reader, or a lost link) must not decode as the channel.
+    // Without its parent the chunk must not be decompressed.
     const compressed::detail::cpu_chunk orphan(chunk->begin(), chunk->end());
     CHECK_THROWS(compressed::detail::decompress_chunk(dctx.get(), std::span<T>(out), orphan));
 }

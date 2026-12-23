@@ -8,9 +8,8 @@
 #include "doctest.h"
 #include "util.h"
 
-// Region reads must return exactly the pixels a full decompression holds in that rectangle, bit for bit, for every
-// codec, pixel type and chunk layout: regions inside one chunk, across chunk boundaries, full-width bands (decoded
-// straight into the output), single pixels, rows, columns and the bottom-right corner.
+// Reading a region must return the same pixels as cropping the whole channel, for every codec, pixel type and size of
+// the chunks.
 
 namespace
 {
@@ -19,7 +18,7 @@ namespace
 
     constexpr size_t s_width = 517;
     constexpr size_t s_height = 263;
-    // About 31 rows of float per chunk, so most regions cross several chunks and the last chunk is partial.
+    // About 31 rows of float per chunk, so most regions need several chunks and the last one is partial.
     constexpr size_t s_chunk_size = 65536;
     constexpr size_t s_block_size = 16384;
 
@@ -33,17 +32,21 @@ namespace
         compressed::enums::codec::cascaded_gpu};
 
     const std::array s_regions = {
-        region{.x = 0, .y = 0, .width = s_width, .height = s_height}, // everything
-        region{.x = 0, .y = 40, .width = s_width, .height = 100},     // full-width band, partly direct
-        region{.x = 13, .y = 29, .width = 200, .height = 77},         // interior, across chunks
-        region{.x = 0, .y = 5, .width = 1, .height = s_height - 5},   // a column
-        region{.x = 100, .y = 31, .width = 300, .height = 1},         // a row
-        region{.x = 516, .y = 262, .width = 1, .height = 1},          // the last pixel
-        region{.x = 400, .y = 200, .width = 117, .height = 63},       // bottom-right corner, partial last chunk
-        region{.x = 7, .y = 7, .width = 0, .height = 10},             // empty
+        region{.x = 0, .y = 0, .width = s_width, .height = s_height}, // Everything.
+        region{.x = 0, .y = 40, .width = s_width, .height = 100},     // The full width.
+        region{.x = 13, .y = 29, .width = 200, .height = 77},         // Inside the image across several chunks.
+        region{.x = 0, .y = 5, .width = 1, .height = s_height - 5},   // A column.
+        region{.x = 100, .y = 31, .width = 300, .height = 1},         // A row.
+        region{.x = 516, .y = 262, .width = 1, .height = 1},          // The last pixel.
+        region{
+            .x = 400,
+            .y = 200,
+            .width = 117,
+            .height = 63}, // The bottom right corner, which is in the partial last chunk.
+        region{.x = 7, .y = 7, .width = 0, .height = 10}, // Empty.
     };
 
-    /// Ramp with noise and raw bit patterns (NaN payloads, -0 for floats).
+    /// \brief A ramp with noise and random bits, which includes the edge cases of floats.
     template<typename T>
     std::vector<T> make_pattern(const size_t count, const uint32_t seed)
     {
@@ -73,7 +76,7 @@ namespace
         return data;
     }
 
-    /// The pixels of `area` cut out of a full `width`-wide channel.
+    /// \brief The pixels of `area` in a channel with the given width.
     template<typename T>
     std::vector<T> crop(const std::vector<T>& full, const size_t width, const region& area)
     {
@@ -100,7 +103,7 @@ namespace
         return host;
     }
 
-    /// Every region of `channel` (host and, with a gpu, device outputs) against a crop of `expected`.
+    /// \brief Compare every region of `channel` with that of `expected`, on the host and on the device.
     template<typename T>
     void check_regions(const compressed::channel<T>& channel, const std::vector<T>& expected)
     {
@@ -168,7 +171,7 @@ TEST_CASE("Region reads of lazy channels, and of chunks that are not whole scanl
         }
         INFO("codec ", compressed::enums::to_string(codec));
 
-        // Half of the chunks set, the others still lazy (a constant).
+        // Only half of the chunks are set, the others are still constant.
         auto lazy = compressed::channel<float>::full(
             s_width,
             s_height,
@@ -183,12 +186,12 @@ TEST_CASE("Region reads of lazy channels, and of chunks that are not whole scanl
             std::copy(piece.begin(), piece.end(), expected.begin() + static_cast<std::ptrdiff_t>(begin));
         }
         check_regions(lazy, expected);
-        // The whole-channel decode of a gpu channel whose lazy chunks are cpu chunks.
+        // The whole channel, where the constant chunks are cpu chunks.
         const auto whole = lazy.get_decompressed();
         CHECK(std::memcmp(whole.data(), expected.data(), whole.size() * sizeof(float)) == 0);
     }
 
-    // 1000 elements per chunk: chunk boundaries fall in the middle of the 517-pixel rows.
+    // With 1000 elements per chunk the chunks start in the middle of a row.
     auto unaligned = compressed::channel<float>(
         compressed::schunk_var<float>(compressed::detail::lazy_schunk<float>(1.5f, s_width * s_height, 4096, 4000)),
         s_width,
@@ -207,7 +210,7 @@ TEST_CASE("Region reads of lazy channels, and of chunks that are not whole scanl
 
 TEST_CASE("Region reads larger than one decode window")
 {
-    // 72 MB of uint32: more than one s_region_window_bytes window of 1 MB chunks.
+    // 72 MB, which is more than s_region_window_bytes.
     constexpr size_t width = 4300;
     constexpr size_t height = 4400;
     const auto source = make_pattern<uint32_t>(width * height, 3u);
@@ -306,8 +309,7 @@ TEST_CASE("Region reads of an image, and invalid regions")
 
 TEST_CASE("Image region reads batch every channel, any channel subset, partial cpu decode")
 {
-    // Default chunk sizes too: cpu codecs then hold the whole channel in one chunk, so small regions take the partial
-    // (blosc2 getitem) decode, the 64 KB chunks the full one.
+    // Also test the default chunk size, where cpu codecs only decompress the blocks of a chunk that they need.
     std::vector<region> regions(s_regions.begin(), s_regions.end());
     uint32_t state = 11u;
     const auto next = [&](const size_t bound)

@@ -1,4 +1,6 @@
-"""Downsampled levels: reads at a power-of-two scale, eager (levels=) and post-hoc (build_levels) bit-identical."""
+"""
+Reading downsampled levels, which are the same whether they are built while compressing or by build_levels.
+"""
 import numpy as np
 import pytest
 
@@ -19,7 +21,7 @@ def _channels(dtype):
 
 
 def _box2x(a):
-    """One 2x2 mean of unsigned integers, odd last row / column clamped (compressed/reduce.h)."""
+    """The rounded mean of each 2x2 block, where an odd last row or column is repeated."""
     a = np.pad(a.astype(np.uint64), ((0, a.shape[0] % 2), (0, a.shape[1] % 2)), mode="edge")
     total = a[0::2, 0::2] + a[0::2, 1::2] + a[1::2, 0::2] + a[1::2, 1::2]
     return ((total + 2) >> 2).astype(np.uint16)
@@ -33,7 +35,7 @@ def test_scaled_read_matches_numpy(codec):
     box, nearest = image.get_decompressed(scale=4)
     np.testing.assert_array_equal(box, _box2x(_box2x(data[0])))
     np.testing.assert_array_equal(nearest, data[1][::4, ::4])
-    # A region, rounded outwards to whole level pixels, and an unstored scale (reduced from the 4x level).
+    # A region is rounded outwards to whole pixels of the level. A scale of 8 is computed from the level.
     region = (13, 29, 400, 77)
     (crop,) = image.get_decompressed(region=region, channels=[0], scale=4)
     np.testing.assert_array_equal(crop, _box2x(_box2x(data[0]))[29 // 4:(29 + 77 + 3) // 4, 13 // 4:(13 + 400 + 3) // 4])

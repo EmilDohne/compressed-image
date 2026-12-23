@@ -6,10 +6,7 @@ import compressed_image
 class TestPublicNamespace(unittest.TestCase):
 
     def test_import_scaffolding_is_not_exposed(self):
-        # __init__.py has to import os/sys/pathlib to locate the extension, and the extension
-        # itself lives in a private `lib`/`lib64` subdirectory. None of that belongs on
-        # `compressed_image.` - it only clutters tab-completion and invites people to depend
-        # on a layout that differs between the wheels and a local build.
+        # The names that __init__.py uses to find the extension are not part of the public API.
         for name in ("os", "sys", "importlib", "Path", "TYPE_CHECKING", "lib", "lib64"):
             self.assertFalse(
                 hasattr(compressed_image, name),

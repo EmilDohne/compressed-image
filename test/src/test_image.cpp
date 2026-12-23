@@ -12,8 +12,8 @@
 #include "util.h"
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file smaller than one chunk")
 {
     test_util::parametrize_codecs(
@@ -37,8 +37,8 @@ TEST_CASE("Read compressed file smaller than one chunk")
         });
 }
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed tiled file and extract channels")
 {
     test_util::parametrize_codecs(
@@ -61,8 +61,8 @@ TEST_CASE("Read compressed tiled file and extract channels")
         });
 }
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed multipart file and extract channels")
 {
     test_util::parametrize_codecs(
@@ -89,8 +89,8 @@ TEST_CASE("Read compressed multipart file and extract channels")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file and extract channels")
 {
     test_util::parametrize_codecs(
@@ -104,14 +104,13 @@ TEST_CASE("Read compressed file and extract channels")
             std::vector<std::vector<uint8_t>> decompressed;
             for ([[maybe_unused]] auto _ : std::views::iota(size_t{0}, image.num_channels()))
             {
-                // Since we keep pulling out the channels the indices change back to zero
+                // Extracting a channel moves the others forward.
                 auto channel = image.extract_channel(0);
                 decompressed.push_back(channel.get_decompressed());
             }
             auto image_ref = test_util::read_oiio<uint8_t>(path);
 
-            // Since we extracted the channels, the number of channels should be zero with the channelnames
-            // also being empty
+            // All channels were extracted.
             CHECK(image.num_channels() == 0);
             CHECK(image.channel_names() == std::vector<std::string>{});
 
@@ -120,8 +119,8 @@ TEST_CASE("Read compressed file and extract channels")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file get attributes")
 {
     std::string name = "uv_grid_2048x2048.jpg";
@@ -138,8 +137,8 @@ TEST_CASE("Read compressed file get attributes")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file exactly than one chunk")
 {
     test_util::parametrize_codecs(
@@ -158,8 +157,8 @@ TEST_CASE("Read compressed file exactly than one chunk")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file larger than one chunk")
 {
     test_util::parametrize_codecs(
@@ -184,8 +183,8 @@ TEST_CASE("Read compressed file larger than one chunk")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file, subset of channel indices")
 {
     test_util::parametrize_codecs(
@@ -215,8 +214,8 @@ TEST_CASE("Read compressed file, subset of channel indices")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file, non contiguous channel indices")
 {
     test_util::parametrize_codecs(
@@ -244,8 +243,8 @@ TEST_CASE("Read compressed file, non contiguous channel indices")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file, non contiguous channel indices, out of order")
 {
     test_util::parametrize_codecs(
@@ -266,8 +265,7 @@ TEST_CASE("Read compressed file, non contiguous channel indices, out of order")
                          .block_bytes = compressed::s_default_block_bytes,
                          .chunk_bytes = compressed::s_default_chunk_bytes / 2});
 
-                    // Despite us specifying "VRayCryptomatte00.R" first, since it appears later in the channels this
-                    // should have the same ordering as the file
+                    // The channels have the order of the file.
                     CHECK(image.num_channels() == 4);
                     CHECK(image.channel_names() == std::vector<std::string>{"R", "B", "A", "VRayCryptomatte00.R"});
                 });
@@ -275,8 +273,8 @@ TEST_CASE("Read compressed file, non contiguous channel indices, out of order")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE(
     "Read compressed file, invalid channel index" * doctest::no_breaks(true) * doctest::no_output(true) *
     doctest::should_fail(true))
@@ -288,7 +286,7 @@ TEST_CASE(
             auto path = std::filesystem::current_path() / "images" / name;
             auto input_ptr = OIIO::ImageInput::open(path.string());
 
-            // this should fail as this file does not have a 64th channel
+            // The file does not have a 64th channel.
             auto image = compressed::image<T>::read(
                 std::move(input_ptr),
                 {.channel_indices = {0, 1, 64}},
@@ -302,8 +300,8 @@ TEST_CASE(
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file, subset of channel names")
 {
     test_util::parametrize_codecs(
@@ -333,8 +331,8 @@ TEST_CASE("Read compressed file, subset of channel names")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file, non contiguous channel names")
 {
     test_util::parametrize_codecs(
@@ -362,8 +360,8 @@ TEST_CASE("Read compressed file, non contiguous channel names")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file, non contiguous channel names, out of order")
 {
     test_util::parametrize_codecs(
@@ -384,8 +382,7 @@ TEST_CASE("Read compressed file, non contiguous channel names, out of order")
                          .block_bytes = compressed::s_default_block_bytes,
                          .chunk_bytes = compressed::s_default_chunk_bytes / 2});
 
-                    // Despite us specifying "VRayCryptomatte00.R" first, since it appears later in the channels this
-                    // should have the same ordering as the file
+                    // The channels have the order of the file.
                     CHECK(image.num_channels() == 4);
                     CHECK(image.channel_names() == std::vector<std::string>{"R", "B", "A", "VRayCryptomatte00.R"});
                 });
@@ -393,8 +390,8 @@ TEST_CASE("Read compressed file, non contiguous channel names, out of order")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE(
     "Read compressed file, invalid channel name" * doctest::no_breaks(true) * doctest::no_output(true) *
     doctest::should_fail(true))
@@ -406,7 +403,7 @@ TEST_CASE(
             auto path = std::filesystem::current_path() / "images" / name;
             auto input_ptr = OIIO::ImageInput::open(path.string());
 
-            // this should fail as this file does not have a z channel
+            // The file does not have a z channel.
             auto image = compressed::image<T>::read(
                 std::move(input_ptr),
                 {.channel_names = {"R", "G", "Z"}},
@@ -418,8 +415,8 @@ TEST_CASE(
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file with postprocess, subset of channel names")
 {
     test_util::parametrize_codecs(
@@ -451,7 +448,7 @@ TEST_CASE("Read compressed file with postprocess, subset of channel names")
                     CHECK(image.num_channels() == 4);
                     CHECK(image.channel_names() == std::vector<std::string>{"R", "G", "B", "A"});
 
-                    // Check that our postprocess worked
+                    // Check the result of the postprocess.
                     auto decompressed = image.get_decompressed();
                     for (const auto& channel : decompressed)
                     {
@@ -464,8 +461,8 @@ TEST_CASE("Read compressed file with postprocess, subset of channel names")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file with postprocess, non contiguous channel names")
 {
     test_util::parametrize_codecs(
@@ -497,7 +494,7 @@ TEST_CASE("Read compressed file with postprocess, non contiguous channel names")
                     CHECK(image.num_channels() == 4);
                     CHECK(image.channel_names() == std::vector<std::string>{"R", "B", "A", "VRayCryptomatte00.R"});
 
-                    // Check that our postprocess worked
+                    // Check the result of the postprocess.
                     auto decompressed = image.get_decompressed();
                     for (const auto& channel : decompressed)
                     {
@@ -508,8 +505,8 @@ TEST_CASE("Read compressed file with postprocess, non contiguous channel names")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file with postprocess, non contiguous channel names, out of order")
 {
     test_util::parametrize_codecs(
@@ -538,12 +535,11 @@ TEST_CASE("Read compressed file with postprocess, non contiguous channel names, 
                          .block_bytes = compressed::s_default_block_bytes,
                          .chunk_bytes = compressed::s_default_chunk_bytes / 2});
 
-                    // Despite us specifying "VRayCryptomatte00.R" first, since it appears later in the channels this
-                    // should have the same ordering as the file
+                    // The channels have the order of the file.
                     CHECK(image.num_channels() == 4);
                     CHECK(image.channel_names() == std::vector<std::string>{"R", "B", "A", "VRayCryptomatte00.R"});
 
-                    // Check that our postprocess worked
+                    // Check the result of the postprocess.
                     auto decompressed = image.get_decompressed();
                     for (const auto& channel : decompressed)
                     {
@@ -556,8 +552,8 @@ TEST_CASE("Read compressed file with postprocess, non contiguous channel names, 
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE(
     "Read compressed file with postprocess, invalid channel name" * doctest::no_breaks(true) *
     doctest::no_output(true) * doctest::should_fail(true))
@@ -569,7 +565,7 @@ TEST_CASE(
             auto path = std::filesystem::current_path() / "images" / name;
             auto input_ptr = OIIO::ImageInput::open(path.string());
 
-            // this should fail as this file does not have a z channel
+            // The file does not have a z channel.
             auto image = compressed::image<T>::read(
                 std::move(input_ptr),
                 {.channel_names = {"R", "G", "Z"},
@@ -589,8 +585,8 @@ TEST_CASE(
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Initialize image and iterate parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -624,9 +620,9 @@ TEST_CASE("Initialize image and iterate parametrized")
                 }
 
                 auto& r_ref_2 = image.channel(0);
-                for (auto chunk_ : r_ref_2)
+                for (auto chunk : r_ref_2)
                 {
-                    for (auto& pixel : chunk_)
+                    for (auto& pixel : chunk)
                     {
                         CHECK(pixel == static_cast<T>(128));
                     }
@@ -636,8 +632,8 @@ TEST_CASE("Initialize image and iterate parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Zip image channels parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -670,8 +666,8 @@ TEST_CASE("Zip image channels parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Zip image channels equal to chunk size parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -706,8 +702,8 @@ TEST_CASE("Zip image channels equal to chunk size parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Zip image channels larger to chunk size parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -742,8 +738,8 @@ TEST_CASE("Zip image channels larger to chunk size parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Zip modify image channels parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -786,8 +782,8 @@ TEST_CASE("Zip modify image channels parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Zip modify image channels equal to chunk size parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -832,8 +828,8 @@ TEST_CASE("Zip modify image channels equal to chunk size parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Zip modify image channels larger to chunk size parametrized")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -878,11 +874,11 @@ TEST_CASE("Zip modify image channels larger to chunk size parametrized")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override")
 {
-    // 1024 * sizeof(uint16_t) = 2KB scanlines divide every table entry, so the scanline alignment is a no-op.
+    // Scanlines of 2 KB, which all of the default sizes are a multiple of.
     constexpr size_t width = 1024;
     constexpr size_t height = 64;
     std::vector<uint16_t> data(width * height);
@@ -922,7 +918,7 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
         CHECK(image.chunk_bytes() == expected.chunk_bytes);
         CHECK(image.channel(0).level() == expected.level);
 
-        // A channel added with another codec keeps the image's block/chunk size, its level follows its codec.
+        // An added channel uses the block and chunk size of the image and the default level of its codec.
         image.add_channel(
             std::span<const uint16_t>(data),
             width,
@@ -949,8 +945,8 @@ TEST_CASE("Codec defaults: nullopt resolves per codec, explicit values override"
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Removing and extracting channels of an unnamed image")
 {
     const size_t width = 32;
@@ -973,8 +969,8 @@ TEST_CASE("Removing and extracting channels of an unnamed image")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Decompressing an image without channels")
 {
     compressed::image<float> image;
@@ -983,8 +979,8 @@ TEST_CASE("Decompressing an image without channels")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("print_statistics reports sizes in bytes")
 {
     const size_t width = 64;
@@ -1002,8 +998,8 @@ TEST_CASE("print_statistics reports sizes in bytes")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Read compressed file with postprocess and channel indices")
 {
     auto path = std::filesystem::current_path() / "images" / "multilayer_2560x1440.exr";
@@ -1020,11 +1016,11 @@ TEST_CASE("Read compressed file with postprocess and channel indices")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Gpu codecs work with or without a gpu")
 {
-    // Without a usable gpu (e.g. the cpu build) every entry point falls back to the codec's cpu equivalent.
+    // Without a gpu this uses the cpu equivalent of the codec.
     const auto path = std::filesystem::current_path() / "images" / "tiled_cryptomatte.exr";
     const auto reference =
         compressed::image<float>::read(path, {}, {.codec = compressed::enums::codec::lz4}).get_decompressed();
@@ -1053,8 +1049,8 @@ TEST_CASE("Gpu codecs work with or without a gpu")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Image constructors reject channel names that do not match the channels")
 {
     const std::vector<float> data(64 * 16, 1.0f);
@@ -1064,8 +1060,8 @@ TEST_CASE("Image constructors reject channel names that do not match the channel
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("add_channel without a codec takes the image's codec and level")
 {
     const std::vector<uint16_t> data(64 * 16, 3);
@@ -1082,8 +1078,8 @@ TEST_CASE("add_channel without a codec takes the image's codec and level")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("read takes channel names or indices, and the postprocess sees file channel indices")
 {
     const auto path = std::filesystem::current_path() / "images" / "multilayer_1920x1080.exr";
@@ -1106,8 +1102,8 @@ TEST_CASE("read takes channel names or indices, and the postprocess sees file ch
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Errors are typed: missing files, unknown subimages and names, channels that do not fit")
 {
     const auto images = std::filesystem::current_path() / "images";
@@ -1120,11 +1116,11 @@ TEST_CASE("Errors are typed: missing files, unknown subimages and names, channel
     const std::vector<std::span<const float>> one = {data};
     compressed::image<float> named(one, 64, 16, {"R"});
     CHECK_THROWS_AS(named.channel("X"), std::out_of_range);
-    // Names are all or nothing.
+    // Either all or none of the channels have a name.
     CHECK_THROWS_AS(named.add_channel(std::span<const float>(data), 64, 16), std::invalid_argument);
     compressed::image<float> unnamed(one, 64, 16);
     CHECK_THROWS_AS(unnamed.add_channel(std::span<const float>(data), 64, 16, "G"), std::invalid_argument);
-    // Every channel shares the image's chunk size.
+    // All channels have the same chunk size.
     CHECK_THROWS_AS(
         named.add_channel(std::span<const float>(data), 64, 16, "G", {.chunk_bytes = 64 * sizeof(float) * 4}),
         std::invalid_argument);
@@ -1132,8 +1128,8 @@ TEST_CASE("Errors are typed: missing files, unknown subimages and names, channel
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Images and channels are owning containers, not views")
 {
     static_assert(!std::ranges::view<compressed::image<float>>);
@@ -1150,8 +1146,8 @@ TEST_CASE("Images and channels are owning containers, not views")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Identical gpu chunks share their compressed bytes")
 {
     if (!compressed::cuda::is_available())
@@ -1159,7 +1155,7 @@ TEST_CASE("Identical gpu chunks share their compressed bytes")
         MESSAGE("CUDA unavailable, skipping");
         return;
     }
-    // A grey AOV written as R = G = B plus a different A; several chunks per channel.
+    // Three identical channels and a different one, each with several chunks.
     constexpr size_t width = 512;
     constexpr size_t height = 1200;
     std::vector<float> grey(width * height);
@@ -1186,7 +1182,7 @@ TEST_CASE("Identical gpu chunks share their compressed bytes")
     CHECK(decompressed.at(2) == grey);
     CHECK(decompressed.at(3) == alpha);
 
-    // Replacing an alias leaves the chunks it shared with untouched.
+    // Replacing a chunk does not change those it shared its bytes with.
     std::vector<float> replacement(image.channel(1).chunk_elems(0), 3.0f);
     replacement[5] = 1.0f;
     image.channel(1).set_chunk(0, std::span<const float>(replacement));

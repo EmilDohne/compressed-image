@@ -7,12 +7,17 @@
 #include <compressed/image_algo.h>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <ranges>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <vector>
 
-// Explicit stringification support for Imath::half in doctest assertions
+#include "doctest.h"
+
+// Let doctest print Imath::half.
 namespace doctest
 {
     template<>
@@ -20,7 +25,6 @@ namespace doctest
     {
         static String convert(const Imath_3_1::half& value)
         {
-            // Safely cast to float, which doctest already knows how to print perfectly
             return toString(static_cast<float>(value));
         }
     };
@@ -28,8 +32,7 @@ namespace doctest
 
 namespace test_util
 {
-    /// Whether two contiguous ranges (vectors, spans) hold the same elements bit for bit, NaN payloads and -0.0
-    /// included. Empty ranges never reach memcmp: their data() may be null.
+    /// \brief Whether two contiguous ranges hold the same bits. This differs from comparing values for NaNs and -0.0.
     template<std::ranges::contiguous_range A, std::ranges::contiguous_range B>
     bool bit_equal(const A& a, const B& b)
     {
@@ -40,14 +43,14 @@ namespace test_util
                (bytes == 0 || std::memcmp(std::ranges::data(a), std::ranges::data(b), bytes) == 0);
     }
 
-    /// Read the image using OpenImageIO (OIIO) and deinterleave all the channels into discrete buffers.
+    /// \brief Read the channels of an image with OpenImageIO.
     ///
-    /// This function opens an image file using OIIO, reads its pixel data into a single buffer,
-    /// and then separates the interleaved channel data into individual channel buffers.
+    /// \tparam T The type to convert the pixels to.
+    /// \param filepath The path of the image.
+    /// \param subimage The subimage to read.
     ///
-    /// \tparam T The pixel data type (e.g., uint8_t, float).
-    /// \param filepath The file path to the image.
-    /// \return A vector of vectors, where each inner vector represents a deinterleaved channel.
+    /// \return The pixels of each channel.
+    ///
     /// \throws std::runtime_error if the image fails to open or read.
     template<typename T>
     std::vector<std::vector<T>> read_oiio(std::filesystem::path filepath, int subimage = 0)
@@ -82,16 +85,13 @@ namespace test_util
     }
 
 
-    /// Compare two nested vectors (representing two multi-channel images), ensuring their contents are equal.
+    /// \brief Check that the channels of two images are equal.
     ///
-    /// This function checks if two images (stored as `std::vector<std::vector<T>>`) have the same number of channels,
-    /// that each channel contains the same number of elements, and that all pixel values match.
-    /// If any discrepancy is found, a detailed exception is thrown.
+    /// \tparam T The type of the pixels.
+    /// \param a The first image.
+    /// \param b The second image.
+    /// \param name The name of the images for the error message.
     ///
-    /// \tparam T The pixel data type (e.g., uint8_t, float).
-    /// \param a The first image to compare.
-    /// \param b The second image to compare.
-    /// \param name A label for the images, used in error messages.
     /// \throws std::runtime_error if the images differ in structure or content.
     template<typename T>
     void compare_images(std::vector<std::vector<T>> a, std::vector<std::vector<T>> b, std::string name)
@@ -138,7 +138,7 @@ namespace test_util
     }
 
 
-    /// Parametrize the given test lambda for the given types.
+    /// \brief Run a test for each of the types.
     template<typename... Types, typename Lambda>
     void parametrize(Lambda&& lambda)
     {
@@ -160,10 +160,10 @@ namespace test_util
             ...);
     }
 
+    /// \brief Run a test for each of the codecs. The gpu codecs are skipped if there is no gpu.
     template<typename Lambda>
     void parametrize_codecs(Lambda&& lambda)
     {
-        // 1. Define all possible variants from your enums::codec
         constexpr std::array all_codecs = {
             compressed::enums::codec::blosclz,
             compressed::enums::codec::lz4,
@@ -178,14 +178,13 @@ namespace test_util
 
         for (const auto codec : all_codecs)
         {
-            // 3. Skip GPU codecs dynamically if CUDA is not available
             if (compressed::enums::is_gpu_codec(codec) && !compressed::cuda::is_available())
             {
                 continue;
             }
 
-            // 4. Capture the string in the local loop scope so it outlives the SUBCASE macro evaluation
-            std::string codec_name = std::string(compressed::enums::to_string(codec));
+            // The subcase refers to the string.
+            const std::string codec_name = std::string(compressed::enums::to_string(codec));
 
             SUBCASE(codec_name.c_str())
             {
@@ -197,22 +196,23 @@ namespace test_util
     namespace detail
     {
         template<typename Container1, typename Container2>
-        concept ContainerPair = requires(Container1 x, Container2 y) {
+        concept container_pair = requires(Container1 x, Container2 y) {
             { x.size() } -> std::convertible_to<std::size_t>;
             { y.size() } -> std::convertible_to<std::size_t>;
             { x[0] } -> std::same_as<decltype(y[0])>;
         };
 
         template<typename Container, typename T>
-        concept ContainerAndValue = requires(Container x, T val) {
+        concept container_and_value = requires(Container x, T val) {
             { x.size() } -> std::convertible_to<std::size_t>;
             { x[0] != val } -> std::convertible_to<bool>;
         };
     } // namespace detail
 
 
+    /// \brief Check that two containers are equal, which prints the index of the first difference.
     template<typename Container1, typename Container2>
-        requires detail::ContainerPair<Container1, Container2>
+        requires detail::container_pair<Container1, Container2>
     void check_vector_verbose(const Container1& x, const Container2& y)
     {
         REQUIRE(x.size() == y.size());
@@ -225,8 +225,9 @@ namespace test_util
         }
     }
 
+    /// \brief Check that every element of a container is `y`, which prints the index of the first difference.
     template<typename Container, typename T>
-        requires detail::ContainerAndValue<Container, T>
+        requires detail::container_and_value<Container, T>
     void check_vector_verbose(const Container& x, T y)
     {
         for (size_t i = 0; i < x.size(); ++i)

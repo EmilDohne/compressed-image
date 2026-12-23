@@ -12,12 +12,10 @@
 
 auto main() -> int
 {
-    // The *_gpu codecs hand the compression work to an NVIDIA gpu via nvcomp. They are always safe to select:
-    // if there is no gpu, or the CUDA runtime cannot be loaded, they fall back to a cpu equivalent
-    // (zstd_gpu -> zstd, lz4_gpu -> lz4, cascaded_gpu -> lz4 etc.) so this example runs either way.
+    // The *_gpu codecs compress the data on an NVIDIA gpu with nvcomp. If there is no gpu, or the CUDA runtime cannot
+    // be loaded, they fall back to a cpu codec such as zstd for zstd_gpu, so this example always runs.
     //
-    // Querying availability is therefore optional - it is only useful if you want to report which path was
-    // taken, or to pick a different chunk size / codec when you know you are on the cpu fallback.
+    // Checking whether a gpu is available is therefore optional.
     if (compressed::cuda::is_available())
     {
         std::cout << "CUDA available, using the gpu codec path. Devices:\n";
@@ -38,8 +36,7 @@ auto main() -> int
     std::vector<uint16_t> data(width * height);
     std::iota(data.begin(), data.end(), uint16_t{0});
 
-    // Constructing a channel with a gpu codec looks exactly like constructing one with a cpu codec - the
-    // back-end (nvcomp vs c-blosc2) is picked from the codec and is otherwise transparent.
+    // Constructing a channel with a gpu codec is the same as with a cpu codec.
     auto channel = compressed::channel<uint16_t>(
         std::span<const uint16_t>(data),
         width,
@@ -49,7 +46,7 @@ auto main() -> int
     std::cout << "Uncompressed: " << channel.uncompressed_bytes() << " bytes\n";
     std::cout << "Compressed:   " << channel.compressed_bytes() << " bytes\n";
 
-    // Round-tripping is lossless regardless of which codec (or which back-end) was used.
+    // Compression is lossless for every codec.
     const auto decompressed = channel.get_decompressed();
     if (decompressed != data)
     {
@@ -58,8 +55,7 @@ auto main() -> int
     }
     std::cout << "Round-trip verified.\n";
 
-    // If you have more than one gpu you can pin a channel to a specific device by passing its index, in
-    // [0, compressed::cuda::device_count()). Every field you leave out keeps the codec's tuned default.
+    // If you have more than one gpu you can select the device to use by its index.
     if (compressed::cuda::is_available() && compressed::cuda::device_count() > 1)
     {
         auto on_second_device = compressed::channel<uint16_t>(

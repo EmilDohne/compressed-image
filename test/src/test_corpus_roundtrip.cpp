@@ -12,15 +12,14 @@
 #include "doctest.h"
 #include "util.h"
 
-// Lossless gate for performance work: every codec x type must reproduce OIIO's decode bit-for-bit (memcmp, so NaN
-// payloads and -0.0 count). Runs over the A/B corpus when COMPRESSED_BENCH_IMAGES points at it, skipped otherwise.
+// Every codec and type must reproduce the pixels that OpenImageIO reads bit for bit. This runs over the images in
+// COMPRESSED_BENCH_IMAGES and is skipped if it is not set.
 
 namespace
 {
     using test_util::bit_equal;
 
-    // Plain loops + INFO instead of SUBCASEs: same-named subcases inside a loop over files make doctest's
-    // re-entry traversal run away (two small files never finished), and each re-entry re-read every file.
+    // These are loops instead of subcases, as doctest does not support subcases of the same name for several files.
     constexpr std::array s_codecs = {
         compressed::enums::codec::blosclz,
         compressed::enums::codec::lz4,
@@ -36,7 +35,7 @@ namespace
     template<typename T>
     void roundtrip_file(const std::filesystem::path& path)
     {
-        // COMPRESSED_ROUNDTRIP_CODECS narrows the codecs by substring (e.g. "_gpu") for quick per-candidate gates.
+        // COMPRESSED_ROUNDTRIP_CODECS only runs the codecs whose name contains it, such as "_gpu".
         const char* codec_filter = std::getenv("COMPRESSED_ROUNDTRIP_CODECS");
         const auto expected = test_util::read_oiio<T>(path);
         for (const auto codec : s_codecs)
@@ -68,7 +67,7 @@ namespace
             {
                 continue;
             }
-            // Cross-layer prediction (opt-in): the whole image, and (zstd_gpu) every channel decoded on its own.
+            // With cross-layer prediction. For zstd_gpu every channel is also decompressed on its own.
             const auto layered = compressed::image<T>::read(path, {}, {.codec = codec, .predict_layers = true});
             decompressed = layered.get_decompressed();
             REQUIRE(decompressed.size() == expected.size());
@@ -91,7 +90,7 @@ namespace
         }
     }
 
-    /// Bit patterns every float pipeline must preserve: +-0, +-Inf, several NaN payloads, denormals, extremes.
+    /// \brief Zeros, infinities, NaNs with different payloads, denormals and the largest values, of both signs.
     template<typename Bits>
     std::vector<Bits> edge_case_bits()
     {
@@ -144,8 +143,7 @@ namespace
     template<typename T, typename Bits>
     void gpu_edge_cases()
     {
-        // Enough elements for multiple nvcomp blocks, cycling through the edge values with some smooth data
-        // mixed in so the delta stages see both jumps and runs.
+        // Several nvcomp blocks of the edge cases mixed with smooth data.
         const auto bits = edge_case_bits<Bits>();
         std::vector<T> input(3 * compressed::s_default_block_bytes / sizeof(T) + 17);
         for (size_t i = 0; i < input.size(); ++i)
@@ -153,7 +151,7 @@ namespace
             const Bits b = (i % 3 == 0) ? static_cast<Bits>(i) : bits[i % bits.size()];
             std::memcpy(static_cast<void*>(&input[i]), &b, sizeof(T));
         }
-        // float32: the same half patterns widened, which takes the f2h pipeline (plus one code f2h swaps back).
+        // The same values as float32 use the f2h filter.
         std::vector<std::vector<T>> inputs = {input};
         if constexpr (std::is_same_v<T, float>)
         {
@@ -165,7 +163,7 @@ namespace
                 h.setBits((i % 3 == 0) ? static_cast<uint16_t>(i) : half_bits[i % half_bits.size()]);
                 widened[i] = static_cast<float>(h);
             }
-            // A code f2h swaps back, where the halfable sample does not look.
+            // A value that f2h swaps, placed where the check for half values does not sample.
             const uint32_t code = 0x00012345u;
             const auto view = compressed::cuda::pitched_span<const float>::contiguous(widened.data(), widened.size());
             for (size_t i = 1; i < widened.size(); ++i)
@@ -252,8 +250,7 @@ namespace
     {
         using enum compressed::cuda::enums::filter;
         using U = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;
-        // Random bits (every sign / NaN / INT_MIN residual) interleaved with runs and smooth ramps; the odd
-        // length leaves a tail that bitshuffle must pass through.
+        // Random bits interleaved with runs and smooth ramps. The odd length leaves a tail that bitshuffle has to copy.
         std::vector<T> input(2 * compressed::s_default_block_bytes / sizeof(T) + 45);
         uint64_t state = 0x9E3779B97F4A7C15ull;
         for (size_t i = 0; i < input.size(); ++i)
@@ -270,7 +267,7 @@ namespace
                 break;
             case 2:
                 bits = static_cast<U>(U{1} << (sizeof(U) * 8 - 1));
-                break; // INT_MIN residuals for signmag
+                break; // The residuals of these are INT_MIN.
             default:
                 break;
             }
@@ -297,7 +294,7 @@ namespace
             pipelines.push_back({{q65535}});
         }
         const auto codec = compressed::enums::codec::zstd_gpu;
-        // A scanline width that is no multiple of the med strip or the hilbert tile, and a partial last row.
+        // A width that is not a multiple of the tiles of med and hilbert, and a partial last row.
         constexpr size_t row_stride = 200;
         auto ctx =
             compressed::cuda::make_compression_context<T>(codec, 0, compressed::s_default_block_bytes, row_stride);
@@ -341,7 +338,7 @@ TEST_CASE("zigzag, signmag, bitshuffle, med and hilbert round-trip every bit pat
 
 namespace
 {
-    /// The compressed bytes of a gpu chunk, downloaded.
+    /// \brief The compressed bytes of a gpu chunk.
     template<typename T>
     std::vector<std::byte> chunk_bytes(const compressed::cuda::compressed_chunk<T>& chunk)
     {
@@ -354,18 +351,16 @@ namespace
         return bytes;
     }
 
-    /// Batched compression (one filter launch per batch, segment tables) must write exactly the chunks per-chunk
-    /// compression writes - that is the compressed format - for every filter, and batched decompression of chunks with
-    /// different pipelines in one call must restore every input.
+    /// \brief Compressing a batch must write the same bytes as compressing each chunk on its own, for every filter.
+    /// Decompressing chunks with different pipelines in one batch must restore every input.
     template<typename T>
     void batched_filters_match_per_chunk()
     {
         using enum compressed::cuda::enums::filter;
         using U = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;
         constexpr size_t row_stride = 200;
-        // Two equal full chunks, a partial one with fewer than 64 rows (one hilbert band) and a last row cut short,
-        // one of exactly 64 rows, one of 127 (the largest band), a single row (hilbert identity), and one whose tail
-        // is no multiple of 32 elements (bitshuffle copies it through).
+        // Two equal full chunks, one with fewer than 64 rows and a partial last row, one of exactly 64 rows, one of 127
+        // rows, a single row, and one whose length is not a multiple of 32 elements.
         const std::vector<size_t> lengths = {
             row_stride * 150,
             row_stride * 150,
@@ -467,7 +462,7 @@ namespace
                     }
                 }
 
-                // Every pipeline's chunks in one batched call: the backward pass groups them by pipeline.
+                // Decompress the chunks of all pipelines in one batch.
                 std::vector<const compressed::cuda::compressed_chunk<T>*> chunk_ptrs;
                 std::vector<std::vector<T>> outputs;
                 for (const auto& chunk : all_chunks)
@@ -485,8 +480,7 @@ namespace
                     CHECK(bit_equal(outputs[k], inputs[k % inputs.size()]));
                 }
 
-                // An output that does not hold exactly its chunk's elements is rejected before anything decodes into
-                // it.
+                // Outputs of the wrong size are rejected.
                 std::vector<T> wrong(all_chunks.front().size() + 1);
                 CHECK_THROWS_AS(compressor.decompress(all_chunks.front(), std::span<T>(wrong)), std::invalid_argument);
                 const std::span<T> wrong_span(wrong);
@@ -508,9 +502,8 @@ TEST_CASE("Vector API skips only constant chunks of zero bits")
         MESSAGE("CUDA unavailable, skipping");
         return;
     }
-    // Chunks of 16 rows: +0.0 (skipped: the vector is already zero), -0.0 and 1.5 (constant, must be written), a ramp,
-    // 2.0 except its very last element, and NaNs whose payloads differ (neither of the last two is constant).
-    // Bitwise comparison, so a -0.0 left as +0.0 or a wrongly detected constant fails.
+    // Chunks of 16 rows that are 0.0, -0.0, 1.5, a ramp, 2.0 except for the last element, and NaNs with different
+    // payloads. Only the first three are constant.
     constexpr size_t width = 256;
     constexpr size_t rows = 16;
     constexpr size_t chunk = width * rows;
@@ -564,7 +557,8 @@ TEST_CASE("Page-locked inputs and outputs round-trip through the direct DMA path
     std::vector<float> pageable(count);
     for (size_t i = 0; i < count; ++i)
     {
-        pageable[i] = (i / width) % 50 == 0 ? 0.0f : std::sin(static_cast<float>(i) * 0.01f); // some constant chunks
+        pageable[i] =
+            (i / width) % 50 == 0 ? 0.0f : std::sin(static_cast<float>(i) * 0.01f); // Some of the chunks are constant.
     }
     auto pinned_input = compressed::cuda::make_host_mem<float>(count);
     std::copy(pageable.begin(), pageable.end(), pinned_input.get());
@@ -611,9 +605,8 @@ TEST_CASE("Batched filter launches write the per-chunk bytes and round-trip mixe
 
 namespace
 {
-    /// The per-chunk predictor choice of the default pipeline (med, none or med2): chunks built to take each mode at
-    /// odd widths and heights, plus IEEE edge patterns for floats through explicit med2 pipelines. Every gpu codec:
-    /// batched == per-chunk (bytes and filter list), round trip bit-exact batched and per chunk.
+    /// \brief The default pipeline picks med, none or med2 for each chunk. This checks the choice for data that suits
+    /// each of them, and that a batch writes the same bytes as each chunk on its own, for every gpu codec.
     template<typename T>
     void predictor_choice_roundtrip()
     {
@@ -623,7 +616,7 @@ namespace
         const std::vector<size_t> heights = {301, 157, 2, 67};
         constexpr bool integral = std::is_integral_v<T>;
         std::vector<std::vector<T>> inputs;
-        std::vector<compressed::cuda::enums::filter> expected; // the predictor each integer chunk should take
+        std::vector<compressed::cuda::enums::filter> expected; // The predictor each integer chunk should use.
         uint64_t state = 0x9E3779B97F4A7C15ull;
         const auto next = [&]()
         {
@@ -632,7 +625,7 @@ namespace
         };
         const auto push = [&](const size_t height, auto&& value, const compressed::cuda::enums::filter predictor)
         {
-            std::vector<T> input(width * height - (height > 2 ? 5 : 0)); // a last row cut short
+            std::vector<T> input(width * height - (height > 2 ? 5 : 0)); // With a partial last row.
             for (size_t i = 0; i < input.size(); ++i)
             {
                 const U bits = static_cast<U>(value(i / width, i % width));
@@ -641,20 +634,20 @@ namespace
             inputs.push_back(std::move(input));
             expected.push_back(predictor);
         };
-        // Sparse counts (cryoET counting frames): no prediction.
+        // Sparse counts use no prediction.
         push(heights[0], [&](size_t, size_t) { return next() % 20 == 0 ? 1 + next() % 5 : 0; }, planepack);
-        // A 2x2 mosaic of four levels over a smooth ramp with a little noise (camera raw): med2.
+        // A 2x2 mosaic of four levels over a smooth ramp with a little noise uses med2.
         push(
             heights[1],
             [&](size_t y, size_t x) { return 40 * ((y % 2) * 2 + x % 2) + (x + y) / 16 + next() % 3; },
             med2);
-        // Two rows: nothing to sample, med.
+        // Two rows are too few to sample and use med.
         push(heights[2], [&](size_t, size_t) { return next() % 20 == 0 ? 1 : 0; }, med);
-        // A smooth ramp: med.
+        // A smooth ramp uses med.
         push(heights[3], [&](size_t y, size_t x) { return (x * 3 + y * 5) / 4; }, med);
         if constexpr (!integral)
         {
-            // IEEE edge patterns at odd sizes (whatever the choice).
+            // The edge cases, where the choice does not matter.
             const auto edges = edge_case_bits<U>();
             push(
                 heights[3],
@@ -719,13 +712,16 @@ namespace
                             }
                             if (!filters && integral)
                             {
-                                // The chosen predictor sits where the default has med (none: hilbert moves up).
+                                // The predictor is where the default pipeline has med. Without one, hilbert comes
+                                // first.
                                 CHECK(batched[i].filters[0].type == (expected[i] == planepack ? hilbert : expected[i]));
                                 CHECK(batched[i].filters.size() == (expected[i] == planepack ? 2 : defaults.size()));
                             }
                             if (filters)
                             {
-                                CHECK(batched[i].filters.size() == filters->size()); // explicit pipelines are kept
+                                CHECK(
+                                    batched[i].filters.size() ==
+                                    filters->size()); // Explicit pipelines are not changed.
                             }
                             std::vector<T> output(spans[i].size());
                             compressor.decompress(single, std::span<T>(output));
@@ -767,9 +763,8 @@ TEST_CASE("The default gpu pipeline chooses med, no prediction or med2 per chunk
 
 namespace
 {
-    /// planepack's two storage forms in one batch: packed (smooth data) and stored as is (random bits, where the
-    /// class bytes would only add), plus tails of 1..7 elements, segments shorter than one group of 8 and groups
-    /// whose OR reaches the top bit. Every gpu codec, batched == per-chunk, round trip bit-exact.
+    /// \brief planepack stores chunks as they are if packing does not make them smaller. This checks both cases, tails
+    /// of 1 to 7 elements and chunks with fewer than 8 elements, for every gpu codec.
     template<typename T>
     void planepack_roundtrip()
     {
@@ -789,16 +784,16 @@ namespace
                 {
                 case 0:
                     bits = static_cast<U>(state >> 17);
-                    break; // random: stored
+                    break; // Random bits, which are stored as they are.
                 case 1:
                     bits = static_cast<U>((i / 9) % 5);
-                    break; // small: packed
+                    break; // Small values, which are packed.
                 case 2:
                     bits = static_cast<U>(i % 11 == 0 ? U{1} << (sizeof(U) * 8 - 1) : 3);
-                    break; // top bit
+                    break; // Values that use the top bit.
                 case 7:
                     bits = static_cast<U>(i == 0 ? 1 : 0);
-                    break; // near empty
+                    break; // Almost only zeros.
                 default:
                     bits = static_cast<U>(i * 3 + (state >> 60));
                     break;
@@ -809,8 +804,7 @@ namespace
         }
         const std::vector<std::span<const T>> spans(inputs.begin(), inputs.end());
 
-        // Tiny blocks: the near-empty input's packed stream is shorter than 8 bytes per block, so its last blocks are
-        // empty (the device-side block layout cuts the stream into 8-byte multiples).
+        // With tiny blocks the packed data of the last input is so short that its last blocks are empty.
         for (const size_t block_bytes : {compressed::s_default_block_bytes, 32 * sizeof(T)})
         {
             for (const auto codec :
@@ -833,7 +827,7 @@ namespace
                         CHECK(batched[0].unpacked_bytes == 0);
                         CHECK(batched[1].unpacked_bytes == lengths[1] * sizeof(T));
                         CHECK(batched[1].block_bytes() < lengths[1] * sizeof(T));
-                        // A packed chunk keeps its block count.
+                        // The number of blocks does not depend on the packed size.
                         const size_t block_size = compressor.fit_block_size(ctx.block_size);
                         CHECK(
                             batched[1].uncompressed_block_sizes.size() ==
@@ -850,8 +844,7 @@ namespace
                             const auto single = compressor.compress(spans[i], ctx, filters);
                             CHECK(batched[i].unpacked_bytes == single.unpacked_bytes);
                             CHECK(batched[i].uncompressed_block_sizes == single.uncompressed_block_sizes);
-                            // nvcomp gdeflate's output depends on the batch it is compressed in (with or without
-                            // filters).
+                            // The bytes that nvcomp writes for gdeflate depend on the batch.
                             if (codec != compressed::enums::codec::gdeflate_gpu)
                             {
                                 CHECK(chunk_bytes(batched[i]) == chunk_bytes(single));
@@ -896,7 +889,7 @@ TEST_CASE("planepack packs or stores every segment and round-trips with every gp
 
 namespace
 {
-    /// Random bits, INT_MIN residuals, ramps and (for floats) every IEEE edge pattern, `count` elements.
+    /// \brief `count` elements of random bits, ramps, INT_MIN residuals and the edge cases of floats.
     template<typename T>
     std::vector<T> cpu_edge_input(const size_t count)
     {
@@ -939,7 +932,7 @@ namespace
     template<typename T>
     void cpu_codec_roundtrip()
     {
-        // Several blocks plus a short last block that is no multiple of 32 elements (the bit planes' leftover).
+        // Several blocks and a short last one that is not a multiple of 32 elements.
         const auto input = cpu_edge_input<T>(3 * compressed::s_default_block_bytes / sizeof(T) + 17);
         for (const auto codec :
              {compressed::enums::codec::blosclz,
@@ -960,7 +953,7 @@ namespace
             CHECK(bit_equal(output, input));
         }
 
-        // A chunk of constant blocks (ids, masks) takes the byte-shuffle pipeline per chunk; the header records it.
+        // A chunk of constant blocks uses byte shuffle, which is stored in its header.
         {
             const size_t block_elems = compressed::s_default_block_bytes / sizeof(T);
             std::vector<T> runs(8 * block_elems);
@@ -983,7 +976,7 @@ namespace
             CHECK(bit_equal(output, runs));
         }
 
-        // Chunks written with the previous float pipeline (shuffle + bytedelta) still decode.
+        // Chunks that use shuffle and bytedelta can be decompressed.
         auto cparams = compressed::blosc2::create_blosc2_cparams<T>(
             4,
             compressed::enums::codec::zstd,
@@ -1023,8 +1016,8 @@ namespace
         bayer
     };
 
-    /// Compress `input` (rows of `width`) with every cpu codec, check the decode and, if `expect` is set, the pick
-    /// recorded in the header.
+    /// \brief Compress `input` with every cpu codec and check the decompressed data. If `expect` is set, this also
+    /// checks the filters in the header.
     template<typename T>
     void cpu_pick_roundtrip(const std::vector<T>& input, const size_t width, const expect_pick expect)
     {
@@ -1054,8 +1047,8 @@ namespace
                     std::to_integer<uint8_t>(chunk[size_t{BLOSC2_CHUNK_FILTER_META} + BLOSC2_MAX_FILTERS - 1]);
                 const auto id =
                     std::to_integer<uint8_t>(chunk[size_t{BLOSC2_CHUNK_FILTER_CODES} + BLOSC2_MAX_FILTERS - 1]);
-                // Raw and 2D chunks carry the planes id (older libraries refuse it); the others keep the old header,
-                // with no row width.
+                // Chunks without prediction or with a 2D one use their own filter id, the others do not store a row
+                // width.
                 CHECK((id == b2::s_planes_filter_id) == ((meta & b2::s_residual_raw) != 0));
                 if (id != b2::s_planes_filter_id)
                 {
@@ -1071,7 +1064,7 @@ namespace
                     CHECK(predictor == b2::s_predict_none);
                     break;
                 case expect_pick::med:
-                    // Either 2D predictor (the pixel two rows up predicts such data about as well).
+                    // Either of the 2D predictors.
                     CHECK(predictor != b2::s_predict_none);
                     break;
                 case expect_pick::bayer:
@@ -1110,14 +1103,14 @@ namespace
                 return static_cast<T>(static_cast<float>(v) / 64.0f);
             }
         };
-        // Sparse counts (counting detectors), not flat enough for the equal-neighbour rule: raw planes.
+        // Sparse counts, which are not predicted.
         std::vector<T> sparse(width * rows);
         for (auto& v : sparse)
         {
             v = value(next() % 10 == 0 ? 1 + next() % 3 : 0);
         }
         cpu_pick_roundtrip(sparse, width, integral ? expect_pick::raw : expect_pick::any);
-        // Rows that repeat a random profile plus a slope: the pixel above predicts, the left one does not (2D).
+        // Rows that repeat a random profile plus a slope, which are predicted from the row above.
         std::vector<uint64_t> profile(width);
         for (auto& p : profile)
         {
@@ -1129,7 +1122,7 @@ namespace
             vertical[i] = value(profile[i % width] + (i / width) / 8 + next() % 2);
         }
         cpu_pick_roundtrip(vertical, width, integral ? expect_pick::med : expect_pick::any);
-        // A Bayer mosaic: four smooth colour planes interleaved 2 x 2 (Bayer MED).
+        // A Bayer mosaic of four smooth planes.
         std::vector<T> mosaic(width * rows);
         for (size_t i = 0; i < mosaic.size(); ++i)
         {
@@ -1139,7 +1132,7 @@ namespace
             mosaic[i] = value(base + (x + y) / 64 + next() % 2);
         }
         cpu_pick_roundtrip(mosaic, width, integral ? expect_pick::bayer : expect_pick::any);
-        // Edge bit patterns through every pick, with a partial last row and widths of 1 and above the 24-bit limit.
+        // The edge cases with a partial last row, a width of 1 and a width that does not fit into 24 bits.
         const auto edges = cpu_edge_input<T>(width * rows + 17);
         for (const size_t w : {size_t{1}, size_t{7}, width, size_t{1} << 24})
         {
@@ -1151,7 +1144,7 @@ namespace
         }
     }
 
-    /// predict_forward_rows / predict_backward_rows are inverse over every bit pattern, flag and stride.
+    /// \brief predict_backward_rows must restore the input of predict_forward_rows for every bit pattern.
     template<typename U, bool Fmap, bool Signmag, size_t Stride>
     void predict_inverse(const std::vector<U>& input, const size_t width)
     {
@@ -1223,10 +1216,10 @@ TEST_CASE("CPU chunks pick raw, MED and Bayer bit planes per chunk, and every pi
 TEST_CASE("CPU residual filter round-trips every meta, bit pattern and odd tail")
 {
     namespace b2 = compressed::blosc2;
-    // Bytes as uint32 random bits / edge floats, read as every typesize; lengths with length % typesize != 0.
-    const auto words = cpu_edge_input<float>(4099);
-    std::vector<uint8_t> input(words.size() * sizeof(float));
-    std::memcpy(input.data(), words.data(), input.size());
+    // Random bits and edge cases read as every element size, including lengths that are not a multiple of it.
+    const auto elements = cpu_edge_input<float>(4099);
+    std::vector<uint8_t> input(elements.size() * sizeof(float));
+    std::memcpy(input.data(), elements.data(), input.size());
     for (const uint8_t typesize : {uint8_t{1}, uint8_t{2}, uint8_t{4}, uint8_t{8}})
     {
         // Every combination of the fmap, signmag, planes and raw flags.
@@ -1251,14 +1244,13 @@ TEST_CASE("CPU residual filter round-trips every meta, bit pattern and odd tail"
 
 namespace
 {
-    /// The runtime-dispatched (AVX2 where the cpu has it) bit-plane pipeline must write exactly the portable (scalar)
-    /// bytes, so that data written on one machine decodes on any other.
+    /// \brief The AVX2 kernels must write the same bytes as the scalar ones, so chunks can be decompressed on any
+    /// machine.
     template<typename U, bool Fmap, bool Signmag, bool Delta = true>
     void planes_match_scalar(const std::vector<uint8_t>& input)
     {
         namespace b2 = compressed::blosc2;
-        // Odd tails, a partial tile, and whole 64 KB blocks (several tiles of 16 groups). No empty buffer: the
-        // callbacks return before these (empty vectors hand out null pointers, which memcpy must not get).
+        // Odd lengths, a partial tile and whole blocks. Empty buffers never reach these functions.
         for (const size_t length :
              {size_t{5}, size_t{127} * sizeof(U) + 1, size_t{1000} * sizeof(U) + 3, size_t{65536}, input.size()})
         {
@@ -1290,10 +1282,10 @@ namespace
 
 TEST_CASE("CPU bit planes: the dispatched pipeline writes the portable bytes")
 {
-    // Random bits / edge floats, then a smooth ramp with sparse spikes, so both dense and all-zero plane bytes occur.
-    const auto words = cpu_edge_input<float>(40000);
-    std::vector<uint8_t> input(words.size() * sizeof(float));
-    std::memcpy(input.data(), words.data(), input.size() / 2);
+    // Random bits and edge cases, followed by a smooth ramp with a few spikes to get planes of only zeros.
+    const auto elements = cpu_edge_input<float>(40000);
+    std::vector<uint8_t> input(elements.size() * sizeof(float));
+    std::memcpy(input.data(), elements.data(), input.size() / 2);
     for (size_t i = input.size() / 2; i < input.size(); ++i)
     {
         input[i] = static_cast<uint8_t>(i % 4093 == 0 ? 0xA5 : (i / 64) & 0x3);
@@ -1310,15 +1302,15 @@ namespace
     template<typename T>
     using bits_of = std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>;
 
-    /// The level k of an integer image read as float: float(k) * float(1 / N) (half: rounded), as OpenImageIO converts.
+    /// \brief The level k of an integer image read as float, which OpenImageIO converts with float(k) * float(1 / N).
     template<typename T, uint32_t N>
     T level(const uint32_t k)
     {
         return static_cast<T>(static_cast<float>(k) * (1.0f / static_cast<float>(N)));
     }
 
-    /// Every half pattern, every float32 code 0..2^17 and every level k / N with its neighbours one ulp away go through
-    /// q255 and q65535 bit-exactly (each is an involution over all patterns, so this covers both sides of it).
+    /// \brief q255 and q65535 must restore every half, every float up to the bits 2^17, and every level k / N with its
+    /// neighbours.
     template<typename T>
     void quant_roundtrip()
     {
@@ -1380,8 +1372,8 @@ namespace
         }
     }
 
-    /// An integer image of `max_level` + 1 levels read as float (a smooth ramp plus noise), with `extra` patterns put
-    /// where the sampler does not look: the default pipeline must still take q<N> for it.
+    /// \brief An integer image with `max_level` + 1 levels read as float. The values in `extra` are placed where the
+    /// check for these levels does not sample, so the chunk still uses q<N>.
     template<typename T, uint32_t N>
     std::vector<T> quantized_input(const size_t count, const uint32_t max_level, const std::vector<bits_of<T>>& extra)
     {
@@ -1415,9 +1407,8 @@ namespace
         return input;
     }
 
-    /// Quantized inputs (with IEEE edge cases and the small codes q<N> swaps back hidden from the sampler) take the
-    /// q pipelines through every gpu codec bit-exactly; a batch mixing them with plain and half data writes the bytes
-    /// of one compress call per chunk and decodes in one call.
+    /// \brief Integer images read as float must use the q filters and round-trip with every gpu codec. A batch that
+    /// mixes them with other data must write the same bytes as each chunk on its own.
     template<typename T>
     void quant_variants()
     {
@@ -1435,7 +1426,7 @@ namespace
             quantized_input<T, 65535>(count, 15, extra),
         };
         std::vector<compressed::cuda::enums::filter> heads = {q255, q65535, q65535};
-        // A sparse counting frame (levels 0..5, ~95% zeros) read as float: q255, and no prediction is chosen for it.
+        // A sparse image with the levels 0 to 5 uses q255 and no prediction.
         std::vector<T> sparse(count);
         uint64_t state = 0x2545F4914F6CDD1Dull;
         for (size_t i = 0; i < count; ++i)
@@ -1446,7 +1437,7 @@ namespace
         const size_t sparse_index = inputs.size();
         inputs.push_back(sparse);
         heads.push_back(q255);
-        // Not quantized: arbitrary floats (default pipeline) and, for float32, half data (f2h).
+        // Other floats use the default pipeline, and half values stored as float32 use f2h.
         std::vector<T> plain(count);
         for (size_t i = 0; i < count; ++i)
         {
@@ -1485,7 +1476,7 @@ namespace
                     {
                         spans.emplace_back(input);
                     }
-                    // Interleaved so that the batch has runs of every variant.
+                    // Interleave them so the batch switches between the pipelines.
                     std::vector<std::span<const T>> batch;
                     std::vector<size_t> source;
                     for (size_t r = 0; r < 2; ++r)
@@ -1511,7 +1502,7 @@ namespace
                         {
                             CHECK(std::ranges::none_of(single.filters, [](const auto& f) { return f.type == med; }));
                         }
-                        // gdeflate's bytes depend on the batch layout even for the default pipeline (nvcomp).
+                        // The bytes that nvcomp writes for gdeflate depend on the batch.
                         if (codec != compressed::enums::codec::gdeflate_gpu)
                         {
                             CHECK(chunk_bytes(batched[i]) == chunk_bytes(single));

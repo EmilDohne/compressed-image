@@ -8,8 +8,8 @@
 #include "doctest.h"
 #include "util.h"
 
-// Compressing from and decompressing into device (gpu) memory must be bit-exact with the host paths, for every
-// gpu codec and pixel type, including constant chunks (filled on the device) and the cpu-codec fallback.
+// Compressing from and decompressing into gpu memory must give the same result as with host memory, for every gpu codec
+// and pixel type. This includes constant chunks and the fallback to the cpu.
 
 namespace
 {
@@ -22,12 +22,12 @@ namespace
         compressed::enums::codec::deflate_gpu,
         compressed::enums::codec::gdeflate_gpu,
         compressed::enums::codec::cascaded_gpu,
-        compressed::enums::codec::lz4 // cpu codec: download/upload fallback
+        compressed::enums::codec::lz4 // A cpu codec, which copies the data to and from the host.
     };
 
     constexpr size_t s_width = 700;
     constexpr size_t s_height = 300;
-    // Small chunks so every channel spans several chunks plus a partial one.
+    // Small chunks, so every channel has several and a partial one.
     constexpr size_t s_chunk_size = 65536;
     constexpr size_t s_block_size = 16384;
 
@@ -36,7 +36,7 @@ namespace
         return {.codec = codec, .level = 9, .block_bytes = s_block_size, .chunk_bytes = s_chunk_size};
     }
 
-    /// Smooth ramp with noise and a sprinkling of raw bit patterns (NaN payloads, -0, denormals for floats).
+    /// \brief A smooth ramp with noise and random bits, which includes the edge cases of floats.
     template<typename T>
     std::vector<T> make_pattern(const size_t count, const uint32_t seed)
     {
@@ -66,7 +66,7 @@ namespace
         return data;
     }
 
-    /// A constant whose bytes are not all equal (exercises the doubling-copy device fill).
+    /// \brief A constant value with different bytes.
     template<typename T>
     T mixed_byte_constant()
     {
@@ -130,7 +130,7 @@ namespace
             channel.get_decompressed(span_of(device_out));
             CHECK(bit_equal(download(device_out), source));
 
-            // Asynchronous form: enqueue on a stream, then synchronize it ourselves.
+            // Asynchronously on a stream.
             auto device_async = compressed::cuda::make_device_buffer<T>(source.size());
             channel.get_decompressed(span_of(device_async), cudaStreamPerThread);
             compressed::cuda::cuda_api::instance().stream_synchronize(cudaStreamPerThread);
@@ -167,7 +167,7 @@ namespace
                 output_spans.push_back(span_of(outputs.back()));
             }
 
-            // device -> compressed -> device
+            // From device memory into device memory.
             compressed::image<T> from_device(inputs, s_width, s_height, {}, params_for(codec));
             from_device.get_decompressed(std::span<const device_span<T>>(output_spans));
             for (size_t i = 0; i < channels.size(); ++i)
@@ -176,7 +176,7 @@ namespace
             }
             CHECK(bit_equal(from_device.get_decompressed()[1], channels[1]));
 
-            // host -> compressed (constant chunks take the host shortcut) -> device (filled on the device)
+            // From host memory into device memory.
             std::vector<std::span<const T>> host_spans(channels.begin(), channels.end());
             compressed::image<T> from_host(host_spans, s_width, s_height, {}, params_for(codec));
             from_host.get_decompressed(std::span<const device_span<T>>(output_spans), cudaStreamPerThread);
@@ -237,7 +237,7 @@ TEST_CASE("Device I/O: host memory and wrong sizes are rejected")
     CHECK_THROWS_AS(channel.get_decompressed(device_span<float>(host.data(), host.size())), std::invalid_argument);
     CHECK_THROWS_AS(channel.get_decompressed(device_span<float>(device.get(), host.size() - 1)), std::invalid_argument);
 
-    // The device constructors compress on `gpu_device`, so an invalid one is rejected rather than ignored.
+    // An invalid `gpu_device` is rejected.
     const compressed::params invalid_device{
         .codec = compressed::enums::codec::zstd_gpu,
         .gpu_device = compressed::cuda::device_count()};

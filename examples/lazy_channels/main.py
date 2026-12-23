@@ -9,8 +9,8 @@ channel_zeros = compressed.Channel.zeros(np.uint16, 1920, 1080)
 channel_full = compressed.Channel.full(np.uint16, fill_value=65535, width=1920, height=1080)
 
 # We can also directly mirror another channel, this doesn't have to be a lazy channel!
-channel_zeros_like = compressed.Channel.zeros_like(channel_zeros);
-channel_full_like = compressed.Channel.full_like(channel_full, fill_value=24);
+channel_zeros_like = compressed.Channel.zeros_like(channel_zeros)
+channel_full_like = compressed.Channel.full_like(channel_full, fill_value=24)
 
 # When working with these lazy channels one has to slightly rethink how they approach modifying chunks within a 
 # channel. This is because the usual `set_chunk` method will actually trigger a non-lazy chunk to be generated using

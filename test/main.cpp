@@ -1,4 +1,3 @@
-// Include doctest and configure our own main function
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <filesystem>
 #include <format>
@@ -9,15 +8,16 @@
 #include "compressed/detail/scoped_timer.h"
 #include "doctest.h"
 
+/// \brief Prints the duration of each test and subcase, and the slowest ones at the end.
 struct test_log_reporter : public doctest::ConsoleReporter
 {
     const doctest::TestCaseData* tc = nullptr;
     std::mutex mutex;
 
-    // Track both test cases and subcases for the final report summary
+    // The duration of each test case and subcase.
     std::vector<std::pair<std::string, double>> test_durations;
 
-    // Flat raw structure captured during test runs
+    /// \brief A subcase in the order they ran in.
     struct subcase_report
     {
         std::string name;
@@ -27,7 +27,7 @@ struct test_log_reporter : public doctest::ConsoleReporter
 
     std::vector<subcase_report> buffered_subcases;
 
-    // Reconstructed tree structure used for grouped reporting
+    /// \brief All runs of a subcase and the subcases inside of it.
     struct subcase_node
     {
         std::string name;
@@ -60,9 +60,10 @@ struct test_log_reporter : public doctest::ConsoleReporter
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (!tc)
+        {
             return;
+        }
 
-        // Track the root parent test case
         test_durations.push_back({std::string(tc->m_name), in.seconds});
 
         constexpr int column_width = 120;
@@ -76,16 +77,22 @@ struct test_log_reporter : public doctest::ConsoleReporter
         {
             std::string reason = "Assertion failure";
             if (in.failure_flags & doctest::TestCaseFailureReason::Exception)
+            {
                 reason = "Unhandled Exception";
+            }
             else if (in.failure_flags & doctest::TestCaseFailureReason::Crash)
+            {
                 reason = "Crash";
+            }
             else if (in.failure_flags & doctest::TestCaseFailureReason::ShouldHaveFailedButDidnt)
+            {
                 reason = "Expected failure missing";
+            }
 
-            std::cout << gold << "\n===============================================================================\n"
+            std::cout << gold << "\n###############################################################################\n"
                       << blue << "[doctest]" << reset << " Failure in test case: " << red << tc->m_name << reset
                       << " | Reason: " << gold << reason << "\n"
-                      << "===============================================================================\n"
+                      << "###############################################################################\n"
                       << reset << std::endl;
         }
         else
@@ -105,12 +112,14 @@ struct test_log_reporter : public doctest::ConsoleReporter
             std::string left_side = std::format("[doctest] {}", display_name);
             int fill_dots = column_width - static_cast<int>(left_side.length() + right_side_plain.length());
             if (fill_dots < 3)
+            {
                 fill_dots = 3;
+            }
 
             std::cout << left_side << dim_dot << std::string(fill_dots, '.') << reset << right_side << std::endl;
         }
 
-        // 1. Reconstruct hierarchical tree from raw flat loop history
+        // Combine the runs of each subcase.
         std::vector<subcase_node> root_nodes;
         std::vector<std::string> current_path_names;
 
@@ -146,10 +155,8 @@ struct test_log_reporter : public doctest::ConsoleReporter
             }
         }
 
-        // 2. Extract and recursively add subcase profiles into final summary metrics
         collect_subcase_durations(root_nodes, std::string(tc->m_name));
 
-        // 3. Print the collapsed tree down the console pipe using clean ASCII configurations
         print_subcase_tree(root_nodes, "", column_width);
 
         buffered_subcases.clear();
@@ -169,7 +176,9 @@ struct test_log_reporter : public doctest::ConsoleReporter
     {
         auto end_time = std::chrono::high_resolution_clock::now();
         if (active_subcase_stack.empty())
+        {
             return;
+        }
 
         auto top = active_subcase_stack.back();
         active_subcase_stack.pop_back();
@@ -186,7 +195,9 @@ struct test_log_reporter : public doctest::ConsoleReporter
     void log_assert(const doctest::AssertData& in) override
     {
         if (!in.m_failed)
+        {
             return;
+        }
 
         std::lock_guard<std::mutex> lock(mutex);
         constexpr const char* red = "\033[31m";
@@ -205,7 +216,9 @@ struct test_log_reporter : public doctest::ConsoleReporter
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (test_durations.empty())
+        {
             return;
+        }
 
         constexpr const char* gold = "\033[33m";
         constexpr const char* reset = "\033[0m";
@@ -294,7 +307,9 @@ private:
             std::string left_side = std::format("          {}{}{}", prefix, branch, display_name);
             int fill_dots = column_width - static_cast<int>(left_side.length() + right_side_plain.length());
             if (fill_dots < 3)
+            {
                 fill_dots = 3;
+            }
 
             std::cout << left_side << dim_dot << std::string(fill_dots, '.') << reset << right_side << std::endl;
 
@@ -311,37 +326,57 @@ private:
         if (fixed_width)
         {
             if (seconds < 0.001)
+            {
                 return std::format("{:>8}", "<1ms");
+            }
             if (seconds < 1.0)
+            {
                 return std::format("{:>6.1f}ms", seconds * 1000.0);
+            }
             return std::format("{:>6.2f}s ", seconds);
         }
         if (seconds < 0.001)
+        {
             return "(<1ms)";
+        }
         if (seconds < 1.0)
+        {
             return std::format("({:.1f}ms)", seconds * 1000.0);
+        }
         return std::format("({:.2f}s)", seconds);
     }
 
     static std::string get_duration_color(const double seconds)
     {
         if (seconds < 0.010)
-            return "\033[90m"; // Dim Grey (<10ms)
+        {
+            return "\033[90m"; // grey
+        }
         if (seconds < 0.250)
-            return "\033[32m"; // Clean Green (<250ms)
+        {
+            return "\033[32m"; // green
+        }
         if (seconds < 1.000)
-            return "\033[0m"; // Standard Text (<1s)
+        {
+            return "\033[0m"; // default
+        }
         if (seconds < 3.000)
-            return "\033[33m"; // Warning Yellow (<3s)
-        return "\033[1;31m";   // Bold Panic Red (>=3s)
+        {
+            return "\033[33m"; // yellow
+        }
+        return "\033[1;31m"; // red
     }
 
     static std::string truncate_string(const std::string& str, size_t max_len)
     {
         if (str.length() <= max_len)
+        {
             return str;
+        }
         if (max_len <= 3)
+        {
             return "...";
+        }
         return str.substr(0, max_len - 3) + "...";
     }
 };
@@ -351,17 +386,12 @@ REGISTER_LISTENER("test_log", /*priority=*/1, test_log_reporter);
 
 int main(int argc, char** argv)
 {
-    compressed::detail::Instrumentor::Get().BeginSession("Tests");
+    compressed::detail::instrumentor::get().begin_session();
 
     doctest::Context context;
     context.applyCommandLine(argc, argv);
-    int res = context.run();
+    const int res = context.run();
 
-    if (context.shouldExit())
-    {
-        compressed::detail::Instrumentor::Get().EndSession();
-        return res;
-    }
-    compressed::detail::Instrumentor::Get().EndSession();
+    compressed::detail::instrumentor::get().end_session();
     return res;
 }

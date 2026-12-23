@@ -6,8 +6,8 @@
 #include "util.h"
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip sequenced loops")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -32,8 +32,8 @@ TEST_CASE("compressed::ranges::zip sequenced loops")
         });
 }
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip parallel loops")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -59,8 +59,8 @@ TEST_CASE("compressed::ranges::zip parallel loops")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip regular for loop")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -80,14 +80,14 @@ TEST_CASE("compressed::ranges::zip regular for loop")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip serial mismatched sizes")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            // We expect to only iterate up until index 25 here
+            // Only the first 25 elements are iterated.
             std::vector<T> data_a(30, static_cast<T>(25));
             std::vector<T> data_b(25, static_cast<T>(50));
             std::vector<T> data_c(45, static_cast<T>(75));
@@ -109,14 +109,14 @@ TEST_CASE("compressed::ranges::zip serial mismatched sizes")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip parallel mismatched sizes")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            // We expect to only iterate up until index 25 here
+            // Only the first 25 elements are iterated.
             std::vector<T> data_a(30, static_cast<T>(25));
             std::vector<T> data_b(25, static_cast<T>(50));
             std::vector<T> data_c(45, static_cast<T>(75));
@@ -138,14 +138,14 @@ TEST_CASE("compressed::ranges::zip parallel mismatched sizes")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip regular for loop mismatched sizes")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            // We expect to only iterate up until index 25 here
+            // Only the first 25 elements are iterated.
             std::vector<T> data_a(30, static_cast<T>(25));
             std::vector<T> data_b(25, static_cast<T>(50));
             std::vector<T> data_c(45, static_cast<T>(75));
@@ -163,14 +163,14 @@ TEST_CASE("compressed::ranges::zip regular for loop mismatched sizes")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip parallel mismatched sizes modify")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            // We expect to only iterate up until index 25 here
+            // Only the first 25 elements are iterated.
             std::vector<T> data_a(30, static_cast<T>(25));
             std::vector<T> data_b(25, static_cast<T>(50));
             std::vector<T> data_c(45, static_cast<T>(75));
@@ -209,14 +209,14 @@ TEST_CASE("compressed::ranges::zip parallel mismatched sizes modify")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip serial mismatched sizes modify")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            // We expect to only iterate up until index 25 here
+            // Only the first 25 elements are iterated.
             std::vector<T> data_a(30, static_cast<T>(25));
             std::vector<T> data_b(25, static_cast<T>(50));
             std::vector<T> data_c(45, static_cast<T>(75));
@@ -255,14 +255,14 @@ TEST_CASE("compressed::ranges::zip serial mismatched sizes modify")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("compressed::ranges::zip regular for loop mismatched sizes modify")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {
-            // We expect to only iterate up until index 25 here
+            // Only the first 25 elements are iterated.
             std::vector<T> data_a(30, static_cast<T>(25));
             std::vector<T> data_b(25, static_cast<T>(50));
             std::vector<T> data_c(45, static_cast<T>(75));
@@ -288,7 +288,7 @@ TEST_CASE("compressed::ranges::zip regular for loop mismatched sizes modify")
                 CHECK(c == static_cast<T>(25));
             }
 
-            // The zip should have only touched the first 25 elements with the rest being the same
+            // Only the first 25 elements are modified.
             size_t count_2 = 0;
             for (const auto& elem : data_a)
             {

@@ -16,5 +16,4 @@ add_custom_command(TARGET compressed_image_benchmark POST_BUILD
    COMMAND ${CMAKE_COMMAND} -E echo
    "Finished copying test files to output directory $<TARGET_FILE_DIR:compressed_image_benchmark>/images")
 
-# The filter plugins, nvcomp and cudart (whichever this variant has) next to the executable.
 compressed_stage_gpu_runtime(compressed_image_benchmark)

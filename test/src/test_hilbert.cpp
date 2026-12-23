@@ -10,8 +10,8 @@
 
 #include "doctest.h"
 
-// The hilbert filter against a host reference: Cerveny's recursive gilbert2d inside tiles of 64 columns per band of
-// 64 rows (the last tile / band absorbing the remainder), a trailing partial row in place.
+// Compares the hilbert filter with an implementation of Cerveny's gilbert2d on the host. Chunks are split into bands of
+// 64 rows and tiles of 64 columns, where the last one also takes the remainder. A partial last row is not reordered.
 
 namespace
 {
@@ -20,7 +20,7 @@ namespace
         return (v > 0) - (v < 0);
     }
 
-    /// Cerveny's gilbert2d (github.com/jakubcerveny/gilbert), appending the curve's (x, y) to `out`.
+    /// \brief Cerveny's gilbert2d (github.com/jakubcerveny/gilbert), which appends the (x, y) of the curve to `out`.
     void gilbert(
         std::vector<std::pair<int, int>>& out,
         int x,
@@ -56,7 +56,7 @@ namespace
             }
             return;
         }
-        // Floor division, as the reference's Python `//`.
+        // The same as `//` in python.
         const auto half = [](const int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); };
         int ax2 = half(ax);
         int ay2 = half(ay);
@@ -83,7 +83,7 @@ namespace
         gilbert(out, x + (ax - dax) + (bx2 - dbx), y + (ay - day) + (by2 - dby), -bx2, -by2, -(ax - ax2), -(ay - ay2));
     }
 
-    /// Cut n into pieces of 64, the last absorbing the remainder; fewer than 64 is one piece. (start, size) pairs.
+    /// \brief Split n into pieces of 64 as (start, size), where the last one takes the remainder.
     std::vector<std::pair<size_t, size_t>> cut(const size_t n)
     {
         if (n < 64)
@@ -100,7 +100,7 @@ namespace
         return pieces;
     }
 
-    /// Gather order of a chunk of `elements` with rows of `width`: output k holds input order[k].
+    /// \brief The order of a chunk of `elements` with rows of `width`. Output k is the input at order[k].
     std::vector<size_t> reference_order(const size_t width, const size_t elements)
     {
         const size_t rows = elements / width;
@@ -152,8 +152,7 @@ TEST_CASE("hilbert walks every tile shape up to 127 x 127 along the generalized 
         MESSAGE("CUDA unavailable, skipping");
         return;
     }
-    // Width w, one segment per height 1..127 (each one tile and one band) in one batched launch; the input holds
-    // each element's index, so the output is the gather order.
+    // One chunk for each height from 1 to 127 in one batch. Each element is its own index, so the output is the order.
     for (size_t w = 1; w <= 127; ++w)
     {
         INFO("width ", w);
@@ -210,7 +209,7 @@ TEST_CASE("hilbert permutes multi-tile chunks like the reference and round-trips
     }
     const auto& plugin = compressed::cuda::filter::hilbert::instance();
     REQUIRE(plugin.available());
-    // (width, elements): full tiles only, remainders in both directions, a partial last row, few rows, one row.
+    // Only full tiles, remainders in both directions, a partial last row, few rows and one row, as (width, elements).
     constexpr std::array<std::pair<size_t, size_t>, 8> shapes = {
         {{256, 256 * 128},
          {200, 200 * 150},

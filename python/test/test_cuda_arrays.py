@@ -1,7 +1,6 @@
-"""Compressing from and decompressing into GPU memory through ``__cuda_array_interface__``.
-
-``DeviceArray`` below is a minimal interface provider backed by cudaMalloc from the cudart that ships with the
-package, so these tests need neither CuPy nor PyTorch; interop tests for those run when they are installed.
+"""
+Compressing from and decompressing into gpu memory through ``__cuda_array_interface__``.
+The tests for CuPy and PyTorch only run if they are installed.
 """
 import ctypes
 import glob
@@ -28,7 +27,7 @@ _H2D, _D2H = 1, 2
 
 
 class DeviceArray:
-    """A C-contiguous device buffer exposing ``__cuda_array_interface__`` (test helper)."""
+    """A C-contiguous array in gpu memory that provides ``__cuda_array_interface__``."""
 
     def __init__(self, shape, dtype, stream=None, readonly=False):
         self.shape = tuple(shape)
@@ -74,7 +73,7 @@ def _pattern(shape, dtype, seed):
     ramp = np.add.outer(np.arange(height), np.arange(width)).astype(np.float64)
     if np.dtype(dtype).kind == "f":
         values = (ramp / ramp.max() + rng.normal(0, 0.01, shape)).astype(dtype)
-        values.flat[::97] = np.nan  # NaNs must survive bit-exactly
+        values.flat[::97] = np.nan
         return values
     info = np.iinfo(dtype)
     return ((ramp + rng.integers(0, 4, shape)) % (info.max + 1)).astype(dtype)
@@ -149,7 +148,7 @@ class TestCudaArrays(unittest.TestCase):
         image = compressed_image.Image(
             np.float32, channels, SHAPE[1], SHAPE[0], codec=compressed_image.Codec.lz4_gpu
         )
-        outs = [DeviceArray(SHAPE, np.float32, stream=2) for _ in channels]  # per-thread default stream: async
+        outs = [DeviceArray(SHAPE, np.float32, stream=2) for _ in channels]  # the default stream of the thread
         image.decompress_into(outs)
         for out, expected in zip(outs, channels):
             np.testing.assert_array_equal(_bits(out.to_numpy()), _bits(expected))
@@ -166,7 +165,7 @@ class TestCudaArrays(unittest.TestCase):
                     image.decompress_into(outs)
                     for out, expected in zip(outs, channels):
                         np.testing.assert_array_equal(_bits(out), _bits(expected))
-                    image.decompress_into(outs)  # reused buffers
+                    image.decompress_into(outs)
                     for out, expected in zip(outs, channels):
                         np.testing.assert_array_equal(_bits(out), _bits(expected))
                     for got, expected in zip(image.get_decompressed(), channels):

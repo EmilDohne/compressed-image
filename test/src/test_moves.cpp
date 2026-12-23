@@ -14,11 +14,8 @@
 
 namespace
 {
-    // The owning types move by handing over their buffers and never copy implicitly (clone() is the only copy). The
-    // hand-written moves of detail::schunk / lazy_schunk are load-bearing: schunk_mixin's user-declared (virtual)
-    // destructor suppresses its implicit move, so a defaulted derived move copies m_chunks through the base's copy
-    // constructor and becomes potentially-throwing. The deduced noexcept below catches that; an explicit
-    // `noexcept = default` would hide it, which the pointer-identity test below catches instead.
+    // Moving images, channels and schunks must not copy their data, only clone() does. The move constructors of the
+    // schunks have to be written by hand, as the virtual destructor of schunk_mixin removes its implicit ones.
     template<typename T>
     constexpr bool moves_without_copying()
     {
@@ -61,7 +58,7 @@ namespace
     static_assert(!std::is_copy_constructible_v<compressed::detail::scratch_buffer_lease>);
 
 
-    /// Addresses of every chunk's compressed bytes: a move hands them over unchanged, a copy reallocates them.
+    /// \brief The addresses of the compressed bytes of every chunk, which only change if they are copied.
     template<typename T>
     std::vector<const void*> chunk_storage(const compressed::detail::schunk<T>& schunk)
     {
@@ -88,8 +85,8 @@ namespace
 } // namespace
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Moving channels, images and schunks never copies the compressed bytes")
 {
     test_util::parametrize_codecs(
@@ -99,8 +96,8 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
             constexpr size_t width = 512;
             constexpr size_t height = 64;
             constexpr size_t block_size = 8192;
-            constexpr size_t chunk_size = 32768; // 16 scanlines, so 4 chunks
-            // Not constant: a constant chunk stores only its value and has no buffer to compare.
+            constexpr size_t chunk_size = 32768; // 16 scanlines, which leads to 4 chunks.
+            // Constant chunks have no buffer to compare.
             std::vector<T> data(width * height);
             std::iota(data.begin(), data.end(), T{0});
             const auto make = [&]
@@ -116,7 +113,7 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
             const auto original = chunk_storage(channel);
             REQUIRE(original.size() == 4);
             REQUIRE(std::ranges::none_of(original, [](const void* address) { return address == nullptr; }));
-            // The probe can fail: a real copy reallocates every buffer.
+            // Copying does change the addresses.
             CHECK(chunk_storage(channel.clone()) != original);
 
             SUBCASE("channel move construction and assignment")
@@ -149,8 +146,7 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
             }
             SUBCASE("the schunk hand-offs of image::read")
             {
-                // read_contiguous_channels_impl keeps one schunk per channel in a vector, then moves each into a
-                // channel.
+                // Reading files stores the schunks in a vector and moves them into the channels.
                 const int device = compressed::enums::is_gpu_codec(codec) ? compressed::cuda::current_device() : 0;
                 auto context =
                     compressed::detail::create_compression_context<T>(codec, 1, 9, block_size, device, width);
@@ -162,7 +158,7 @@ TEST_CASE("Moving channels, images and schunks never copies the compressed bytes
                 const auto handed_over = chunk_storage(schunk);
                 std::vector<compressed::detail::schunk<T>> schunks;
                 schunks.push_back(std::move(schunk));
-                schunks.emplace_back(block_size, chunk_size); // grows the vector, moving schunks[0]
+                schunks.emplace_back(block_size, chunk_size); // This moves schunks[0].
                 compressed::channel<T> from_schunk(std::move(schunks.front()), width, height, {.codec = codec});
                 CHECK(chunk_storage(from_schunk) == handed_over);
             }

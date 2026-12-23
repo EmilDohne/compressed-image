@@ -10,7 +10,7 @@ import numpy.typing as npt
 
 import compressed_image as compressed
 
-# The base dir to the cpp test images, so we don't have to copy them over to our python test suite.
+# The images of the C++ tests.
 _BASE_IMAGE_PATH_ABS = os.path.join(os.path.dirname(__file__), "../../test/images")
 
 
@@ -107,7 +107,7 @@ class TestCompressedImage:
         ]
 
 
-# Parametrize over all supported dtypes by compressed.Image
+# All supported dtypes.
 @pytest.mark.parametrize("dtype", 
     [
         np.uint8, 
@@ -124,7 +124,7 @@ class TestCompressedImageParametrized:
 
     def test_read_overloads(self, dtype: npt.DTypeLike):
 
-        # This image is a single subimage but with a total of 23 channels
+        # This image has a single subimage with 23 channels.
         img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_2560x1440.exr")
 
         # Read all channels from subimage 0
@@ -133,7 +133,7 @@ class TestCompressedImageParametrized:
         # Read only R, G, B, A channels from subimage 0
         image_rgba_indices = compressed.Image.read(dtype, img_path, subimage = 0, channel_indices = [0, 1, 2, 3])
 
-        # Read only R, G, B, A channels from subimage 0 but now by name
+        # Read only R, G, B, A channels from subimage 0 by name
         image_rgba_names = compressed.Image.read(dtype, img_path, subimage = 0, channel_names = ["R", "G", "B", "A"])
 
         assert np.array_equal(image_all_channels[0].get_decompressed(), image_rgba_indices[0].get_decompressed())
@@ -158,22 +158,16 @@ class TestCompressedImageParametrized:
         assert image_rgba_names.get_channel_names() == ["R", "G", "B", "A"]
 
     def test_aliasing_pointer_lifetime(self, dtype: npt.DTypeLike):
-        # This is something the average python dev will not have to worry about
-        # but because when we construct our dynamic_channel from our dynamic_image
-        # we create a shared_ptr pointing to a compressed::channel<T> but with
-        # its lifetime bound to the dynamic_image.
-        # This test asserts that we can construct an image with 
-        
+        # A channel keeps its image alive, so it can be used after the last reference to the image is gone.
         def get_channel(path: str) -> compressed.Channel:
             # Read all channels from subimage 0
             img = compressed.Image.read(dtype, path, subimage = 0)
             return img[0]
 
-        # This image is a single subimage but with a total of 23 channels
+        # This image has a single subimage with 23 channels.
         img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_2560x1440.exr")
         channel = get_channel(path=img_path)
 
-        # This should not clean up the image as we still hold an implicit reference to it.
         gc.collect()
 
         img_data = channel.get_decompressed()
@@ -237,7 +231,7 @@ class TestCompressedImageParametrized:
     def test_add_channel_invalid_dtype(self, dtype: npt.DTypeLike):
         image = compressed.Image(dtype, [], 64, 64)
 
-        # We don't and wont support np.bool as its not a typical image format.
+        # np.bool is not supported.
         with pytest.raises(TypeError):
             image.add_channel(np.full((64, 64), 90, np.bool), 64, 64)
 
@@ -263,7 +257,7 @@ class TestCompressedImageParametrized:
         image = compressed.Image.read(np.float16, img_path, subimage = 0, channel_names = ["R", "G", "B", "A"])
 
         image.remove_channel("R")
-        # Since the indices shift this is now channel B
+        # Removing R moves the others forward, so this is B.
         image.remove_channel(1)
 
         assert len(image) == 2
@@ -275,7 +269,6 @@ class TestCompressedImageParametrized:
         image.add_channel(np.full((64, 64), 3, dtype), 64, 64)
 
         assert image.dtype == np.dtype(dtype)
-        # The channel dtype must agree with its containing image.
         assert image[0].dtype == np.dtype(dtype)
 
     def test_channels_subset(self, dtype: npt.DTypeLike):
@@ -287,10 +280,9 @@ class TestCompressedImageParametrized:
 
         assert len(by_index) == 2
         assert len(by_name) == 2
-        # Subset selection preserves the requested order.
+        # The channels are returned in the requested order.
         assert np.array_equal(by_index[0].get_decompressed(), by_name[0].get_decompressed())
         assert np.array_equal(by_index[1].get_decompressed(), by_name[1].get_decompressed())
-        # And matches the corresponding full-image channels.
         assert np.array_equal(by_index[0].get_decompressed(), image[2].get_decompressed())
         assert np.array_equal(by_index[1].get_decompressed(), image[0].get_decompressed())
 
@@ -304,7 +296,7 @@ class TestCompressedImageParametrized:
 
         extracted = image.extract_channel("G")
 
-        # The channel is detached from the image but remains usable on its own.
+        # The channel can be used without the image.
         assert image.num_channels == 2
         assert image.get_channel_names() == ["R", "B"]
         assert extracted.shape == (64, 64)
@@ -348,7 +340,7 @@ class TestCompressedImageParametrized:
         assert dst.num_channels == 1
         assert dst.get_channel_names() == ["R_copied"]
         assert np.array_equal(dst[0].get_decompressed(), src[0].get_decompressed())
-        # The source is untouched by the copy.
+        # The source does not change.
         assert np.all(src[0].get_decompressed() == 6)
 
     def test_move_channel_between_images(self, dtype: npt.DTypeLike):
@@ -365,10 +357,10 @@ class TestCompressedImageParametrized:
         assert np.all(dst[0].get_decompressed() == 8)
 
 class TestImageBoundaries:
-    """Inputs at the edges of the python boundary: conversions, unnamed/empty images and non-ASCII paths."""
+    """Arrays that have to be converted, images without names or channels, and non-ASCII paths."""
 
     def test_init_with_converted_arrays(self):
-        # float64 and strided inputs are converted; the converted copies must outlive the compression.
+        # float64 and strided arrays are converted.
         width, height = 64, 32
         base = np.arange(width * height * 2, dtype=np.float64).reshape(height, width * 2)
         channels = [base[:, ::2], base[:, 1::2] + 0.5, np.full((height, width), 3.0)]
@@ -411,7 +403,7 @@ class TestImageBoundaries:
 
 
 def test_read_as_float64_matches_float32():
-    # OpenImageIO converts on read, so float64 must hold the float32 values exactly (it used to read raw bytes).
+    # OpenImageIO converts the pixels, so float64 has the same values as float32.
     img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
     as_double = compressed.Image.read(np.float64, img_path, channel_names=["R", "G"])
     as_float = compressed.Image.read(np.float32, img_path, channel_names=["R", "G"])
@@ -433,7 +425,7 @@ def test_typed_errors(tmp_path):
         image["Z"]
     with pytest.raises(IndexError):
         image[5]
-    # Every lookup by an unknown name is a KeyError, and a failed one leaves the channel handles valid.
+    # Looking up an unknown name does not invalidate the channels.
     red = image["R"]
     for lookup in (image.channel, image.channel_index, image.remove_channel, image.extract_channel):
         with pytest.raises(KeyError):
@@ -446,7 +438,7 @@ def test_channel_handles_survive_add_and_raise_after_remove():
     data = np.arange(64 * 16, dtype=np.float32).reshape(16, 64)
     image = compressed.Image(np.float32, [data], 64, 16, ["R"])
     handle = image[0]
-    # Adding channels moves the image's channels around; the handle must still find its channel.
+    # The channel stays valid while others are added.
     for idx in range(64):
         image.add_channel(np.full((16, 64), idx, np.float32), 64, 16, f"C{idx}")
     assert np.array_equal(handle.get_decompressed(), data)
@@ -460,7 +452,7 @@ def test_codec_defaults_and_cross_channel_everywhere():
     defaults = compressed.get_codec_defaults(compressed.Codec.zstd)
     assert defaults == {"block_bytes": 32 * 1024, "chunk_bytes": 16 * 1024 * 1024, "level": 4}
 
-    # cross_channel / predict_layers are accepted wherever an image is built, and switching it off round-trips.
+    # Without cross_channel and predict_layers.
     rgb = [np.full((16, 64), value, np.float32) for value in (1.0, 2.0, 3.0)]
     image = compressed.Image(np.float32, rgb, 64, 16, ["R", "G", "B"], cross_channel=False, predict_layers=False)
     for channel, expected in zip(image.get_decompressed(), rgb):

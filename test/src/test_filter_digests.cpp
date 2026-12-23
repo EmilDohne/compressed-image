@@ -10,9 +10,8 @@
 
 #include "doctest.h"
 
-// The filters' output bytes are the stored format: a filter writing different bytes for the same input makes chunks
-// compressed before the change decode wrong. These digests pin every length-preserving filter's forward output (and
-// its round trip) over a fixed input, independently of nvcomp.
+// The output of the filters is part of the compressed format, so changing it breaks existing chunks. This checks the
+// output of every filter that keeps the length against known hashes, and that it round-trips.
 
 namespace
 {
@@ -42,7 +41,8 @@ TEST_CASE("Every filter writes the pinned bytes and round-trips")
         return;
     }
     using compressed::cuda::enums::filter;
-    // Rows of 130 elements (a 128-column med strip plus a remainder): a multi-tile chunk, a partial last row, 65 rows.
+    // Rows of 130 elements, which is not a multiple of the 128 columns of med. The chunks have several tiles, a partial
+    // last row and 65 rows.
     constexpr size_t width = 130;
     const std::vector<size_t> elements = {width * 70, width * 3 + 7, width * 65};
     const std::map<std::pair<filter, size_t>, uint64_t> expected = {
@@ -100,7 +100,7 @@ TEST_CASE("Every filter writes the pinned bytes and round-trips")
                 lengths.push_back(n * typesize);
                 total += (n * typesize + 255) / 256 * 256;
             }
-            // Smooth ramps with low-bit noise, a constant row every 7 rows and the occasional spike.
+            // Smooth ramps with noise, a constant row every 7 rows and a few spikes.
             std::vector<std::byte> input(total);
             uint64_t state = 0x9E3779B97F4A7C15ull;
             for (size_t s = 0; s < elements.size(); ++s)

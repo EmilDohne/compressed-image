@@ -1,4 +1,6 @@
-"""Region reads: only part of a channel or image, bit-exact with slicing the full decompression."""
+"""
+Reading a region of a channel or image, which returns the same pixels as slicing the whole one.
+"""
 import numpy as np
 import pytest
 
@@ -136,7 +138,7 @@ def test_no_implicit_full_decode():
         result = np.asarray(channel)
     except (TypeError, ValueError):
         return
-    assert result.dtype == object  # wrapped as an opaque object, nothing decoded
+    assert result.dtype == object  # the channel is not decompressed
 
 
 def test_dask_from_array_aligns_to_chunks():
@@ -145,7 +147,7 @@ def test_dask_from_array_aligns_to_chunks():
     channel = compressed.Channel(source, WIDTH, HEIGHT, codec=compressed.Codec.lz4, chunk_bytes=65536)
     array = da.from_array(channel, fancy=False)
     assert array.chunks[1] == (WIDTH,)
-    # Every dask chunk boundary falls on a chunk boundary of ours (dask merges whole decode units).
+    # The chunks of dask consist of whole chunks of the channel.
     assert all(int(b) % channel.chunks[0] == 0 for b in np.cumsum(array.chunks[0])[:-1])
     small = da.from_array(channel, chunks=(channel.chunks[0] * 2, WIDTH), fancy=False)
     np.testing.assert_array_equal(_bits(small.compute()), _bits(source))
@@ -155,7 +157,7 @@ def test_dask_from_array_aligns_to_chunks():
 
 @pytest.mark.skipif(not compressed.cuda.available(), reason="needs a gpu")
 def test_wide_gpu_channels_are_tiled():
-    # 1 MB float scanline chunks of an 8200-wide channel hold 31 rows: the gpu codecs store it as tiles instead.
+    # A chunk of 1 MB would only have 31 rows, so the gpu codecs use tiles.
     rng = np.random.default_rng(7)
     source = rng.normal(size=(70, 8200)).astype(np.float32)
     channel = compressed.Channel(source, 8200, 70, codec=compressed.Codec.zstd_gpu)

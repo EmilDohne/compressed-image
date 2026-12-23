@@ -5,7 +5,7 @@ import unittest
 import compressed_image
 
 
-# Every plugin the gpu diagnostics list: the filters and the helper plugins gather, reduce and cross.
+# The names of all plugins.
 PLUGINS = {
     "bytedelta", "delta", "fmap", "shuffle", "xordelta", "zigzag", "signmag", "bitshuffle", "med", "hilbert",
     "planepack", "f2h", "med2", "q255", "q65535", "gather", "reduce", "cross",
@@ -15,8 +15,7 @@ PLUGINS = {
 class TestCudaSubmodule(unittest.TestCase):
 
     def test_importable_as_a_submodule(self):
-        # `cuda` is a pybind11 submodule rather than a file on disk, so plain `import` only
-        # works because __init__.py registers it in sys.modules. Guard that it stays that way.
+        # `cuda` is a submodule of the extension that __init__.py adds to sys.modules.
         import compressed_image.cuda
         from compressed_image.cuda import available
 
@@ -25,8 +24,7 @@ class TestCudaSubmodule(unittest.TestCase):
 
 
 class TestCudaAvailability(unittest.TestCase):
-    # Everything in this class must work on a machine with no gpu at all - diagnosing such a
-    # machine is what these functions exist for - so nothing here is skipped when CUDA is absent.
+    # These functions must also work without a gpu.
 
     def test_available(self):
         self.assertIsInstance(compressed_image.cuda.available(), bool)
@@ -41,7 +39,7 @@ class TestCudaAvailability(unittest.TestCase):
 
     def test_will_use_gpu(self):
         available = compressed_image.cuda.available()
-        # A cpu codec is never routed to the gpu, whatever the machine looks like.
+        # A cpu codec never uses the gpu.
         self.assertFalse(compressed_image.cuda.will_use_gpu(compressed_image.Codec.zstd))
         self.assertEqual(
             compressed_image.cuda.will_use_gpu(compressed_image.Codec.zstd_gpu), available
@@ -57,7 +55,7 @@ class TestCudaAvailability(unittest.TestCase):
 
         nvcomp = compressed_image.cuda.nvcomp_version()
         self.assertEqual(len(nvcomp), 3)
-        # Compiled in from the headers, so it is known even with nothing installed.
+        # This is the version of the headers, which does not depend on what is installed.
         self.assertGreater(nvcomp[0], 0)
 
     def test_gpu_settings(self):
@@ -91,8 +89,7 @@ class TestCudaAvailability(unittest.TestCase):
             self.assertTrue(path is None or isinstance(path, str), name)
 
     def test_library_paths_agree_with_filters_available(self):
-        # A loaded plugin must have a path and a missing one must not; if these ever disagree
-        # the diagnostic is lying about the thing it exists to diagnose.
+        # Only loaded plugins have a path.
         paths = compressed_image.cuda.library_paths()
         for name, loaded in compressed_image.cuda.filters_available().items():
             self.assertEqual(loaded, paths[name] is not None, name)
@@ -105,11 +102,9 @@ class TestCudaAvailability(unittest.TestCase):
 
 
 class TestBuildVariant(unittest.TestCase):
-    """The packaging contract of the three wheels (compressed-image, -cu12, -cu13).
-
-    Runs on a machine with no gpu: loading cudart, nvcomp and the plugins only needs the
-    files to be there (they attach to the driver lazily), so what these check is that the
-    gpu wheels are self-contained and the cpu wheel never goes looking.
+    """
+    The gpu wheels (compressed-image-cu12 and -cu13) must contain all the libraries they load.
+    These can be loaded without a gpu.
     """
 
     def test_build_variant(self):
@@ -131,7 +126,6 @@ class TestBuildVariant(unittest.TestCase):
 
         package_dir = os.path.dirname(os.path.abspath(compressed_image.__file__))
         paths = compressed_image.cuda.library_paths()
-        # cudart is only exercised here on the platforms it ships for.
         expected = {"cudart", "nvcomp"} | PLUGINS
         for name in expected:
             path = paths[name]
@@ -141,11 +135,10 @@ class TestBuildVariant(unittest.TestCase):
                 f"{name} resolved outside the package: {path}",
             )
 
-        # The cudart that loaded has to be the major the extension was built against - that
-        # is the whole point of shipping it. The name carries the major on both platforms.
+        # The major version of cudart, which is part of its name, must be the one of the build.
         major = variant[2:]
         self.assertIn(major, os.path.basename(paths["cudart"]))
-        # Windows cudart cannot report its version without a driver (the CI runners have none).
+        # On Windows cudart cannot report its version without a driver.
         if compressed_image.cuda.driver_version()[0]:
             self.assertEqual(compressed_image.cuda.runtime_version()[0], int(major))
 
@@ -166,16 +159,13 @@ class TestCudaDevices(unittest.TestCase):
         else:
             self.assertEqual(compressed_image.cuda.current_device(), -1)
 
-        # The device queries report what the CUDA runtime sees, which is a weaker condition than
-        # the gpu path being usable: nvcomp can be the missing piece. The reverse cannot happen.
+        # There may be a device while CUDA is not available, such as if nvcomp is missing.
         if compressed_image.cuda.available():
             self.assertGreater(count, 0)
 
     def test_device_queries_raise_without_a_gpu(self):
         if compressed_image.cuda.device_count():
             self.skipTest("a gpu is present")
-        # These have no meaningful sentinel to return, so they must fail loudly rather than
-        # hand back something that looks like an answer.
         for call in (
             compressed_image.cuda.properties,
             compressed_image.cuda.name,
@@ -199,7 +189,7 @@ class TestCudaDevices(unittest.TestCase):
         self.assertIsInstance(props.integrated, bool)
         self.assertIn(props.name, repr(props))
 
-        # The explicit-index form must agree with the default-to-current form.
+        # The same device by its index.
         self.assertEqual(
             compressed_image.cuda.properties(props.index).name, props.name
         )

@@ -7,10 +7,11 @@
 
 #include "compressed/cuda/hooks/cuda_hook.h"
 
+/// \brief Tracks the device memory allocated by the library.
 class cuda_memory_tracker
 {
 public:
-    // Call this once at the start of your program (e.g., in main())
+    /// \brief Start tracking, which has to be called once at the start of the program.
     static void initialize()
     {
         auto& api = NAMESPACE_COMPRESSED_IMAGE::cuda::cuda_api::instance();
@@ -21,7 +22,6 @@ public:
                 std::lock_guard<std::mutex> lock(get_mutex());
                 get_map()[ptr] = size;
                 const size_t total = get_total_bytes().fetch_add(size, std::memory_order_relaxed) + size;
-                // Exact high-water mark: every device allocation passes through here, so no sample can miss it.
                 auto& peak = get_peak_bytes_ref();
                 peak.store(std::max(peak.load(std::memory_order_relaxed), total), std::memory_order_relaxed);
             });
@@ -40,18 +40,19 @@ public:
             });
     }
 
+    /// \brief The memory that is currently allocated.
     static size_t get_bytes_used()
     {
         return get_total_bytes().load(std::memory_order_relaxed);
     }
 
-    /// Highest live device allocation total since the last reset_peak().
+    /// \brief The most memory that was allocated since the last call to reset_peak().
     static size_t get_peak_bytes()
     {
         return get_peak_bytes_ref().load(std::memory_order_relaxed);
     }
 
-    /// Restart the high-water mark from the current live total.
+    /// \brief Set the peak to the memory that is currently allocated.
     static void reset_peak()
     {
         std::lock_guard<std::mutex> lock(get_mutex());

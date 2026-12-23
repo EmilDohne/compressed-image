@@ -9,9 +9,8 @@
 #include "doctest.h"
 #include "util.h"
 
-// Tiled channels (params::tile_width / tile_height) must hold exactly the pixels they were given, through every way of
-// building one (host, device, image batches, file reads, lazy channels) and every way of reading it back (whole,
-// region, device, iterator, get_chunk, write).
+// Tiled channels (params::tile_width and tile_height) must return the original pixels for every way to create and read
+// them.
 
 namespace
 {
@@ -32,13 +31,13 @@ namespace
         compressed::enums::codec::gdeflate_gpu,
         compressed::enums::codec::cascaded_gpu};
 
-    /// (tile_width, tile_height): square, rectangular, odd, smaller than a hilbert tile, and larger than the image.
+    /// \brief Square, rectangular, odd, smaller than 64 and larger than the image, as (tile_width, tile_height).
     constexpr std::array<std::pair<size_t, size_t>, 5> s_tiles = {
         {{64, 64}, {256, 128}, {100, 37}, {16, 200}, {1024, 1024}}};
 
     const std::array s_regions = {
         region{.x = 0, .y = 0, .width = s_width, .height = s_height},
-        region{.x = 64, .y = 64, .width = 64, .height = 64}, // exactly one 64 x 64 tile
+        region{.x = 64, .y = 64, .width = 64, .height = 64}, // Exactly one tile of 64 x 64.
         region{.x = 13, .y = 29, .width = 200, .height = 77},
         region{.x = 0, .y = 5, .width = 1, .height = s_height - 5},
         region{.x = 516, .y = 262, .width = 1, .height = 1},
@@ -115,7 +114,7 @@ namespace
         return device;
     }
 
-    /// Whole, region and (with a gpu) device reads of a tiled `channel` against `expected`.
+    /// \brief Compare the whole channel and regions of it with `expected`, on the host and on the device.
     template<typename T>
     void check_tiled(
         const compressed::channel<T>& channel,
@@ -208,7 +207,7 @@ TEST_CASE("Tiled channels and images built from device memory and in image batch
         }
         INFO("codec ", compressed::enums::to_string(codec));
 
-        // Several host channels: one batched gpu call over every tile of every channel.
+        // Several channels, whose tiles are compressed in one batch.
         const compressed::image<float> image(sources, s_width, s_height, {"R", "G", "B"}, tiled(codec, tile));
         CHECK(image.tile_width() == tile.first);
         CHECK(image.tile_height() == tile.second);
@@ -266,7 +265,7 @@ TEST_CASE("Lazy tiled channels, set_chunk / get_chunk of tiles, clone, moves and
         CHECK(channel.num_chunks() == 6 * 8);
         CHECK(channel.chunk_elems(channel.num_chunks() - 1) == tile.first * tile.second);
 
-        // Set every other tile from the source, the others stay 2.5.
+        // Set every other tile, the rest stays 2.5.
         auto expected = std::vector<float>(s_width * s_height, 2.5f);
         std::vector<float> tile_buffer(channel.chunk_elems());
         for (size_t idx = 0; idx < channel.num_chunks(); idx += 2)
@@ -301,7 +300,7 @@ TEST_CASE("Lazy tiled channels, set_chunk / get_chunk of tiles, clone, moves and
         CHECK(like.tile_width() == tile.first);
         CHECK(like.tile_height() == tile.second);
 
-        // The iterator: x() / y() of a tile's elements, padding past the edges.
+        // The iterator returns the coordinates of each element, which includes the padding.
         size_t padding = 0;
         for (auto chunk : moved)
         {
@@ -310,7 +309,7 @@ TEST_CASE("Lazy tiled channels, set_chunk / get_chunk of tiles, clone, moves and
                 if (chunk.x(i) >= s_width || chunk.y(i) >= s_height)
                 {
                     ++padding;
-                    chunk[i] = 1e9f; // never read back
+                    chunk[i] = 1e9f; // The padding is never read back.
                     continue;
                 }
                 chunk[i] = static_cast<float>(chunk.y(i) * s_width + chunk.x(i));
@@ -334,7 +333,7 @@ TEST_CASE("Tiled reads of scanline and tiled files, and writing a tiled image")
     {
         const auto path = images / name;
         const auto expected = test_util::read_oiio<Imath::half>(path);
-        // 48 x 40 tiles do not divide the file's 64 x 64 tiles: bands are their least common multiple of rows.
+        // The file has tiles of 64 x 64, which are not a multiple of 48 x 40.
         for (const auto& tile : std::array<std::pair<size_t, size_t>, 2>{{{256, 256}, {48, 40}}})
         {
             for (const auto codec : {compressed::enums::codec::lz4, compressed::enums::codec::zstd_gpu})
@@ -355,7 +354,7 @@ TEST_CASE("Tiled reads of scanline and tiled files, and writing a tiled image")
                 const region area{.x = 33, .y = 17, .width = 101, .height = 99};
                 CHECK(bit_equal(image.channel(3).get_decompressed(area), crop(expected[3], image.width(), area)));
 
-                // An added channel takes the image's tiles.
+                // An added channel uses the tiles of the image.
                 image.add_channel(expected[0], image.width(), image.height(), "extra");
                 CHECK(image.channel("extra").tile_height() == tile.second);
             }
@@ -418,21 +417,23 @@ TEST_CASE("auto_tile_shape tiles only images whose 1 MB bands hold fewer than 64
     using compressed::detail::auto_tile_shape;
     using shape = std::pair<size_t, size_t>;
     constexpr shape bands{0, 0};
-    // The three full frames of the benchmark corpus (width, height, channels).
+    // The full images of the benchmarks as (width, height, channels).
     CHECK(auto_tile_shape(11608, 6997, 44, 4) == shape{3968, 64});
     CHECK(auto_tile_shape(6400, 3000, 32, 4) == shape{1664, 128});
     CHECK(auto_tile_shape(8000, 4500, 4, 4) == shape{512, 512});
     CHECK(auto_tile_shape(11608, 6997, 44, 2) == shape{3968, 128});
-    CHECK(auto_tile_shape(8000, 4500, 4, 2) == bands);   // 65-row half bands stay bands
-    CHECK(auto_tile_shape(6400, 3000, 32, 2) == bands);  // 81 rows
-    CHECK(auto_tile_shape(11608, 6997, 44, 1) == bands); // 90 rows
+    CHECK(auto_tile_shape(8000, 4500, 4, 2) == bands);   // The chunks have 65 rows.
+    CHECK(auto_tile_shape(6400, 3000, 32, 2) == bands);  // The chunks have 81 rows.
+    CHECK(auto_tile_shape(11608, 6997, 44, 1) == bands); // The chunks have 90 rows.
     for (const size_t typesize : {1, 2, 4})
     {
         CHECK(auto_tile_shape(2048, 1152, 4, typesize) == bands);
         CHECK(auto_tile_shape(2048, 1280, 44, typesize) == bands);
     }
-    CHECK(auto_tile_shape(5000, 40, 1, 4) == shape{5000, 40}); // shorter than a tile: one full-width tile
-    // Every tile is 128-column aligned (or the full width) and one row of tiles of every channel fits 128 MB.
+    CHECK(
+        auto_tile_shape(5000, 40, 1, 4) ==
+        shape{5000, 40}); // Shorter than a tile, which leads to one tile of the full width.
+    // The width is a multiple of 128 or that of the image, and one row of tiles of every channel fits into 128 MB.
     for (const auto& [w, h, c] :
          std::array<std::array<size_t, 3>, 4>{{{11608, 6997, 44}, {6400, 3000, 32}, {8000, 4500, 4}, {16384, 9000, 3}}})
     {
@@ -475,12 +476,12 @@ TEST_CASE("Wide gpu images are tiled automatically, unless the chunk size or the
             .tiled());
     CHECK_FALSE(compressed::channel<float>(source, 1000, width * height / 1000, gpu).tiled());
 
-    // An image picks one shape for all of its channels, and added channels take it.
+    // All channels of an image use the same tiles, including added ones.
     compressed::image<float> image(std::vector<std::span<const float>>{source, source}, width, height, {"R", "G"}, gpu);
     CHECK(image.tile_width() == automatic.tile_width());
     image.add_channel(source, width, height, "extra");
     CHECK(image.channel("extra").tile_width() == image.tile_width());
-    // ...also when the image keeps bands.
+    // The same for images without tiles.
     compressed::image<float> banded(
         std::vector<std::span<const float>>{source},
         width,
@@ -500,10 +501,10 @@ TEST_CASE("Tiles are cut and put back in the engine's copies: host, device and p
         MESSAGE("CUDA unavailable, skipping");
         return;
     }
-    // Edge tiles on both sides, constant tiles of a value with unequal bytes (decoded as fills), and a 1-wide edge.
+    // Partial tiles at both edges, one of them only 1 pixel wide, and constant tiles of a value with different bytes.
     const std::pair<size_t, size_t> tile{128, 64};
-    constexpr size_t width = s_width;   // 4 tiles + 5 columns
-    constexpr size_t height = s_height; // 4 tiles + 7 rows
+    constexpr size_t width = s_width;   // 4 tiles and 5 columns.
+    constexpr size_t height = s_height; // 4 tiles and 7 rows.
     constexpr size_t tiles_x = 5;
     auto source = make_pattern<float>(width * height, 3u);
     for (size_t row = 0; row < 64; ++row)
@@ -527,8 +528,8 @@ TEST_CASE("Tiles are cut and put back in the engine's copies: host, device and p
         height,
         params);
 
-    // The padding is the same on every path (the last column, then the last row, repeated), so are the tiles; device
-    // inputs only skip the constant-tile shortcut (their data is not host-readable).
+    // The tiles are padded in the same way for every kind of memory. Those from device memory are not checked for being
+    // constant.
     CHECK(host.compressed_bytes() == pinned.compressed_bytes());
     std::vector<float> a(host.chunk_elems());
     std::vector<float> b(host.chunk_elems());
@@ -543,7 +544,7 @@ TEST_CASE("Tiles are cut and put back in the engine's copies: host, device and p
             .y = idx / tiles_x * tile.second,
             .width = std::min(tile.first, width - idx % tiles_x * tile.first),
             .height = std::min(tile.second, height - idx / tiles_x * tile.second)};
-        // Padding columns repeat the row's last pixel, padding rows the last row.
+        // The padding repeats the last column and the last row.
         size_t wrong = 0;
         for (size_t row = 0; row < tile.second; ++row)
         {

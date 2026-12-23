@@ -16,8 +16,7 @@ class TestCompressedChannel:
             array = np.array((1, 1), np.bool)
             compressed.Channel(array, 1, 1)
 
-# Parametrize over all supported dtypes by compressed.Channel as well as a
-# variety of shapes to ensure we cover edge cases.
+# All supported dtypes with a variety of shapes.
 @pytest.mark.parametrize("width, height", [
     (64, 64),
     (123, 456),
@@ -88,9 +87,6 @@ class TestCompressedChannelParametrized:
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
-        # Even though we compare floating point values, as we set these values
-        # directly these should still be identical, no need to check for 
-        # np.allclose
         assert np.array_equal(decompressed, np.full((height, width), 25, dtype))
 
     def test_zeros(self, width: int, height: int, dtype: npt.DTypeLike):
@@ -112,9 +108,6 @@ class TestCompressedChannelParametrized:
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
-        # Even though we compare floating point values, as we set these values
-        # directly these should still be identical, no need to check for 
-        # np.allclose
         assert np.array_equal(decompressed, np.full((height, width), 0, dtype))
 
     def test_full_like(self, width: int, height: int, dtype: npt.DTypeLike):
@@ -140,9 +133,6 @@ class TestCompressedChannelParametrized:
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
-        # Even though we compare floating point values, as we set these values
-        # directly these should still be identical, no need to check for 
-        # np.allclose
         assert np.array_equal(decompressed, np.full((height, width), 25, dtype))
 
     def test_zeros_like(self, width: int, height: int, dtype: npt.DTypeLike):
@@ -165,9 +155,6 @@ class TestCompressedChannelParametrized:
         
         decompressed = channel.get_decompressed()
         assert decompressed.shape == channel.shape
-        # Even though we compare floating point values, as we set these values
-        # directly these should still be identical, no need to check for 
-        # np.allclose
         assert np.array_equal(decompressed, np.full((height, width), 0, dtype))
 
     def test_modify_chunk(self, width: int, height: int, dtype: npt.DTypeLike):
@@ -190,8 +177,6 @@ class TestCompressedChannelParametrized:
         assert np.array_equal(channel.get_chunk(0), np.full_like(chunk_0, 100, dtype))
 
     def test_set_invalid_chunk_size(self, width: int, height: int, dtype: npt.DTypeLike):
-        # Test that we can correctly handle invalid arguments being passed to the set_chunk
-        # function
         arr = np.zeros((height, width), dtype)
         channel = compressed.Channel(
             arr,
@@ -200,7 +185,7 @@ class TestCompressedChannelParametrized:
             chunk_bytes = width * np.dtype(dtype).itemsize,
         )
 
-        # Invalid shape dimensions but correct number of elements
+        # Invalid shape
         with pytest.raises(ValueError):
             channel.set_chunk(0, np.zeros((width, 1), dtype))
 
@@ -231,14 +216,13 @@ class TestCompressedChannelParametrized:
         channel.set_chunk(channel.num_chunks() -1, final_buffer)
 
 
-        # check that it is all correct
         for i in range(channel.num_chunks()):
             chunk = channel.get_chunk(i)
 
             assert np.all(chunk == i)
 
 def test_codec_defaults():
-    # 1024 * 2 bytes divides every default chunk size, so the scanline alignment is a no-op.
+    # Scanlines of 2 KB, which all of the default chunk sizes are a multiple of.
     data = np.arange(1024 * 64, dtype=np.uint16).reshape(64, 1024)
 
     channel = compressed.Channel(data, 1024, 64, codec=compressed.Codec.zstd)
@@ -256,14 +240,13 @@ def test_codec_defaults():
     image = compressed.Image(np.uint16, [data], 1024, 64, ["R"], codec=compressed.Codec.lz4)
     assert image.block_bytes() == 64 * 1024
     assert image.chunk_bytes() == 16 * 1024 * 1024
-    # An added channel keeps the image's block/chunk size, its level follows its own codec.
+    # An added channel uses the block and chunk size of the image and the default level of its codec.
     image.add_channel(data, 1024, 64, "G", codec=compressed.Codec.zstd)
     assert image.chunk_bytes() == 16 * 1024 * 1024
     assert image.channels()[1].level() == 4
 
 
 def test_strided_chunk_buffers_are_rejected():
-    # Chunks are copied contiguously, so a strided view would be misread (set_chunk) or overrun (get_chunk).
     channel = compressed.Channel(np.arange(64 * 64, dtype=np.float32).reshape(64, 64), 64, 64)
     strided = np.zeros(channel.chunk_elems(0) * 2, np.float32)[::2]
     with pytest.raises(ValueError):

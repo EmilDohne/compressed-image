@@ -14,16 +14,16 @@
 #include "doctest.h"
 #include "util.h"
 
-// Downsampled levels are derived data: building them must leave the channel's own bytes alone, and a read at any
-// scale must return the same bits whether its level is stored or reduced on the fly. The host reduce must match the
-// numpy oracle of tools/mip_lab.py bit for bit (COMPRESSED_MIP_ORACLE = the directory `mip_lab.py oracle` wrote).
+// Building levels must not change the compressed channel, and reading at any scale must return the same bits with and
+// without a stored level. If COMPRESSED_MIP_ORACLE is the directory written by `tools/mip_lab.py oracle`, this also
+// compares the levels with numpy.
 
 namespace
 {
     using compressed::region;
     using compressed::enums::reduction;
 
-    /// Smooth ramp plus noise plus raw bit patterns (NaN payloads, -0, +-Inf, denormals for floats).
+    /// \brief A smooth ramp with noise and random bits, which includes the edge cases of floats.
     template<typename T>
     std::vector<T> make_levels_pattern(const size_t width, const size_t height, const uint32_t seed)
     {
@@ -90,13 +90,13 @@ namespace
         {
             INFO("codec ", static_cast<int>(codec), " ", width, "x", height, " method ", static_cast<int>(method));
             compressed::channel<T> plain(std::span<const T>(data), width, height, params);
-            plain.build_levels({}, method); // no levels: every scale on the fly from full resolution
+            plain.build_levels({}, method); // Every scale is computed from the full resolution.
             auto with_sparse = plain.clone();
             auto with_full = plain.clone();
             const size_t base_bytes = plain.compressed_bytes();
             with_sparse.build_levels(sparse, method);
             with_full.build_levels(full, method);
-            // P1: the channel's own chunks are untouched.
+            // The channel itself does not change.
             CHECK(with_sparse.compressed_bytes() == base_bytes);
             CHECK(bit_equal(with_sparse.get_decompressed(), data));
             CHECK(with_full.levels().size() == full.size());
@@ -105,7 +105,7 @@ namespace
                 CHECK(with_full.levels()[idx].width() == compressed::channel<T>::level_size(width, full[idx]));
                 CHECK(with_full.levels()[idx].height() == compressed::channel<T>::level_size(height, full[idx]));
             }
-            // P2: stored == on the fly, for random regions and every scale.
+            // Random regions at every scale are the same with and without levels.
             std::mt19937 rng(7);
             for (int trial = 0; trial < 60; ++trial)
             {
@@ -190,7 +190,7 @@ TEST_CASE("Level geometry is OpenEXR ROUND_UP and covers every pixel once")
             const size_t block = size_t{1} << shift;
             const size_t round_up = std::max<size_t>(1, n / block + (n % block != 0 ? 1 : 0));
             CHECK(channel::level_size(n, shift) == round_up);
-            CHECK(((n - 1) >> shift) == round_up - 1); // the last pixel lands in the last level pixel
+            CHECK(((n - 1) >> shift) == round_up - 1); // The last pixel is part of the last one of the level.
         }
     }
     CHECK(channel::level_size(11608, 6) == 182);
@@ -323,7 +323,7 @@ TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel o
         image.metadata()["cryptomatte/abc1234/name"] = "Matte";
         image.build_levels(compressed::enums::levels::sparse);
         CHECK(image.channels()[3].reduction() == reduction::nearest);
-        CHECK(image.channels()[0].level_shifts().size() == 1); // 700 -> 175 at shift 2 (<= 256)
+        CHECK(image.channels()[0].level_shifts().size() == 1); // Only 175 pixels at a shift of 2.
         const region all{.x = 0, .y = 0, .width = width, .height = height};
         for (size_t shift = 1; shift <= 4; ++shift)
         {
@@ -347,12 +347,12 @@ TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel o
 }
 
 // ####################################################################################################
-// Gpu levels (params::levels): reduced inside the compression batches, bit for bit the host build_levels
+// Levels built on the gpu while compressing (params::levels), which must match build_levels
 // ####################################################################################################
 
 namespace
 {
-    /// `expect_levels`: fail if there is nothing to compare (an image too small for a stored level).
+    /// \param expect_levels Whether the image is large enough to have levels.
     template<typename T>
     void check_same_levels(
         const compressed::image<T>& eager,
@@ -380,8 +380,8 @@ namespace
         }
     }
 
-    /// Four channels (box and nearest reductions, IEEE specials, a constant top half so that whole chunks are
-    /// constant) compressed with gpu levels from host and from device memory, against the host build_levels.
+    /// \brief Compare the levels of four channels, compressed from host and from device memory, with build_levels. The
+    /// channels use both reductions and have constant chunks and edge cases.
     template<typename T>
     void check_gpu_levels(const size_t width, const size_t height, compressed::params params)
     {
@@ -406,7 +406,7 @@ namespace
         T constant{};
         if constexpr (std::is_same_v<T, float>)
         {
-            const uint32_t denormal = 0x00000003u; // its box reductions round
+            const uint32_t denormal = 0x00000003u; // Reducing these rounds.
             std::memcpy(&constant, &denormal, sizeof(T));
         }
         else
@@ -422,7 +422,7 @@ namespace
         params.levels = compressed::enums::levels::sparse;
         const compressed::image<T> eager(spans, width, height, names, params);
         check_same_levels(eager, host);
-        // The base chunks decode unchanged.
+        // The channel itself does not change.
         const auto decoded = eager.get_decompressed();
         for (size_t c = 0; c < data.size(); ++c)
         {
@@ -452,7 +452,7 @@ namespace
             check_gpu_levels<T>(700, 389, {.codec = codec});
             check_gpu_levels<T>(1100, 37, {.codec = codec});
         }
-        // Past the 64x level (from the 64x planes at the end).
+        // Large enough for a level at a scale of more than 64.
         check_gpu_levels<T>(33000, 5, {.codec = compressed::enums::codec::zstd_gpu});
     }
 } // namespace
@@ -479,7 +479,7 @@ TEST_CASE("Gpu levels reduce every half bit pattern like the host")
         MESSAGE("no gpu, skipping");
         return;
     }
-    // Channel 0: each of the 65536 halves as a constant 4x4 block; channel 1: random bits everywhere.
+    // The first channel has a 4x4 block of each half value and the second one has random bits.
     constexpr size_t width = 1024;
     constexpr size_t height = 1024;
     std::vector<half> blocks(width * height);
@@ -519,8 +519,8 @@ TEST_CASE("Gpu levels reduce denormal floats like the host (no FMA contraction)"
         MESSAGE("no gpu, skipping");
         return;
     }
-    // Every reduction of these rounds (a/4 is inexact), so a fused a * 0.25 + b * 0.25 gives different bits.
-    constexpr size_t width = 1024; // the smallest square with a stored level
+    // Reducing these always rounds, so using a fused multiply-add would give different bits.
+    constexpr size_t width = 1024; // The smallest width with a stored level.
     constexpr size_t height = 1024;
     std::vector<float> denormals(width * height);
     std::vector<float> random(width * height);
@@ -565,7 +565,7 @@ TEST_CASE("Gpu levels of corpus reads equal host build_levels")
             auto host = compressed::image<T>::read(entry.path(), {}, {.codec = compressed::enums::codec::zstd_gpu});
             host.build_levels(compressed::enums::levels::sparse);
             check_same_levels(eager, host, false);
-            // Tiles (cut inside read's bands, with padded edge tiles: 1024 / 192 leaves a 64-wide one).
+            // With tiles, where those at the edges are padded.
             auto tiled = params;
             tiled.tile_width = 192;
             tiled.tile_height = 128;

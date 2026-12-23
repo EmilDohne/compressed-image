@@ -14,8 +14,8 @@
 #include "util.h"
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE(
     "Initialize channel from incorrect schunk" * doctest::no_breaks(true) * doctest::no_output(true) *
     doctest::should_fail(true))
@@ -25,8 +25,8 @@ TEST_CASE(
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE(
     "Initialize channel from incorrect span" * doctest::no_breaks(true) * doctest::no_output(true) *
     doctest::should_fail(true))
@@ -36,8 +36,8 @@ TEST_CASE(
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Empty channel creation")
 {
     auto vec = std::vector<uint8_t>(0);
@@ -52,8 +52,8 @@ TEST_CASE("Empty channel creation")
     CHECK(decompressed.size() == 0);
 }
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Roundtrip channel creation")
 {
     auto vec = std::vector<uint8_t>(50);
@@ -66,8 +66,8 @@ TEST_CASE("Roundtrip channel creation")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Roundtrip channel creation larger than chunksize")
 {
     auto vec = std::vector<uint8_t>(8192);
@@ -84,8 +84,8 @@ TEST_CASE("Roundtrip channel creation larger than chunksize")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Channel get attributes")
 {
     auto vec = std::vector<uint8_t>(50);
@@ -102,8 +102,8 @@ TEST_CASE("Channel get attributes")
     CHECK(channel.num_chunks() == 1);
 }
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Channel iterate")
 {
     auto vec = std::vector<uint16_t>(128, 255);
@@ -149,8 +149,8 @@ TEST_CASE("Channel iterate")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Channel iterate multiple chunks")
 {
     auto vec = std::vector<uint16_t>(128);
@@ -180,11 +180,11 @@ TEST_CASE("Channel iterate multiple chunks")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 namespace
 {
-    /// Overwrite `channel` with `values` through the iterator, then check the stored result and a second pass.
+    /// \brief Write `values` to `channel` through the iterator, then compare the channel with them.
     template<typename T>
     void write_through_iterator(compressed::channel<T>& channel, const std::vector<T>& values)
     {
@@ -210,7 +210,7 @@ namespace
 
 TEST_CASE("Channel iterate across windows")
 {
-    // 80 MB: several iterator windows (detail::s_iterator_window_bytes) and a partial last chunk for every codec.
+    // 80 MB, which is more than s_iterator_window_bytes. The last chunk is partial.
     constexpr size_t width = 4096;
     constexpr size_t height = 5000;
     std::vector<uint32_t> original(width * height);
@@ -262,7 +262,7 @@ TEST_CASE("Channel iterate across windows")
 
 namespace
 {
-    /// The whole-channel and the per-chunk read of a lazy channel return `fill` bit for bit.
+    /// \brief Reading a lazy channel and its chunks must return the bits of `fill`.
     template<typename T, typename Bits>
     void check_lazy_fill_bits(const T fill)
     {
@@ -279,22 +279,22 @@ namespace
 } // namespace
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Lazy channels keep the exact bits of their fill value")
 {
-    // -0.0 compares equal to 0.0 and a NaN to nothing, so the fill value has to survive bitwise.
+    // Comparing -0.0 and NaNs by value does not work, so compare the bits.
     check_lazy_fill_bits<float, uint32_t>(-0.0f);
     check_lazy_fill_bits<float, uint32_t>(std::bit_cast<float>(0x7fc01234u));
     check_lazy_fill_bits<Imath::half, uint16_t>(Imath::half(-0.0f));
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("get_chunk reads the lazy chunks of a gpu-codec channel")
 {
-    // Lazy chunks are cpu chunks whatever the codec, so get_chunk must dispatch on the chunk, not the codec.
+    // Lazy chunks are cpu chunks for every codec.
     auto channel = compressed::channel<float>::full(64, 64, 1.5f, {.codec = compressed::enums::codec::zstd_gpu});
     std::vector<float> chunk(channel.chunk_elems(0));
     channel.get_chunk(0, std::span<float>(chunk));
@@ -302,8 +302,8 @@ TEST_CASE("get_chunk reads the lazy chunks of a gpu-codec channel")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Invalid block sizes, chunk sizes and gpu devices are rejected")
 {
     constexpr size_t width = 64;
@@ -332,7 +332,7 @@ TEST_CASE("Invalid block sizes, chunk sizes and gpu devices are rejected")
             1.0f,
             {.codec = compressed::enums::codec::lz4, .block_bytes = 0}),
         std::invalid_argument);
-    // Checked whether the gpu codec runs on the gpu or falls back to its cpu equivalent.
+    // This is checked with and without a gpu.
     CHECK_THROWS_AS(make(compressed::enums::codec::zstd_gpu, 0, std::nullopt), std::invalid_argument);
 
     if (!compressed::cuda::is_available())
@@ -350,8 +350,8 @@ TEST_CASE("Invalid block sizes, chunk sizes and gpu devices are rejected")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("A lazy schunk of the wrong size is rejected with invalid_argument")
 {
     compressed::detail::lazy_schunk<float> lazy(0.0f, 10, 32768, 1024 * 1024);
@@ -359,17 +359,17 @@ TEST_CASE("A lazy schunk of the wrong size is rejected with invalid_argument")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Channel iterators are single-pass, and iterating a const channel compresses nothing back")
 {
-    // Copies share one state, so these are input iterators, not forward ones.
+    // Copies of an iterator share their state, so these are input iterators.
     using iterator = compressed::channel<float>::iterator;
     using const_iterator = compressed::channel<float>::const_iterator;
     static_assert(std::input_iterator<iterator> && !std::forward_iterator<iterator>);
     static_assert(std::input_iterator<const_iterator> && !std::forward_iterator<const_iterator>);
 
-    // A lazy channel stays lazy (a few bytes per chunk) until a chunk is compressed back.
+    // A lazy channel only needs a few bytes per chunk until one is modified.
     constexpr size_t width = 256;
     auto channel = compressed::channel<float>::zeros(
         width,
@@ -387,7 +387,7 @@ TEST_CASE("Channel iterators are single-pass, and iterating a const channel comp
     CHECK(chunks == 16);
     CHECK(channel.compressed_bytes() == lazy_bytes);
 
-    // The probe is sensitive: a mutable loop compresses every chunk back.
+    // Iterating the mutable channel does compress every chunk.
     for ([[maybe_unused]] auto chunk : channel)
     {
     }

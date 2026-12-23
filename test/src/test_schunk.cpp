@@ -12,8 +12,8 @@
 #include "util.h"
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Schunk: initialize with chunk size")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -28,15 +28,15 @@ TEST_CASE("Schunk: initialize with chunk size")
                 .decompression_ctx = std::move(ctx),
                 .nthreads = std::thread::hardware_concurrency()};
 
-            // this schunk is empty so we expect no items
+            // The schunk is empty, so there are no elements.
             auto decompressed = super_chunk.to_uncompressed(compression_ctx);
             CHECK(decompressed.size() == 0);
         });
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Schunk: initialize with data")
 {
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
@@ -61,7 +61,7 @@ TEST_CASE("Schunk: initialize with data")
                 0);
             SUBCASE("Check decompressed")
             {
-                // We expect the same number of elements
+                // The number of elements does not change.
                 auto decompressed =
                     super_chunk.to_uncompressed(std::get<compressed::cpu_compression_context>(decomp_ctx));
                 CHECK(decompressed.size() == 4096);
@@ -76,8 +76,8 @@ TEST_CASE("Schunk: initialize with data")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Schunk: get gpu chunk by nvcomp context")
 {
     if (!compressed::cuda::is_available())
@@ -96,7 +96,7 @@ TEST_CASE("Schunk: get gpu chunk by nvcomp context")
             const auto nvcomp_ctx = std::get<compressed::gpu_compression_context>(ctx).ctx;
             compressed::detail::schunk<T> super_chunk(std::span<const T>(data), 64, 256, std::move(ctx));
 
-            // Previously recursed into itself; must return exactly the first chunk.
+            // This must return exactly the first chunk.
             auto chunk = super_chunk.chunk(nvcomp_ctx, size_t{0});
             REQUIRE(chunk.size() == 256 / sizeof(T));
             CHECK(std::equal(chunk.begin(), chunk.end(), data.begin()));
@@ -104,8 +104,8 @@ TEST_CASE("Schunk: get gpu chunk by nvcomp context")
 }
 
 
-// -----------------------------------------------------------------------------------
-// -----------------------------------------------------------------------------------
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Schunk: an empty schunk validates and rejects every index")
 {
     compressed::detail::schunk<float> super_chunk(32768, 1024 * 1024);
