@@ -24,6 +24,96 @@ class TestCompressedImage:
         print(image.get_metadata())
         assert image.get_metadata() == {"my_key": "my_val"}
 
+    def test_metadata_in_place(self):
+        image = compressed.Image(np.uint8, [], 64, 64)
+        assert image.metadata == {}
+        assert image.metadata is image.metadata
+
+        image.metadata["name"] = "beauty"
+        image.metadata["nested"] = {"values": [1, 2.5, None, True]}
+        image.metadata["nested"]["values"].append("last")
+        expected = {"name": "beauty", "nested": {"values": [1, 2.5, None, True, "last"]}}
+        assert image.metadata == expected
+        assert image.get_metadata() == expected
+
+        del image.metadata["nested"]
+        assert image.get_metadata() == {"name": "beauty"}
+
+    def test_get_metadata_is_a_copy(self):
+        image = compressed.Image(np.uint8, [], 64, 64)
+        assert image.get_metadata() == {}
+
+        image.metadata["nested"] = {"key": 1}
+        image.get_metadata()["nested"]["key"] = 2
+        assert image.metadata == {"nested": {"key": 1}}
+
+    def test_assign_metadata(self):
+        image = compressed.Image(np.uint8, [], 64, 64)
+        image.metadata["old"] = 1
+
+        metadata = {"new": 2}
+        image.metadata = metadata
+        metadata["new"] = 3
+        assert image.metadata == {"new": 2}
+
+        image.set_metadata({"newer": 4})
+        assert image.metadata == {"newer": 4}
+
+    def test_metadata_keeps_its_order(self):
+        image = compressed.Image(np.uint8, [], 64, 64)
+        image.metadata = {"b": {"z": 1, "y": 2}, "a": 3}
+        for metadata in (image.metadata, image.get_metadata()):
+            assert list(metadata) == ["b", "a"]
+            assert list(metadata["b"]) == ["z", "y"]
+
+    def test_metadata_is_written(self, tmp_path):
+        image = compressed.Image(np.float32, [np.zeros((16, 32), np.float32)], 32, 16, ["Y"])
+        image.metadata["my_color_space"] = "linear"
+        image.write(str(tmp_path / "metadata.exr"))
+
+        # Entries that were read from the file can be modified as well.
+        image = compressed.Image.read(np.float32, str(tmp_path / "metadata.exr"))
+        assert image.metadata["my_color_space"] == "linear"
+        image.metadata["my_color_space"] = "srgb"
+        image.write(str(tmp_path / "modified.exr"))
+        image = compressed.Image.read(np.float32, str(tmp_path / "modified.exr"))
+        assert image.metadata["my_color_space"] == "srgb"
+
+    def test_metadata_that_is_not_json(self, tmp_path):
+        image = compressed.Image(np.float32, [np.zeros((16, 32), np.float32)], 32, 16, ["Y"])
+        image.metadata["exposure"] = np.float32(1.5)
+        for function in (lambda: image.write(str(tmp_path / "fails.exr")), image.build_levels, image.get_metadata,
+                         image.print_statistics):
+            with pytest.raises(TypeError, match="'exposure'"):
+                function()
+        assert not (tmp_path / "fails.exr").exists()
+
+        # The image can still be written after fixing the metadata.
+        image.metadata["exposure"] = float(image.metadata["exposure"])
+        image.write(str(tmp_path / "works.exr"))
+        assert compressed.Image.read(np.float32, str(tmp_path / "works.exr")).metadata["exposure"] == 1.5
+
+        with pytest.raises(TypeError, match="'exposure'"):
+            image.metadata = {"exposure": np.float32(2.5)}
+        assert image.metadata["exposure"] == 1.5
+
+        image.metadata["self"] = image.metadata
+        with pytest.raises(TypeError, match="Circular reference"):
+            image.get_metadata()
+        del image.metadata["self"]
+
+    def test_metadata_of_cryptomattes_is_used_by_the_levels(self):
+        # The ID channels of a cryptomatte take the top-left pixel instead of the average.
+        ids = np.zeros((64, 64), np.float32)
+        ids[1::2, 1::2] = 4
+        levels = []
+        for metadata in ({}, {"cryptomatte/abc/name": "crypto"}):
+            image = compressed.Image(np.float32, [ids, ids], 64, 64, ["crypto00.R", "crypto00.G"])
+            image.metadata.update(metadata)
+            image.build_levels()
+            levels.append(image.get_decompressed(scale=2)[0])
+        assert not np.array_equal(levels[0], levels[1])
+
     def test_modify_channelnames(self):
         img_path = os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr")
         image = compressed.Image.read(np.float16, img_path, subimage = 0, channel_names = ["R", "G", "B", "A"])

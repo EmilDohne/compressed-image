@@ -162,11 +162,10 @@ The metadata of a file is read together with the image, and you can access and m
 
     .. code-block:: python
 
-        metadata = image.get_metadata()
-        metadata["my_color_space"] = "linear"
+        image.metadata["my_color_space"] = "linear"
 
-        # This is a copy, so it has to be set again.
-        image.set_metadata(metadata)
+    This is a regular ``dict``, but it can only hold values that can be stored as json. Numbers from numpy have to be
+    converted first, for example with ``float(value)``. Otherwise you get a ``TypeError`` once you write the image.
 
 The library itself has no notion of color spaces or color management, and doesn't do anything with the metadata. This is
 by design, as it is meant to be a wrapper around a compressed buffer and not a full on image processing library. If you

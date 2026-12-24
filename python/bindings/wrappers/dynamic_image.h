@@ -13,8 +13,8 @@
 
 #include "compressed/image.h"
 #include "dynamic_channel.h"
-#include "pybind11_json/pybind11_json.hpp"
 #include "util/dtype_util.h"
+#include "util/metadata.h"
 #include "util/postprocess.h"
 #include "util/variant_t.h"
 
@@ -343,11 +343,13 @@ namespace compressed_py
 
         void print_statistics()
         {
+            this->store_metadata();
             std::visit([](auto&& img_ptr) { img_ptr->print_statistics(); }, this->m_class_variant);
         }
 
         void write(const std::filesystem::path& filepath) const
         {
+            this->store_metadata();
             py::gil_scoped_release release;
             std::visit([&](auto&& img_ptr) { img_ptr->write(filepath); }, this->m_class_variant);
         }
@@ -671,6 +673,8 @@ namespace compressed_py
         /// \brief Store downsampled levels of every channel.
         void build_levels(const compressed::enums::levels mode)
         {
+            // The metadata lists the channels of the cryptomattes, which are downsampled in a different way.
+            this->store_metadata();
             std::visit(
                 [&](auto&& img_ptr)
                 {
@@ -750,17 +754,50 @@ namespace compressed_py
             return std::visit([](auto&& img_ptr) { return img_ptr->chunk_bytes(); }, this->m_class_variant);
         }
 
-        void set_metadata(const nlohmann::json& _metadata) noexcept
+        /// \brief The metadata as a dict that python can modify in place. This is the same dict every time.
+        py::dict metadata()
         {
-            std::visit([&](auto&& img_ptr) { img_ptr->metadata(_metadata); }, this->m_class_variant);
+            if (!m_metadata)
+            {
+                const auto& stored = this->stored_metadata();
+                m_metadata = stored.is_object() ? py::dict(to_python(stored)) : py::dict();
+            }
+            return *m_metadata;
         }
 
-        nlohmann::json get_metadata() noexcept
+        /// \brief Replace the metadata with a copy of `_metadata`.
+        void set_metadata(const py::dict& _metadata)
         {
-            return std::visit([](auto&& img_ptr) { return img_ptr->metadata(); }, this->m_class_variant);
+            this->stored_metadata() = metadata_to_json(_metadata);
+            m_metadata.reset();
+        }
+
+        /// \brief A copy of the metadata.
+        py::object get_metadata()
+        {
+            return to_python(metadata_to_json(this->metadata()));
         }
 
     private:
+        /// \brief The metadata of the C++ image, which does not have the changes python made to `m_metadata`.
+        compressed::json_ordered& stored_metadata() const
+        {
+            return std::visit(
+                [](auto&& img_ptr) -> compressed::json_ordered& { return img_ptr->metadata(); },
+                this->m_class_variant);
+        }
+
+        /// \brief Store the changes python made to `m_metadata` in the C++ image.
+        void store_metadata() const
+        {
+            if (m_metadata)
+            {
+                this->stored_metadata() = metadata_to_json(*m_metadata);
+            }
+        }
+
+        /// The metadata as python sees it, nullopt until python accesses it.
+        std::optional<py::dict> m_metadata{};
         /// Incremented when a channel is removed or extracted, which invalidates the handles to all channels.
         std::shared_ptr<size_t> m_generation = std::make_shared<size_t>(0);
     };

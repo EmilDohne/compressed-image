@@ -412,6 +412,14 @@ class Image:
     def set_channel_names(self, names: collections.abc.Sequence[str]) -> None:
         ...
 
+    @property
+    def metadata(self) -> dict:
+        """The metadata, which can be modified in place."""
+
+    @metadata.setter
+    def metadata(self, metadata: dict) -> None:
+        ...
+
     def get_metadata(self) -> dict:
         ...
 

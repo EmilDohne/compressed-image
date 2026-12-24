@@ -118,7 +118,7 @@ the fly.
 If multiple subimages are to be read it is recommended to split this into several compressed_image.Image for the
 above mentioned reasons.
 
-This method automatically populates the metadata that can be accessed through `self.get_metadata()`
+This method automatically populates the metadata that can be accessed through `self.metadata`
 with the image metadata.
 
 :param dtype: The data type to read as, this doesn't have to correspond to the data type of the
@@ -523,7 +523,7 @@ Write the image to disk via OpenImageIO. The output format is inferred from the 
 
 All channels are decompressed, interleaved and written in a single pass, so peak memory use is
 roughly the size of the full uncompressed image. Channel names (if set) and simple scalar metadata
-(str / int / float entries from `get_metadata()`) are written to the file. Array-valued metadata is
+(str / int / float entries of `metadata`) are written to the file. Array-valued metadata is
 not currently written back.
 
 :param filepath: The destination path (str or os.PathLike). Its extension selects the output format.
@@ -628,15 +628,31 @@ Get the block size used for compression, this is the same across all channels.
                 R"doc(
 Get the chunk size used for compression, this is the same across all channels.
             )doc")
+            .def_property(
+                "metadata",
+                &compressed_py::dynamic_image::metadata,
+                &compressed_py::dynamic_image::set_metadata,
+                R"doc(
+The metadata of the image as a dict that you can modify in place. An image that was read from a file starts out with the
+metadata of that file. It is entirely up to you what you store in here, for example the color space of the image:
+
+.. code-block:: python
+
+    image.metadata["my_color_space"] = "linear"
+
+The values have to be a str, int, float, bool or None, or a list or dict of these. They are only checked once the metadata
+is used, so `write()`, `build_levels()`, `print_statistics()` and `get_metadata()` raise a TypeError for anything else.
+Assigning a new dict to this copies it and checks it immediately.
+            )doc")
             .def("set_metadata", &compressed_py::dynamic_image::set_metadata, py::arg("metadata"), R"doc(
 Set the metadata on the image, this may be any arbitrary dict and it is entirely up to you to manage this metadata/interpret it.
-This may for example encode color space information.
+This may for example encode color space information. The same as assigning to `metadata`.
 
 :param metadata: The metadata to set on the image.
+:raises TypeError: if a value can not be stored as json.
             )doc")
             .def("get_metadata", &compressed_py::dynamic_image::get_metadata, R"doc(
-Retrieve the metadata stored on the image. If the image was created via one of the `read()` methods this will be populated with
-the image metadata which will store additional information.
+Retrieve a copy of the metadata stored on the image. Use `metadata` instead if you want to modify it in place.
             )doc")
 
             .def_property_readonly("dtype", &compressed_py::dynamic_image::dtype, R"doc(
