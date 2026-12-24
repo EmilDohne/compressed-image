@@ -48,29 +48,33 @@ def read_render(dtype):
 
 @figure
 def pipelines():
-    columns = [("fmap", "order floats"), ("med", "predict"), ("sign fold", "fold the sign"), ("hilbert", "reorder"),
-               ("planepack", "pack bits"), ("codec", "compress")]
-    rows = [("uint8, int8", [None, "med", "zigzag"]), ("uint16, int16", [None, "med", "signmag"]),
-            ("uint32, int32", [None, "med", "signmag"]), ("float16", ["fmap", "med", "zigzag"]),
-            ("float32, float64", ["fmap", "med", "signmag"])]
-    fig = Figure("pipelines", 326, "The filters a gpu codec runs by default",
-                 "A chunk passes through them from left to right. Decompressing runs them backwards.",
-                 "Default filters by type. Integers: med, a sign fold, hilbert and planepack. Floating point values run "
-                 "fmap first. The sign fold is zigzag for 8-bit integers and float16, and signmag for all others.")
-    left, step, width = 150, 106, 98
-    for i, (_, role) in enumerate(columns):
-        fig.text(left + i * step + width / 2, 88, role, size=12, color="mute", anchor="middle")
+    columns = ["1. to integers", "2. predict", "3. move the sign", "4. reorder", "5. pack the bits", ""]
+    rows = [("cpu codecs", [("fmap", None), ("delta", "or med, med2, none"), ("signmag", "or zigzag"), None,
+                            ("bitshuffle", "or shuffle"), ("codec", "e.g. zstd")]),
+            ("gpu codecs", [("fmap", "or f2h, q255, q65535"), ("med", "or med2, none"), ("signmag", "or zigzag"),
+                            ("hilbert", None), ("planepack", None), ("codec", "e.g. zstd_gpu")])]
+    fig = Figure("pipelines", 246, "The filters of the cpu and gpu codecs",
+                 "The pixels pass through them from left to right. Decompressing runs them backwards.",
+                 "Five steps: convert to integers, predict, move the sign, reorder and pack the bits. The cpu codecs "
+                 "use fmap, delta, signmag or zigzag and bitshuffle. The gpu codecs use fmap, med, signmag or zigzag, "
+                 "hilbert and planepack.")
+    left, step, width, height = 104, 113, 109, 48
+    for i, name in enumerate(columns):
+        fig.text(left + i * step + width / 2, 84, name, size=12, color="mute", anchor="middle")
     for r, (name, stages) in enumerate(rows):
-        y = 100 + r * 38
-        fig.text(MARGIN, y + 20, name)
-        for i, stage in enumerate(stages + ["hilbert", "planepack", "codec"]):
+        y = 94 + r * 58
+        fig.text(MARGIN, y + 29, name, bold=True)
+        for i, stage in enumerate(stages):
             x = left + i * step
             if stage is None:
-                fig.tile(x, y, 30, width=width, empty=True)
+                fig.tile(x, y, height, width=width, empty=True)
                 continue
-            fig.tile(x, y, 30, 0.0 if stage == "codec" else 0.22, width=width)
-            fig.text(x + width / 2, y + 20, stage, anchor="middle", color="mute" if stage == "codec" else "ink")
-    fig.caption("cascaded_gpu runs without filters, as it has a delta and bit packing of its own.")
+            last = i == len(stages) - 1
+            fig.tile(x, y, height, 0.0 if last else 0.22, width=width)
+            fig.text(x + width / 2, y + (28 if stage[1] is None else 21), stage[0], anchor="middle", bold=not last)
+            if stage[1] is not None:
+                fig.text(x + width / 2, y + 37, stage[1], size=10, color="mute", anchor="middle")
+    fig.caption("Integers skip the first step.")
     fig.save()
 
 
@@ -85,41 +89,38 @@ def bit_planes():
     before = crop.reshape(-1)
     after = filters.zigzag(filters.med(before, size))
 
-    fig = Figure("bit_planes", 366, "Prediction empties the high bits",
-                 "A crop of the example render, and which of its pixels have each bit set (blue).",
-                 "The eight bit planes of a crop, before and after med and zigzag. Afterwards the high planes are "
-                 "almost empty.")
+    fig = Figure("bit_planes", 366, "The bits of a crop before and after the prediction",
+                 "Blue pixels have the bit set. Bit 7 is the highest one.",
+                 "The eight bits of each pixel of a crop, before and after the prediction. Afterwards hardly any pixel "
+                 "has one of the high bits set.")
     thumb, plane, gap, first = 104, 72, 6, 158
     for k in range(8):
         fig.text(first + k * (plane + gap) + plane / 2, 84, f"bit {7 - k}", size=12, color="mute", anchor="middle")
-    for r, (name, values) in enumerate((("As it is", before), ("After med and zigzag", after))):
+    for r, (label, values) in enumerate((("Before", before), ("After", after))):
         y = 92 + r * 122
         shown = values if r == 0 else np.minimum(values.astype(int) * 8, 255).astype(np.uint8)
         fig.image(MARGIN, y, plane, plane, Image.fromarray(shown.reshape(size, size)))
-        for line, part in enumerate(["As it is"] if r == 0 else ["After med", "and zigzag"]):
-            fig.text(MARGIN, y + plane + 17 + line * 15, part, size=12)
-        needed = filters.classes(filters.hilbert(values, size))
+        fig.text(MARGIN, y + plane + 17, label, size=12)
         for k in range(8):
             bit = 7 - k
             x = first + k * (plane + gap)
             fig.rect(x, y, plane, plane, radius=2)
-            mask = Image.fromarray(((values.reshape(size, size) >> bit) & 1).astype(np.uint8), "P")
+            is_set = ((values.reshape(size, size) >> bit) & 1).astype(np.uint8)
+            mask = Image.fromarray(is_set, "P")
             mask.putpalette([255, 255, 255, 0x2A, 0x78, 0xD6])
             mask.info["transparency"] = 0
             fig.image(x, y, plane, plane, mask)
-            share = np.mean(needed > bit)
-            fig.text(x + plane / 2, y + plane + 17, f"{share:.0%}", size=12, anchor="middle")
-    fig.caption("Percentages: groups of 8 pixels for which planepack stores the plane. The lower crop is shown 8 times "
-                "brighter.")
+            fig.text(x + plane / 2, y + plane + 17, f"{is_set.mean():.0%}", size=12, anchor="middle")
+    fig.caption("Percentages: the pixels that have the bit set. The lower crop is shown 8 times brighter.")
     fig.save()
 
 
 @figure
 def fmap():
-    fig = Figure("fmap", 316, "fmap puts floating point values in order",
-                 "The bits of a float16 read as an integer, for the values from -2 to 2.",
-                 "Two plots of the integer for each value. The plain bits jump at 0 and fall for negative values. After "
-                 "fmap the integer rises steadily with the value.")
+    fig = Figure("fmap", 316, "float16 values read as integers",
+                 "The integers for the values from -2 to 2, without and with fmap.",
+                 "Two plots of the integer for each value. The plain bits jump at 0 and fall for negative values. "
+                 "After fmap the integer rises steadily with the value.")
     bits = np.arange(0x10000, dtype=np.uint32).astype(np.uint16)
     values = bits.view(np.float16)
     plot_width, plot_height, top = 300, 172, 92
@@ -137,17 +138,17 @@ def fmap():
             half = np.arange(sign, sign + 0x4001, 64)
             fig.polyline([(left + (float(values[b]) + 2) / 4 * plot_width,
                            top + plot_height * (1 - int(integers[b]) / 65535)) for b in half])
-    fig.caption("Neighboring values become neighboring integers, so their difference is small. Every bit pattern is "
-                "restored exactly.")
+    fig.caption("With fmap neighboring values are also neighboring integers, so their difference is small.")
     fig.save()
 
 
 @figure
 def med():
-    fig = Figure("med", 292, "med predicts a pixel from three neighbors",
-                 "Only the difference to the prediction is stored. The rule adapts to edges.",
-                 "The pixel is predicted from the ones on its left, above and above on the left. In a smooth area the "
-                 "slope is continued, at an edge the neighbor on the same side of the edge is used.")
+    fig = Figure("med", 292, "The three rules of med",
+                 "W is the pixel on the left, N the one above and NW the one next to both.",
+                 "The pixel is predicted from its neighbors W, N and NW. If NW is between W and N the prediction is "
+                 "W + N - NW. If NW is the smallest it is the larger one of W and N, and if NW is the largest it is "
+                 "the smaller one.")
     size, step = 22, 25
     for row in range(6):
         for col in range(7):
@@ -159,8 +160,9 @@ def med():
         fig.text(MARGIN + col * step + size / 2, 82 + row * step + 15, name, size=11, anchor="middle", bold=True)
     fig.outline(MARGIN + 3 * step, 82 + 3 * step, size, size)
 
-    cases = [("Smooth area", (42, 50, 36), 45, "W + N - NW"), ("Edge above", (10, 10, 80), 81, "the larger one, W"),
-             ("Edge on the left", (10, 80, 10), 79, "the larger one, N")]
+    cases = [("NW is in between", (42, 50, 36), 45, "W + N - NW"),
+             ("NW is the smallest", (10, 12, 80), 81, "the larger one of W and N"),
+             ("NW is the largest", (80, 78, 10), 9, "the smaller one of W and N")]
     for i, (name, (nw, n, w), actual, rule) in enumerate(cases):
         x = 236 + i * 190
         block = np.array([[nw, n], [w, actual]], dtype=np.uint8)
@@ -173,19 +175,19 @@ def med():
         fig.text(x, 206, rule, size=12, color="mute")
         fig.text(x, 226, f"predicted {prediction}")
         fig.text(x, 246, f"stored {actual - prediction}", bold=True, color="hot")
-    fig.caption("Blue: the neighbors used. Outlined: the pixel being stored. Empty: not decompressed yet.")
+    fig.caption("Outlined: the pixel being predicted. Empty: pixels that come after it, which can't be used.")
     fig.save()
 
 
 @figure
 def med2():
-    fig = Figure("med2", 288, "med2 skips to the next pixel of the same color",
-                 "A camera sensor records one color per pixel, so the direct neighbors show another color.",
+    fig = Figure("med2", 288, "The neighbors used by med and med2",
+                 "The pixels of a camera sensor, each of which only has a single color.",
                  "On a mosaic of red, green and blue pixels med uses direct neighbors, which have other colors. med2 "
                  "uses those two pixels away, which have the same color.")
     size, step = 26, 29
-    for panel, (name, note, distance) in enumerate((("med", "Neighbors of other colors", 1),
-                                                     ("med2", "Neighbors of the same color", 2))):
+    for panel, (name, note, distance) in enumerate((("med", "The direct neighbors", 1),
+                                                     ("med2", "The neighbors two pixels away", 2))):
         left = MARGIN + panel * 390
         fig.text(left, 86, name, bold=True)
         fig.text(left + 48, 86, note, color="mute")
@@ -204,13 +206,13 @@ def med2():
 
 @figure
 def sign_folds():
-    fig = Figure("sign_folds", 366, "zigzag and signmag move the sign out of the way",
-                 "Differences as 8 bits, highest bit first. Blue bits are set.",
-                 "The bits of positive and negative differences. In two's complement the high bits of negative values "
+    fig = Figure("sign_folds", 366, "The bits of positive and negative differences",
+                 "The highest bit comes first. Blue bits are set.",
+                 "The bits of positive and negative differences. Without a filter the high bits of negative values "
                  "are set. zigzag and signmag clear them. For multiples of 16 signmag also keeps the low bits clear.")
     size, step = 15, 17
     lefts = [94, 330, 566]
-    for x, name in zip(lefts, ("two's complement", "zigzag", "signmag")):
+    for x, name in zip(lefts, ("no filter", "zigzag", "signmag")):
         fig.text(x, 84, name, bold=True)
     y = 98
     for title, group in (("Small differences", [1, -1, 2, -3]),
@@ -235,8 +237,8 @@ def sign_folds():
 
 @figure
 def hilbert():
-    fig = Figure("hilbert", 330, "hilbert keeps neighbors together",
-                 "The order in which the pixels of a tile are stored.",
+    fig = Figure("hilbert", 330, "The order in which the pixels are stored",
+                 "The 8 blue pixels are stored one after the other and form a group.",
                  "Pixels in row order and along a Hilbert curve. Eight pixels in a row span the whole width, along the "
                  "curve they form a compact block.")
     size, step = 22, 24
@@ -255,18 +257,16 @@ def hilbert():
             fig.polyline(centres, "mute", 1.5)
     groups = [np.array(order[16:24]) for _, order in orders]
     spans = [g.max(axis=0) - g.min(axis=0) + 1 for g in groups]
-    fig.lines(MARGIN + 474, 112, ["Blue: one group of 8 pixels,", "which planepack stores together."])
-    fig.lines(MARGIN + 474, 166, [f"In rows it is {spans[0][0]} pixels wide.",
-                                  f"Along the curve it covers {spans[1][0]} x {spans[1][1]} pixels,",
-                                  "which are more alike."])
-    fig.caption("Drawn with a tile of 8 x 8 pixels. The filter uses tiles of 64 x 64.")
+    fig.lines(MARGIN + 474, 112, [f"Row by row a group covers {spans[0][0]} x {spans[0][1]} pixels,",
+                                  f"along the curve {spans[1][0]} x {spans[1][1]}."])
+    fig.caption("Shown for 8 x 8 pixels. The filter uses tiles of 64 x 64.")
     fig.save()
 
 
 @figure
 def planepack():
-    fig = Figure("planepack", 366, "planepack stores only the bits that are used",
-                 "The values are stored bit by bit, in groups of 8.",
+    fig = Figure("planepack", 366, "The bits stored by planepack",
+                 "Each column is a pixel on the left, and a group of 8 pixels on the right.",
                  "A group of 8 values that need 3 bits stores 3 bytes instead of 8. Other groups need more or fewer.")
     group = np.array([3, 0, 5, 1, 2, 4, 0, 1], dtype=np.uint8)
     size, step, top = 22, 24, 122
@@ -300,15 +300,14 @@ def planepack():
     fig.text(left, top + 8 * step + 14,
              f"{count * 8} bytes become {stored}: {count} for the bit counts and {int(shown.sum())} for the bits",
              size=12)
-    fig.caption("A byte per group holds its number of bits. The bytes of each bit are stored one after the other for "
-                "the whole chunk.")
+    fig.caption("One more byte per group holds the number of its bits.")
     fig.save()
 
 
 @figure
 def converted_floats():
-    fig = Figure("converted_floats", 306, "Floats that were converted from a smaller type",
-                 "Bits needed for the step from one possible value to the next, on average.",
+    fig = Figure("converted_floats", 306, "The distance between two neighboring values",
+                 "The average number of bits needed for it, for floats that were converted from a smaller type.",
                  "With fmap a single step of the original type needs many bits. q255, q65535 and f2h reduce it to one.")
     with np.errstate(all="ignore"):
         halves = np.arange(0x0400, 0x3C01, dtype=np.uint16).view(np.float16).astype(np.float32)
@@ -328,14 +327,14 @@ def converted_floats():
             unit = "bit" if round(mean, 1) == 1 else "bits"
             fig.text(left + mean * scale + 8, by + 12, f"{mean:.1f} {unit}".replace(".0", ""), size=12, bold=bool(i))
             fig.text(left - 10, by + 12, filter_name, size=12, color="mute", anchor="end")
-    fig.caption("Blue: the filter that is used if all sampled values of the chunk fit.")
+    fig.caption("Blue: the filter that is used instead of fmap.")
     fig.save()
 
 
 @figure
 def neighbor_deltas():
-    fig = Figure("neighbor_deltas", 270, "delta and xordelta store the change to the left neighbor",
-                 "16-bit IDs in hexadecimal. A stronger blue means more bits are set.",
+    fig = Figure("neighbor_deltas", 270, "delta and xordelta for six neighboring IDs",
+                 "The values are in hexadecimal. A stronger blue means that more bits are set.",
                  "delta subtracts the neighbor on the left, which sets many bits if the value falls. xordelta only "
                  "sets the bits that changed.")
     values = np.array([0x0110, 0x0100, 0x0110, 0x0500, 0x0500, 0x0400], dtype=np.uint16)
@@ -356,8 +355,8 @@ def neighbor_deltas():
 
 @figure
 def shuffles():
-    fig = Figure("shuffles", 304, "shuffle groups the bytes, bytedelta takes their differences",
-                 "Four uint32 values, 1000, 1003, 1001 and 1010, with their bytes in hexadecimal.",
+    fig = Figure("shuffles", 276, "shuffle and bytedelta for four uint32 values",
+                 "Each tile is a byte in hexadecimal. Blue bytes are not zero.",
                  "shuffle stores the first byte of all values, then the second and so on. bytedelta then stores the "
                  "difference to the byte before it within each of these groups.")
     values = np.array([1000, 1003, 1001, 1010], dtype=np.uint32)
@@ -376,7 +375,6 @@ def shuffles():
         for i, label in enumerate(labels or []):
             fig.text(110 + i * (4 * step + 14) + 2 * step - 2, y - 7, label, size=12, color="mute", anchor="middle")
         y += 66
-    fig.caption("Blue: bytes that are not zero. bitshuffle does the same as shuffle with the bits instead of the bytes.")
     fig.save()
 
 
@@ -405,8 +403,8 @@ def filter_stages():
             for i, stage in enumerate(stages):
                 chunk = getattr(filters, stage)(chunk, width)
                 sizes[i + 1] += compressed(chunk)
-    fig = Figure("filter_stages", 266, "What the filters add up to",
-                 "Size of the example render after zstd, as a share of the original. Shorter is better.",
+    fig = Figure("filter_stages", 266, "Size of the example render with each additional filter",
+                 "After compressing it with zstd, as a share of the original size. Shorter is better.",
                  "; ".join(f"{name} {size / original:.1%}" for name, size in zip(["zstd only"] + stages, sizes)))
     for i, name in enumerate(["zstd only"] + [f"+ {stage}" for stage in stages]):
         y = 76 + i * 25
@@ -415,7 +413,7 @@ def filter_stages():
         fig.text(MARGIN, y + 12, name)
         fig.bar(130, y, share * 1300, color="hot" if last else "bar")
         fig.text(130 + share * 1300 + 8, y + 12, f"{share:.1%}", size=12, bold=last)
-    fig.caption("The R, G and B channels as float16, computed on the cpu with zstd level 3 in blocks of 32 KB.")
+    fig.caption("The R, G and B channels as float16, with the filters of the gpu codecs and blocks of 32 KB.")
     fig.save()
 
 
@@ -443,7 +441,7 @@ def layout():
     fig.text(502, 88, "Chunk", bold=True)
     for i in range(32):
         fig.tile(502 + i % 8 * 34, top + i // 8 * 36, 32, 0.5 if i == 12 else 0.12)
-    fig.lines(MARGIN, 270, ["One per name, e.g. R"], size=12, color="mute")
+    fig.lines(MARGIN, 270, ["Here R, G and B"], size=12, color="mute")
     fig.lines(262, 270, ["You read and modify chunks"], size=12, color="mute")
     fig.lines(502, 270, ["Blocks are compressed in parallel"], size=12, color="mute")
     fig.save()
@@ -473,7 +471,7 @@ def cpu_codecs():
 def color_prediction():
     row, first = 436, 1420
     red, green, blue = (channel[row, first:first + 9].astype(int) for channel in read_render(np.uint8))
-    fig = Figure("color_prediction", 328, "cross_channel stores colors as differences",
+    fig = Figure("color_prediction", 328, "Colors stored as their difference to G",
                  "Nine neighboring pixels of the example render as uint8.",
                  "The channels R and B are stored as their difference to G, which needs smaller numbers.")
     for panel, rows in enumerate(((("R", red), ("G", green), ("B", blue)),
@@ -486,7 +484,7 @@ def color_prediction():
             for i, value in enumerate(values):
                 fig.tile(180 + i * 64, y, 29, 0.08 + 0.62 * min(1.0, abs(value) / 120), width=60)
                 fig.text(180 + i * 64 + 30, y + 20, value, anchor="middle", size=12)
-    fig.caption("Every chunk is only predicted if that is estimated to be smaller.")
+    fig.caption("A stronger blue means a larger value.")
     fig.save()
 
 
@@ -522,8 +520,8 @@ def read_modes():
 
 @figure
 def tiles():
-    fig = Figure("tiles", 300, "Tiles make reading a region cheaper",
-                 "The same image split into 32 chunks of the same size. The outlined region is read.",
+    fig = Figure("tiles", 300, "The chunks that are decompressed for a region",
+                 "The same image is split into 32 chunks of the same size. The outlined region is read.",
                  "With whole scanlines 12 of 32 chunks are decompressed for the region, with tiles 4 of 32.")
     width, height, x0, y0, side = 360, 160, 100, 50, 60
     for panel, (name, tile_width, tile_height) in enumerate((("Whole scanlines", 320, 5), ("Tiles", 40, 40))):
@@ -544,8 +542,8 @@ def tiles():
 @figure
 def levels():
     width, height = 8192, 4096
-    fig = Figure("levels", 356, "Levels are smaller copies for zooming out",
-                 f"The copies stored for an image of {width} x {height} pixels.",
+    fig = Figure("levels", 356, f"The levels of an image of {width} x {height} pixels",
+                 "The smaller copies in blue are stored next to the full resolution.",
                  "Sparse levels store every second power of two, full levels every one, down to at most 256 pixels.")
     for r, (name, step) in enumerate((("Levels.sparse", 2), ("Levels.full", 1))):
         y = 80 + r * 132
@@ -568,7 +566,7 @@ def levels():
             fig.tile(x, y, h, 0.6, width=w)
             fig.text(x, y + max(h, 12) + 16, f"scale {2 ** s}", size=12, color="mute")
             x += max(w, 56) + 14
-    fig.caption("Reading at a scale without its level is computed from the next larger one.")
+    fig.caption("A scale without a level of its own is computed from the next larger one.")
     fig.save()
 
 
@@ -578,12 +576,12 @@ def levels():
 
 @figure
 def gpu_memory():
-    fig = Figure("gpu_memory", 356, "Compressed chunks stay in gpu memory",
-                 "The path of the pixels through a gpu codec. Blue steps run on the gpu.",
+    fig = Figure("gpu_memory", 356, "The way of the pixels through a gpu codec",
+                 "Compressing at the top, decompressing at the bottom. The gpu does the blue steps.",
                  "Pixels are copied to the gpu, filtered and compressed there. The compressed chunks stay in gpu "
                  "memory until they are decompressed into host or gpu memory.")
     fig.rect(MARGIN, 76, 156, 238, fill=None, stroke="bar", radius=8)
-    fig.text(MARGIN + 12, 98, "Host memory", size=12, color="mute")
+    fig.text(MARGIN + 12, 98, "Normal memory", size=12, color="mute")
     fig.rect(232, 76, 548, 238, fill=None, stroke="bar", radius=8)
     fig.text(244, 98, "GPU memory", size=12, color="mute")
     fig.box(MARGIN + 16, 116, 124, 54, "Pixels", "NumPy, a file")
@@ -609,13 +607,13 @@ def gpu_memory():
 
 @figure
 def gpu_copies():
-    fig = Figure("gpu_copies", 282, "Where your array lives decides how it is copied",
-                 "The way to the gpu. Decompressing takes the same way back.",
+    fig = Figure("gpu_copies", 282, "How your array gets to the gpu",
+                 "Decompressing takes the same way back.",
                  "Normal host memory is copied to a staging buffer first. Page-locked memory is transferred directly. "
                  "Arrays on the gpu need no transfer.")
     fig.line(560, 74, 560, 250, "bar")
-    fig.text(552, 84, "host", size=12, color="mute", anchor="end")
-    fig.text(568, 84, "gpu", size=12, color="mute")
+    fig.text(552, 84, "normal memory", size=12, color="mute", anchor="end")
+    fig.text(568, 84, "gpu memory", size=12, color="mute")
     rows = [("Normal memory", "NumPy, std::vector"), ("Page-locked memory", "cudaMallocHost"),
             ("GPU memory", "CuPy, PyTorch")]
     for r, (name, example) in enumerate(rows):
@@ -640,8 +638,8 @@ def gpu_copies():
 
 @figure
 def gpu_fallback():
-    fig = Figure("gpu_fallback", 372, "What happens without a usable gpu",
-                 "All of these have to hold for a gpu codec to run on the gpu. Otherwise its cpu codec is used.",
+    fig = Figure("gpu_fallback", 372, "When a gpu codec runs on the cpu instead",
+                 "It only runs on the gpu if all four checks at the top succeed.",
                  "The gpu is used if the package has gpu support, the libraries load, the driver is new enough and "
                  "there is a device. Otherwise zstd_gpu, deflate_gpu and gdeflate_gpu fall back to zstd and lz4_gpu, "
                  "snappy_gpu and cascaded_gpu to lz4.")
@@ -655,7 +653,7 @@ def gpu_fallback():
     fig.box(MARGIN + 4 * 152, 78, 152, 54, "GPU", "the codec you chose", hot=True)
     fig.line(MARGIN + 63, 164, MARGIN + 3 * 152 + 63, 164, "mute", 1.5)
     fig.arrow(MARGIN + 291, 164, MARGIN + 291, 194)
-    fig.text(MARGIN + 301, 184, "one is missing", size=12, color="mute")
+    fig.text(MARGIN + 301, 184, "if one of them fails", size=12, color="mute")
     for g, (targets, fallback) in enumerate(((("zstd_gpu", "deflate_gpu", "gdeflate_gpu"), "zstd"),
                                              (("lz4_gpu", "snappy_gpu", "cascaded_gpu"), "lz4"))):
         left = MARGIN + g * 390
@@ -667,15 +665,15 @@ def gpu_fallback():
         fig.line(left + 186, 220, left + 186, 300, "mute", 1.5)
         fig.arrow(left + 186, 260, left + 224, 260)
         fig.box(left + 230, 234, 130, 52, fallback, "on the cpu")
-    fig.caption("The result is the same either way. Only the speed and the compressed size differ.")
+    fig.caption("The pixels you get back are the same either way. Only the speed and the compressed size differ.")
     fig.save()
 
 
 @figure
 def gpu_lanes():
-    fig = Figure("gpu_lanes", 300, "Two lanes keep the gpu busy",
-                 "Four batches over time. While one is copied, the kernels of the other run.",
-                 "With one lane the copies and kernels of four batches run one after another. With two lanes they "
+    fig = Figure("gpu_lanes", 300, "Compressing four batches with one and with two lanes",
+                 "With two lanes the gpu works on one batch while the next one is copied.",
+                 "With one lane the copies and the work on four batches run one after another. With two lanes they "
                  "overlap, which takes less time.")
     copy, kernel, scale, left = 1.0, 1.4, 62, 110
 
@@ -711,7 +709,7 @@ def gpu_lanes():
     fig.text(356, 229, "copy to the gpu", size=12)
     fig.rect(490, 217, 18, 14, fill="hot", opacity=0.75)
     fig.text(516, 229, "filters and codec", size=12)
-    fig.caption("A sketch, the lengths are not measured. Each lane needs gpu memory of its own.")
+    fig.caption("This only shows the principle, the lengths are not measured.")
     fig.save()
 
 

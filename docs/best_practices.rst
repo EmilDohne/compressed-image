@@ -43,31 +43,20 @@ Because it operates on the data as it’s being read, this method avoids the cos
 .. image:: images/flowchart_read.png
 	:width: 400
 
-For an example on how to use it look at :ref:`postprocess`
+For how to use it see :ref:`image_postprocesses`, or have a look at the example :ref:`postprocess`.
 
 consider a gpu codec for large images
 **************************************
 
-The ``*_gpu`` codecs (see :ref:`in_mem_compression`) hand the compression work to an NVIDIA gpu via nvcomp.
-They are always safe to select, with no gpu or CUDA runtime present they fall back to a cpu equivalent
-(``zstd_gpu`` to ``zstd``, ``lz4_gpu`` to ``lz4``, and so on), so your code does not need to branch.
+The ``*_gpu`` codecs hand the compression work to an NVIDIA gpu via nvcomp. They pay off if you have a discrete GPU that
+is otherwise sitting idly as gpu compression can achieve much higher compression ratios at a constant (or reduced)
+runtime cost.
 
-In python the gpu path only exists in the ``compressed-image-cu12`` and ``compressed-image-cu13`` packages.
-The plain ``compressed-image`` package is the cpu-only build and always takes the fallback (see
-:ref:`installing`).
+They are always safe to select, as a similar cpu codec is used if there is no gpu. This also means that you won't get an
+error if the gpu isn't set up correctly, so make sure to check that it is actually being used (see :ref:`gpu_fallback`).
 
-They pay off if you have a discrete GPU that is otherwise sitting idly as gpu compression can achieve much higher
-compression ratios at a constant (or reduced) runtime cost.
-
-If you want to know whether the gpu path is actually being taken rather than the fallback, query it up front
-with ``compressed::cuda::is_available()`` (or ``compressed::cuda::will_use_gpu(codec)``) in c++ or
-``compressed_image.cuda.available()`` in python.
-
-If you expected the gpu to be used but it is not, ``cuda::report()`` / ``compressed_image.cuda.report()`` prints
-whether the runtime, nvcomp or the device is missing, the versions of the driver and the runtime, and the file that
-each library was loaded from. Common causes are a second CUDA toolkit earlier on the search path and filter plugins
-that are not next to the binary. A missing filter plugin is not an error and only leads to a worse compression ratio,
-which can be checked with ``cuda.filters_available()``. See :ref:`gpu` and :ref:`gpu_queries`.
+Keep in mind that the compressed images are then stored in gpu memory. For how to set the gpu codecs up, and how to choose
+between normal and gpu memory, see :ref:`gpu`.
 
 prefer lazy channels
 *********************
@@ -76,5 +65,5 @@ Both the python and cpp api have lazy-channel support via the ``image``/``channe
 and ``full_like`` methods. These lazy channels are the best way of initializing an image if you intend to fill it in chunks
 as they are extremely cheap to initialize both in terms of speed and in terms of memory usage.
 
-Have a look at :ref:`lazy_channels` for more details on how to use them
+Have a look at :ref:`lazy_channel_doc` for more details on how to use them.
 

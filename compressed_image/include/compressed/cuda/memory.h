@@ -466,9 +466,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// The defaults were tuned on an RTX 5080 and may need further tweaking on smaller GPUs or multi-gpu setups
         struct gpu_settings
         {
-            /// Batches in flight per device, 1-4. Each holds its codec's scratch (~420 MB for zstd, less for all
-            /// others) plus about 3x its batch in device memory. With two, one batch uploads and filters while the
-            /// other's kernels run which allows for efficient overlap.
+            /// Batches in flight per device, 1-4. Each needs about 3x its batch in device memory plus the scratch memory
+            /// of its codec. When compressing with zstd, all lanes share the scratch memory (~420 MB). With two, one
+            /// batch uploads and filters while the other's kernels run which allows for efficient overlap.
             size_t lanes = 2;
             /// Input bytes per batched compress call.
             /// When unset:

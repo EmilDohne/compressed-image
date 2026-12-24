@@ -8,8 +8,8 @@ iterators (cpp)
 
 .. note::
 
-    This section only applies to the **C++ bindings**. The Python bindings do not support direct iteration. 
-    For Python usage, please refer to :ref:`read_from_file` for iterating chunks through the API.
+    This page only applies to the C++ api. For how to go through the chunks of a channel in python see
+    :ref:`working_with_channels`.
 
 iterator
 ***********

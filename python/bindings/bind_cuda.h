@@ -382,9 +382,9 @@ RTX 5080. Lower values use less VRAM but are slower.
             .def_readwrite(
                 "lanes",
                 &compressed::cuda::gpu_settings::lanes,
-                "The number of batches in flight per device, between 1 and 4. Each needs the scratch memory of its "
-                "codec "
-                "(~420 MB for zstd) and about three times its batch in device memory.")
+                "The number of batches in flight per device, between 1 and 4. Each needs about three times its batch in "
+                "device memory and the scratch memory of its codec. When compressing with zstd, all lanes share the "
+                "scratch memory (~420 MB).")
             .def_readwrite(
                 "compress_batch_bytes",
                 &compressed::cuda::gpu_settings::compress_batch_bytes,

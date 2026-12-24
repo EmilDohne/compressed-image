@@ -158,14 +158,15 @@ if (COMPRESSED_IMAGE_BUILD_BENCHMARKS)
     add_subdirectory(benchmark)
 endif ()
 
-if (COMPRESSED_IMAGE_BUILD_DOCS)
-    add_subdirectory(docs)
-endif ()
-
 if (COMPRESSED_IMAGE_BUILD_PYTHON)
     # Only include these dependencies if python bindings are to be built. Otherwise skip them.
     add_subdirectory(thirdparty/pybind11)
     add_subdirectory(thirdparty/pybind11_image_util)
     add_subdirectory(thirdparty/pybind11_json)
     add_subdirectory(python)
+endif ()
+
+# This has to come after the python bindings, which the documentation imports.
+if (COMPRESSED_IMAGE_BUILD_DOCS)
+    add_subdirectory(docs)
 endif ()
