@@ -45,6 +45,7 @@ splits them into the blocks that nvcomp compresses. The derived classes add the 
 #include "compressed/cuda/plugins/gather.h"
 #include "compressed/cuda/plugins/layers.h"
 #include "compressed/cuda/plugins/reduce.h"
+#include "compressed/detail/half.h"
 #include "compressed/enums.h"
 #include "compressed/macros.h"
 
@@ -185,9 +186,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                             return pipeline;
                         };
-                        if (std::is_same_v<T, float> && settings.f2h && cuda::filter::f2h::instance().available())
+                        if constexpr (std::is_same_v<T, float>)
                         {
-                            out[static_cast<size_t>(pipeline_variant::f2h)] = with_head(f2h);
+                            if (settings.f2h && cuda::filter::f2h::instance().available())
+                            {
+                                out[static_cast<size_t>(pipeline_variant::f2h)] = with_head(f2h);
+                            }
                         }
                         if (settings.quant && cuda::filter::zigzag::instance().available())
                         {
@@ -285,7 +289,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             data,
                             [](const float value)
                             {
-                                const float back = static_cast<float>(Imath::half(value));
+                                const float back = NAMESPACE_COMPRESSED_IMAGE::detail::half_to_float(
+                                    NAMESPACE_COMPRESSED_IMAGE::detail::float_to_half(value));
                                 return std::memcmp(&back, &value, sizeof(float)) == 0;
                             });
                     }

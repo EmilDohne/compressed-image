@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <algorithm>
 #include <bit>
 #include <compressed/blosc2/schunk.h>
@@ -11,6 +10,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 

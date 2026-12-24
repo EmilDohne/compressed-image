@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,6 +8,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 // Cross-channel prediction (plugins/cross) with every way to predict three channels from each other, for every gpu

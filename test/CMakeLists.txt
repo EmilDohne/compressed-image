@@ -8,6 +8,10 @@ target_link_libraries(compressed_image_test PRIVATE compressed_image)
 # Write a profile of the tests to results.json, see compressed/detail/scoped_timer.h. This has to be defined for all files.
 target_compile_definitions(compressed_image_test PRIVATE _COMPRESSED_PROFILE=1)
 target_link_libraries(compressed_image_test PRIVATE doctest)
+# MSVC warns about std::getenv, which some tests read their settings with.
+if (MSVC)
+   target_compile_definitions(compressed_image_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif ()
 
 include(CTest)
 # The tests read images/ from the current directory, which is copied next to the executable.

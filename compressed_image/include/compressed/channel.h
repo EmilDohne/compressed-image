@@ -2842,9 +2842,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     }
                 }
             }
-            if (device_out && !stream)
+            if constexpr (device_out)
             {
-                cuda::cuda_api::instance().stream_synchronize(copy_stream);
+                if (!stream)
+                {
+                    cuda::cuda_api::instance().stream_synchronize(copy_stream);
+                }
             }
         }
 

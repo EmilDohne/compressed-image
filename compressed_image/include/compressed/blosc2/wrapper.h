@@ -26,6 +26,7 @@ detail::compress_bytes
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <format>

@@ -34,6 +34,7 @@ choose_filter
 #include "compressed/blosc2/detail/format.h"
 #include "compressed/blosc2/kernels/predict.h"
 #include "compressed/blosc2/kernels/residual.h"
+#include "compressed/detail/half.h"
 #include "compressed/enums.h"
 #include "compressed/macros.h"
 
@@ -221,9 +222,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 float f = 0.0f;
                 if constexpr (sizeof(U) == 2)
                 {
-                    Imath::half h;
-                    h.setBits(bits);
-                    f = static_cast<float>(h);
+                    f = NAMESPACE_COMPRESSED_IMAGE::detail::half_to_float(bits);
                 }
                 else
                 {
@@ -237,7 +236,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     static_cast<float>(std::lrint(static_cast<double>(f) * N)) * (1.0f / static_cast<float>(N));
                 if constexpr (sizeof(U) == 2)
                 {
-                    return Imath::half(level).bits() == bits;
+                    return NAMESPACE_COMPRESSED_IMAGE::detail::float_to_half(level) == bits;
                 }
                 else
                 {

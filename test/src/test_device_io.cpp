@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <array>
 #include <compressed/cuda/compression.h>
 #include <compressed/image.h>
@@ -6,6 +5,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 // Compressing from and decompressing into gpu memory must give the same result as with host memory, for every gpu codec

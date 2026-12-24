@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <bit>
 #include <compressed/image.h>
 #include <compressed/ranges.h>
@@ -9,9 +8,11 @@
 #include <string>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 // ##########################################################################
 // ##########################################################################
 TEST_CASE("Read compressed file smaller than one chunk")
@@ -583,6 +584,7 @@ TEST_CASE(
                  .chunk_bytes = compressed::s_default_chunk_bytes / 2});
         });
 }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 
 // ##########################################################################
@@ -998,6 +1000,7 @@ TEST_CASE("print_statistics reports sizes in bytes")
 }
 
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 // ##########################################################################
 // ##########################################################################
 TEST_CASE("Read compressed file with postprocess and channel indices")
@@ -1047,6 +1050,7 @@ TEST_CASE("Gpu codecs work with or without a gpu")
         CHECK(lazy.get_decompressed() == std::vector<float>(64 * 64, 1.0f));
     }
 }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 
 // ##########################################################################
@@ -1078,6 +1082,7 @@ TEST_CASE("add_channel without a codec takes the image's codec and level")
 }
 
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 // ##########################################################################
 // ##########################################################################
 TEST_CASE("read takes channel names or indices, and the postprocess sees file channel indices")
@@ -1100,17 +1105,20 @@ TEST_CASE("read takes channel names or indices, and the postprocess sees file ch
     CHECK(image.channel_names() == std::vector<std::string>{"R", "A"});
     CHECK(seen == std::set<size_t>{0, 3});
 }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 
 // ##########################################################################
 // ##########################################################################
 TEST_CASE("Errors are typed: missing files, unknown subimages and names, channels that do not fit")
 {
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
     const auto images = std::filesystem::current_path() / "images";
     CHECK_THROWS_AS(compressed::image<float>::read(images / "missing.exr"), std::filesystem::filesystem_error);
     CHECK_THROWS_AS(
         compressed::image<float>::read(images / "multilayer_1920x1080.exr", {.subimage = 9}),
         std::out_of_range);
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
     const std::vector<float> data(64 * 16, 1.0f);
     const std::vector<std::span<const float>> one = {data};

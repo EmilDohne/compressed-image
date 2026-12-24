@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,6 +9,7 @@
 #include <limits>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 // Every codec and type must reproduce the pixels that OpenImageIO reads bit for bit. This runs over the images in
@@ -19,6 +19,7 @@ namespace
 {
     using test_util::bit_equal;
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
     // These are loops instead of subcases, as doctest does not support subcases of the same name for several files.
     constexpr std::array s_codecs = {
         compressed::enums::codec::blosclz,
@@ -89,6 +90,7 @@ namespace
             }
         }
     }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
     /// \brief Zeros, infinities, NaNs with different payloads, denormals and the largest values, of both signs.
     template<typename Bits>
@@ -207,6 +209,7 @@ namespace
 } // namespace
 
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 TEST_CASE("Corpus round-trip is bit-exact for every codec and type")
 {
     const char* dir = std::getenv("COMPRESSED_BENCH_IMAGES");
@@ -229,6 +232,7 @@ TEST_CASE("Corpus round-trip is bit-exact for every codec and type")
         roundtrip_file<float>(entry.path());
     }
 }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 
 TEST_CASE("GPU float pipelines preserve IEEE edge-case bit patterns" * doctest::test_suite("gpu"))

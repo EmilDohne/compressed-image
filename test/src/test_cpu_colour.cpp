@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <array>
 #include <bit>
 #include <compressed/image.h>
@@ -12,6 +11,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 

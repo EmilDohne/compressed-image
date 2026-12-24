@@ -1,7 +1,5 @@
 #pragma once
 
-#include <OpenImageIO/half.h>
-#include <OpenImageIO/imageio.h>
 #include <compressed/cuda/gpu.h>
 #include <compressed/enums.h>
 #include <compressed/image_algo.h>
@@ -15,15 +13,20 @@
 #include <type_traits>
 #include <vector>
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
+#include <OpenImageIO/imageio.h>
+#endif
+
 #include "doctest.h"
+#include "half.h"
 
 // Let doctest print Imath::half.
 namespace doctest
 {
     template<>
-    struct StringMaker<Imath_3_1::half>
+    struct StringMaker<Imath::half>
     {
-        static String convert(const Imath_3_1::half& value)
+        static String convert(const Imath::half& value)
         {
             return toString(static_cast<float>(value));
         }
@@ -43,6 +46,7 @@ namespace test_util
                (bytes == 0 || std::memcmp(std::ranges::data(a), std::ranges::data(b), bytes) == 0);
     }
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
     /// \brief Read the channels of an image with OpenImageIO.
     ///
     /// \tparam T The type to convert the pixels to.
@@ -83,6 +87,7 @@ namespace test_util
         compressed::image_algo::deinterleave(std::span<const T>(pixels), channels);
         return channels;
     }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 
     /// \brief Check that the channels of two images are equal.

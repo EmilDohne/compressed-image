@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <array>
 #include <compressed/cuda/compression.h>
 #include <compressed/image.h>
@@ -6,6 +5,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 // Reading a region must return the same pixels as cropping the whole channel, for every codec, pixel type and size of

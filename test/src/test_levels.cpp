@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <array>
 #include <compressed/cuda/compression.h>
 #include <compressed/image.h>
@@ -12,6 +11,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 // Building levels must not change the compressed channel, and reading at any scale must return the same bits with and
@@ -268,6 +268,7 @@ TEST_CASE("Level reductions are chosen from cryptomatte metadata and standard na
         CHECK(got[idx] == want[idx]);
     }
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
     const char* corpus = std::getenv("COMPRESSED_BENCH_IMAGES");
     if (!corpus)
     {
@@ -292,6 +293,7 @@ TEST_CASE("Level reductions are chosen from cryptomatte metadata and standard na
         }
         MESSAGE(file, ": ", nearest, " nearest of ", methods.size());
     }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 }
 
 TEST_CASE("Image levels (batched gpu compression and decode) equal per-channel on-the-fly reads")
@@ -528,6 +530,7 @@ TEST_CASE("Gpu levels reduce denormal floats like the host (no FMA contraction)"
     check_same_levels(eager, host);
 }
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 TEST_CASE("Gpu levels of corpus reads equal host build_levels" * doctest::test_suite("gpu"))
 {
     const char* dir = std::getenv("COMPRESSED_BENCH_IMAGES");
@@ -565,3 +568,4 @@ TEST_CASE("Gpu levels of corpus reads equal host build_levels" * doctest::test_s
         check(float{});
     }
 }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE

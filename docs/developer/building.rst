@@ -90,7 +90,7 @@ The ``compressed-image`` api comes with a couple of configurable options for ena
 - ``COMPRESSED_DETERMINE_MAIN_PROJECT``- Default ON - A utility flag that enables the use of cmake to determine if we are currently compiling as the main project, automatically enables other flags.
 - ``COMPRESSED_IMAGE_USE_VCPKG`` - Default OFF -  Whether to use vcpkg for installing non-submodule thirdparty dependencies (OpenImageIO)
 - ``COMPRESSED_IMAGE_BUILD_TESTS`` - Default OFF - Whether to build the test suite
-- ``COMPRESSED_IMAGE_BUILD_EXAMPLES``- Default OFF -  Whether to build the examples
+- ``COMPRESSED_IMAGE_BUILD_EXAMPLES``- Default OFF -  Whether to build the examples. Those that read an image from a file are left out without OpenImageIO
 - ``COMPRESSED_IMAGE_BUILD_PYTHON`` - Default OFF -  Whether to build the python bindings
 - ``COMPRESSED_IMAGE_BUILD_DOCS`` - Default OFF -  Whether to build the documentation locally, requires the python bindings.
 - ``COMPRESSED_IMAGE_BUILD_BENCHMARKS`` - Default OFF -  Whether to build the benchmarks

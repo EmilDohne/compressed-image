@@ -19,7 +19,7 @@ target_compile_definitions(compressed_image INTERFACE
         COMPRESSED_IMAGE_GPU_VARIANT="${COMPRESSED_IMAGE_GPU_VARIANT}"
 )
 
-# Converting between half and float needs Imath, which OpenImageIO's config finds.
+# The half type of the images is Imath::half, which OpenImageIO's config finds.
 if (TARGET Imath::Imath)
     target_link_libraries(compressed_image INTERFACE Imath::Imath)
 endif ()

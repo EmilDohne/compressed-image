@@ -1,4 +1,3 @@
-#include <OpenImageIO/half.h>
 #include <array>
 #include <compressed/cuda/compression.h>
 #include <compressed/image.h>
@@ -7,6 +6,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "half.h"
 #include "util.h"
 
 // Tiled channels (params::tile_width and tile_height) must return the original pixels for every way to create and read
@@ -326,6 +326,7 @@ TEST_CASE("Lazy tiled channels, set_chunk / get_chunk of tiles, clone, moves and
 }
 
 
+#ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 TEST_CASE("Tiled reads of scanline and tiled files, and writing a tiled image")
 {
     const auto images = std::filesystem::current_path() / "images";
@@ -377,6 +378,7 @@ TEST_CASE("Tiled reads of scanline and tiled files, and writing a tiled image")
     }
     std::filesystem::remove(out);
 }
+#endif // COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 
 TEST_CASE("Invalid tile sizes and mismatched tiles are rejected")
