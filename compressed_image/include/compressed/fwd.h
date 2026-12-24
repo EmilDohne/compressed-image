@@ -1,12 +1,16 @@
+/*
+Forward declarations of the types of the library.
+*/
+
 #pragma once
 
-#include "macros.h"
 #include "constants.h"
+#include "macros.h"
 
 namespace NAMESPACE_COMPRESSED_IMAGE
 {
 
-	template <typename T>
-	struct image;
+    template<typename T>
+    struct image;
 
-} // NAMESPACE_COMPRESSED_IMAGE
+} // namespace NAMESPACE_COMPRESSED_IMAGE

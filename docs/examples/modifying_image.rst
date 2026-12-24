@@ -1,28 +1,20 @@
 ..
   Copyright Contributors to the compressed-image project.
 
-
 .. _modifying_image:
 
-example: `Modify image structure`
-====================================
+adding and removing channels
+#############################
 
+Add a channel to an image, remove one and take one out to use it on its own. For an explanation see
+:ref:`working_with_images`.
 
-.. tab:: C++
-	
-	Relevant documentation links:
+.. tab:: c++
 
-	- :cpp:struct:`compressed::image` 
+    .. literalinclude:: ../../examples/modifying_image/main.cpp
+        :language: cpp
 
-	.. literalinclude:: ../../examples/modifying_image/main.cpp
-	   :language: cpp
+.. tab:: python
 
-.. tab:: Python
-
-	Relevant documentation links:
-
-	- :class:`compressed_image.Image`
-	
-
-	.. literalinclude:: ../../examples/modifying_image/main.py
-	   :language: python
+    .. literalinclude:: ../../examples/modifying_image/main.py
+        :language: python

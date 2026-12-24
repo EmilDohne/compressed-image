@@ -1,29 +1,36 @@
-//
-// Basic instrumentation profiler by Cherno to be used for chrome://tracing
+/*
+Basic instrumentation profiler by Cherno to be used for chrome://tracing. This does nothing unless _COMPRESSED_PROFILE
+is defined.
 
-// Usage: include this header file somewhere in your code (eg. precompiled header), and then use like:
-//
-// Instrumentor::Get().BeginSession("Session Name");        // Begin session 
-// {
-//     PROFILE_FUNCTION();   // Place code like this in scopes you'd like to include in profiling
-//     // Code
-// }
-// Instrumentor::Get().EndSession();                        // End Session
+instrumentor::get().begin_session("Session Name");
+{
+    // Place this in the scopes you'd like to include in the profile.
+    _COMPRESSED_PROFILE_FUNCTION();
+}
+instrumentor::get().end_session();
+*/
+
 #pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
 
 #include "compressed/macros.h"
 
-#include <string>
-#include <chrono>
-#include <algorithm>
-#include <fstream>
-
-#include <mutex>
-#include <thread>
-
 #ifdef _COMPRESSED_PROFILE
-#define _COMPRESSED_PROFILE_SCOPE(name) NAMESPACE_COMPRESSED_IMAGE::detail::InstrumentationTimer timer##__LINE__(name)
-#define _COMPRESSED_PROFILE_FUNCTION()  NAMESPACE_COMPRESSED_IMAGE::detail::InstrumentationTimer timer##__FUNCTION__##__LINE__(__FUNCTION__)
+#define CONCAT_2_IMPL(x, y) x##y
+#define CONCAT_2(x, y) CONCAT_2_IMPL(x, y)
+
+#define _COMPRESSED_PROFILE_SCOPE(name)                                                                                \
+    NAMESPACE_COMPRESSED_IMAGE::detail::instrumentation_timer CONCAT_2(timer, __LINE__)(name)
+#define _COMPRESSED_PROFILE_FUNCTION()                                                                                 \
+    NAMESPACE_COMPRESSED_IMAGE::detail::instrumentation_timer CONCAT_2(timer, __LINE__)(__FUNCTION__)
 #else
 #define _COMPRESSED_PROFILE_SCOPE(name)
 #define _COMPRESSED_PROFILE_FUNCTION()
@@ -31,125 +38,125 @@
 
 namespace NAMESPACE_COMPRESSED_IMAGE
 {
-
     namespace detail
     {
-
-        struct ProfileResult
+        /// \brief The time a scope took in microseconds.
+        struct profile_result
         {
-            std::string Name;
-            long long Start, End;
-            uint32_t ThreadID;
+            std::string name;
+            long long start = 0;
+            long long end = 0;
+            uint32_t thread_id = 0;
         };
 
-        struct InstrumentationSession
+        /// \brief Writes the results of a session to a file.
+        class instrumentor
         {
-            std::string Name;
-        };
-
-        class Instrumentor
-        {
-        private:
-            InstrumentationSession* m_CurrentSession;
-            std::ofstream m_OutputStream;
-            int m_ProfileCount;
-            std::mutex m_lock;
         public:
-            Instrumentor()
-                : m_CurrentSession(nullptr), m_ProfileCount(0)
+            /// Start writing to `filepath`. All results until the end of the session are included.
+            void begin_session(const std::string& filepath = "results.json")
             {
+                m_output_stream.open(filepath);
+                this->write_header();
             }
 
-            void BeginSession(const std::string& name, const std::string& filepath = "results.json")
+            void end_session()
             {
-                m_OutputStream.open(filepath);
-                WriteHeader();
-                m_CurrentSession = new InstrumentationSession{ name };
+                this->write_footer();
+                m_output_stream.close();
+                m_profile_count = 0;
             }
 
-            void EndSession()
+            void write_profile(const profile_result& result)
             {
-                WriteFooter();
-                m_OutputStream.close();
-                delete m_CurrentSession;
-                m_CurrentSession = nullptr;
-                m_ProfileCount = 0;
-            }
+                std::lock_guard<std::mutex> lock(m_mutex);
 
-            void WriteProfile(const ProfileResult& result)
-            {
-                std::lock_guard<std::mutex> lock(m_lock);
+                if (m_profile_count++ > 0)
+                {
+                    m_output_stream << ",";
+                }
 
-                if (m_ProfileCount++ > 0)
-                    m_OutputStream << ",";
-
-                std::string name = result.Name;
+                std::string name = result.name;
                 std::replace(name.begin(), name.end(), '"', '\'');
 
-                m_OutputStream << "{";
-                m_OutputStream << "\"cat\":\"function\",";
-                m_OutputStream << "\"dur\":" << (result.End - result.Start) << ',';
-                m_OutputStream << "\"name\":\"" << name << "\",";
-                m_OutputStream << "\"ph\":\"X\",";
-                m_OutputStream << "\"pid\":0,";
-                m_OutputStream << "\"tid\":" << result.ThreadID << ",";
-                m_OutputStream << "\"ts\":" << result.Start;
-                m_OutputStream << "}";
+                m_output_stream << "{";
+                m_output_stream << "\"cat\":\"function\",";
+                m_output_stream << "\"dur\":" << (result.end - result.start) << ',';
+                m_output_stream << "\"name\":\"" << name << "\",";
+                m_output_stream << "\"ph\":\"X\",";
+                m_output_stream << "\"pid\":0,";
+                m_output_stream << "\"tid\":" << result.thread_id << ",";
+                m_output_stream << "\"ts\":" << result.start;
+                m_output_stream << "}";
 
-                m_OutputStream.flush();
+                m_output_stream.flush();
             }
 
-            void WriteHeader()
+            static instrumentor& get()
             {
-                m_OutputStream << "{\"otherData\": {},\"traceEvents\":[";
-                m_OutputStream.flush();
-            }
-
-            void WriteFooter()
-            {
-                m_OutputStream << "]}";
-                m_OutputStream.flush();
-            }
-
-            static Instrumentor& Get()
-            {
-                static Instrumentor instance;
+                static instrumentor instance;
                 return instance;
             }
+
+        private:
+            void write_header()
+            {
+                m_output_stream << "{\"otherData\": {},\"traceEvents\":[";
+                m_output_stream.flush();
+            }
+
+            void write_footer()
+            {
+                m_output_stream << "]}";
+                m_output_stream.flush();
+            }
+
+            std::ofstream m_output_stream;
+            int m_profile_count = 0;
+            std::mutex m_mutex;
         };
 
-        class InstrumentationTimer
+        /// \brief Measures the time until it is destroyed.
+        class instrumentation_timer
         {
         public:
-            InstrumentationTimer(const char* name)
-                : m_Name(name), m_Stopped(false)
+            explicit instrumentation_timer(const char* name)
+                : m_name(name)
+                , m_start(std::chrono::high_resolution_clock::now())
             {
-                m_StartTimepoint = std::chrono::high_resolution_clock::now();
             }
 
-            ~InstrumentationTimer()
+            ~instrumentation_timer()
             {
-                if (!m_Stopped)
-                    Stop();
+                if (!m_stopped)
+                {
+                    this->stop();
+                }
             }
 
-            void Stop()
+            instrumentation_timer(const instrumentation_timer&) = delete;
+            instrumentation_timer& operator=(const instrumentation_timer&) = delete;
+
+            /// Write the result before the timer is destroyed.
+            void stop()
             {
-                auto endTimepoint = std::chrono::high_resolution_clock::now();
+                const auto end = std::chrono::high_resolution_clock::now();
+                const auto microseconds = [](const auto time)
+                { return std::chrono::time_point_cast<std::chrono::microseconds>(time).time_since_epoch().count(); };
 
-                long long start = std::chrono::time_point_cast<std::chrono::microseconds>(m_StartTimepoint).time_since_epoch().count();
-                long long end = std::chrono::time_point_cast<std::chrono::microseconds>(endTimepoint).time_since_epoch().count();
+                instrumentor::get().write_profile(
+                    {.name = m_name,
+                     .start = microseconds(m_start),
+                     .end = microseconds(end),
+                     .thread_id = static_cast<uint32_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()))});
 
-                uint32_t threadID = static_cast<uint32_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-                Instrumentor::Get().WriteProfile({ m_Name, start, end, threadID });
-
-                m_Stopped = true;
+                m_stopped = true;
             }
+
         private:
-            const std::string m_Name{};
-            std::chrono::time_point<std::chrono::high_resolution_clock> m_StartTimepoint;
-            bool m_Stopped = false;
+            std::string m_name;
+            std::chrono::time_point<std::chrono::high_resolution_clock> m_start;
+            bool m_stopped = false;
         };
-
-    } // detail
-} // NAMESPACE_COMPRESSED_IMAGE
+    } // namespace detail
+} // namespace NAMESPACE_COMPRESSED_IMAGE

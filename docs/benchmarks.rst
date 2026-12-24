@@ -18,9 +18,9 @@ automatically instantiate.
 Each of the benchmarks were repeated 5 times and verified on two different machines, for the benchmarks you can see below 
 the following machine was used:
 
-CPU: AMD Ryzen 9950x
+CPU: AMD Ryzen 9 5950X
 
-RAM: 96GB DDR4 3200MHz
+RAM: 96GB DDR4
 
 Drive: Samsung 980 1TB NVMe
 
@@ -57,7 +57,7 @@ Where's the catch?
 
 This all sounds great! But where's the catch? 
 
-While read (and in the future write) performance is largely similar as it is memory-bound rather than cpu-bound, modifying
+While read and write performance is largely similar as it is memory-bound rather than cpu-bound, modifying
 the images later does invoke the cost of de- and re-compressing the data which you would not have to pay if you had the same
 data in memory as an uncompressed buffer.
 
@@ -76,16 +76,11 @@ What can we do?
 *******************
 
 There are some ways to mitigate these limitations in modification speed when using the ``compressed-image`` library.
-Most prominently, the cpp ``compressed::image::read`` functions have overloads taking a function callback that can be 
-used to perform operations on the image between the read and compression stage.
+Most prominently, the ``read`` functions take a ``postprocess`` callback that can be used to
+perform operations on the image between the read and compression stage.
 
 This is significantly more performant than first reading the image, and then modifying and should be the go to method
 when you know ahead of time what operations you want to perform on an image/channels. An example of this would be
 **color space conversions**.
 
-For more information, please refer to: :ref:`compressed_image`.
-
-.. note:: 
-
-	These callbacks will also come to the python api as well as the write functions in future releases.
-
+For more information, please refer to: :ref:`image_postprocesses`.

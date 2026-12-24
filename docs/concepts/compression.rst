@@ -6,58 +6,104 @@
 in-memory compression
 #######################
 
-The ``compressed-image`` project uses lossless in-memory compression to make handling large amounts of data more manageable
-both in memory-constrained environments and also in systems with abundant memory.
+The ``compressed-image`` project uses lossless in-memory compression to make handling large amounts of data more
+manageable both in memory-constrained environments and also in systems with abundant memory.
 
 It does this by using fast, lossless compression codecs to achieve moderate compression ratios while not compromising on
-performance. In some cases even outperforming uncompressed operations due to limiting memory allocation (see :ref:`benchmarks`
-for more information).
+performance. In some cases it even outperforms uncompressed operations, as less memory has to be allocated (see
+:ref:`benchmarks` for more information).
 
-The compressed data is stored as a 3-dimensional ndarray that descends as follows
+This page explains how an image is stored and which codecs there are. For the options you can set when compressing an
+image see :ref:`compression_options`, and for what happens to the pixels before they get to the codec see
+:ref:`filters`.
 
-- channel
-- chunk
-- block
+Channels, chunks and blocks
+****************************
 
-where a ``block`` is the unit being compressed, this is typically quite small, by default set to 32KB. A ``chunk`` is the
-highest level that is transparent to the user, this is the container that you as a user would set. While a channel contains
-all the ``chunks`` for a single channel.
+An image is split up in three steps:
 
-This compression/decompression logic is handled by `c-blosc2 <https://github.com/Blosc/c-blosc2>`_.
+- Each **channel** is stored on its own
+- A channel consists of one or more **chunks**, by default 16 MB in size for the cpu codecs and 1 MB for most gpu
+  codecs. These are what you read and modify, and only the chunks you need are decompressed.
+- A chunk consists of multiple **blocks**, by default 16 to 128 KB in size. These are what is actually compressed, and
+  allow for a chunk to be compressed by multiple threads at once. They are an implementation detail, so you can't access
+  them.
 
+.. raw:: html
+    :file: ../images/diagrams/layout.svg
+
+A chunk holds a number of whole scanlines, so the size you choose is rounded down to the next full scanline. On an image
+this looks like this:
+
+.. image:: ../images/chunked_image.jpg
+    :alt: Illustration of an image that is split into chunks of whole scanlines.
+
+This means that if you want to access a vertical slice of an image, you have to decompress all of its chunks. If you do
+this a lot you can store the image in :ref:`tiles <tiles>` instead.
+
+Choosing the sizes
+===================
+
+Typically, you will not have to change the chunk or block size, as the defaults of each codec have been tweaked to work
+well across a variety of images. You can look these up with ``get_codec_defaults``. If you do want to change them, keep
+the following in mind:
+
+- If you mostly read small parts of an image, smaller chunks mean that less has to be decompressed
+- For the cpu codecs a block should roughly fit into the L1 or L2 cache of your cpu
+
+As always, measure and don't rely on intuition!
 
 Compression codecs
 *******************
 
-The ``compressed-image`` api currently exposes the following compression codecs (with more to potentially follow in the 
-future):
+The ``compressed-image`` api exposes the following compression codecs. If you are not sure which one to use, have a look
+at :ref:`choosing_a_codec`.
 
-- ``blosclz``
-	- Custom flavor of lz (Lempel-Ziv) based on FastLZ.
-- ``lz4`` 
-	- LZ4 is a compression algorithm optimized for encoding/decoding speed with moderate compression ratios. This is the
-	  default used by the ``compressed-image`` api (but that is user configurable)
-- ``lz4hc``
-	- This compression codec is an extension of ``lz4`` trying to squeeze more compression out of the data at a lower compression
-	  speed but matching ``lz4`` in decompression speed.
-- ``zstd``
-	- Unlike the other codecs mentioned here, zstd optimizes for compression ratio, trading off speed. This should be used
-	  when in a heavily memory-constrained environment where performance is less important. You can expect
-	  ~5-10x compression ratios at low-moderate compression/decompression speed.
+cpu codecs
+===========
 
-Blocks and Chunks
-*******************
+``blosclz``
+    Custom flavor of lz (Lempel-Ziv) based on FastLZ.
 
-While going through the ``compressed::image`` and ``compressed::channel`` methods you will often see a mention of **blocks** 
-and **chunks**.
+``lz4``
+    LZ4 is a compression algorithm optimized for encoding/decoding speed with moderate compression ratios. This is
+    the default used by the ``compressed-image`` api (but that is user configurable)
 
-As hinted above, these are small sub-buffers in the larger compressed channel. Only the chunks are exposed while the blocks
-are an internal implementation detail allowing for parallelization over blocks within chunks.
+``lz4hc``
+    This compression codec is an extension of ``lz4`` trying to squeeze more compression out of the data at a lower
+    compression speed but matching ``lz4`` in decompression speed.
 
-Typically, you will not have to tweak either the block or chunk size as it has been tweaked to work well across a variety 
-of images. But as always, measure, don't rely on intuition!
+``zstd``
+    Unlike the other codecs mentioned here, zstd optimizes for compression ratio, trading off speed. This should be
+    used when in a heavily memory-constrained environment where performance is less important. You can expect ~5-10x
+    compression ratios at low-moderate compression/decompression speed, or more for images with large empty areas.
 
-Lossy Compression
+gpu codecs
+===========
+
+These need an NVIDIA gpu, but are always safe to select as a similar cpu codec is used if there is none. See :ref:`gpu`
+for when they are worth using and how to set them up.
+
+``lz4_gpu``
+    GPU variant of ``lz4``, higher throughput than the cpu implementation.
+
+``snappy_gpu``
+    GPU variant of ``snappy``, fast with moderate compression ratios.
+
+``zstd_gpu``
+    GPU variant of ``zstd``, higher throughput than the cpu implementation.
+
+``deflate_gpu``
+    GPU variant of deflate.
+
+``gdeflate_gpu``
+    A bit-swizzled variant of deflate, optimized for gpu throughput.
+
+``cascaded_gpu``
+    A scheme built from several simple ones (run-length encoding, bitpacking and delta). Strong on
+    piecewise-constant data such as id or mask channels.
+
+Lossy compression
 *******************
 
 The ``compressed-image`` api does not currently support lossy compression as the goal is to provide a 1-to-1 interface 

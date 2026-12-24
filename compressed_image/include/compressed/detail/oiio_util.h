@@ -1,47 +1,91 @@
+/*
+Helpers for OpenImageIO.
+
+This header file includes the following:
+
+open_input, utf8_path
+    Open an image file.
+
+get_contiguous_channels
+    Finds the channels that can be read together.
+
+param_value::to_json, param_value::from_json
+    Convert the metadata of an image from and to json.
+*/
+
 #pragma once
 
-#include <vector>
-#include <string>
-#include <unordered_map>
 #include <algorithm>
+#include <filesystem>
+#include <format>
 #include <memory>
-#include <stdexcept>
-#include <vector>
 #include <ranges>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+#include <vector>
 
 
 #ifdef COMPRESSED_IMAGE_OIIO_AVAILABLE
 
 #include <OpenImageIO/imageio.h>
 
-#include "scoped_timer.h"
 #include "compressed/json_alias.h"
+#include "scoped_timer.h"
 
 namespace NAMESPACE_COMPRESSED_IMAGE
 {
-
     namespace detail
     {
+        /// Convert a path to the UTF-8 string OpenImageIO expects. On Windows `path::string()` returns a different
+        /// encoding.
+        inline std::string utf8_path(const std::filesystem::path& path)
+        {
+            const auto utf8 = path.u8string();
+            return std::string(utf8.begin(), utf8.end());
+        }
+
+        /// Open `filepath` for reading with OpenImageIO.
+        ///
+        /// \throws std::filesystem::filesystem_error if it does not exist.
+        /// \throws std::runtime_error if OpenImageIO cannot open it.
+        inline std::unique_ptr<OIIO::ImageInput> open_input(const std::filesystem::path& filepath)
+        {
+            if (!std::filesystem::exists(filepath))
+            {
+                throw std::filesystem::filesystem_error(
+                    "The image file does not exist",
+                    filepath,
+                    std::make_error_code(std::errc::no_such_file_or_directory));
+            }
+            auto input_ptr = OIIO::ImageInput::open(utf8_path(filepath));
+            if (!input_ptr)
+            {
+                throw std::runtime_error(std::format("Unable to open '{}': {}", utf8_path(filepath), OIIO::geterror()));
+            }
+            return input_ptr;
+        }
 
         /// \brief Create a mapping of contiguous begin-end pairs from the passed channel names
-        /// 
+        ///
         /// Takes the input channel names and constructs a list of (sorted) pairs for the begin and end channel ranges.
         /// So if we pass 'R', 'B' and 'A' in a rgba image we would get the following
-        /// 
+        ///
         /// { {0 - 1}, {2 - 4} }
-        /// 
-        /// which describe the channels 1, 2 and 3. 
-        /// 
+        ///
+        /// which describe the channels 1, 2 and 3.
+        ///
         /// This function assumes that the subimage is set appropriately on the image before the call to this function!
-        /// 
+        ///
         /// \param input_ptr The image to query
-        /// \param channelnames The channelnames to construct pairings for, invalid channelnames throw a std::out_of_range
-        /// 
+        /// \param channelnames The channelnames to construct pairings for, invalid channelnames throw a
+        /// std::out_of_range
+        ///
         /// \return A mapping of begin-end pairs for the channels
-        inline std::vector<std::pair<int, int>>get_contiguous_channels(
+        inline std::vector<std::pair<int, int>> get_contiguous_channels(
             const std::unique_ptr<OIIO::ImageInput>& input_ptr,
-            std::vector<std::string> channelnames
-        )
+            const std::vector<std::string> channelnames)
         {
             std::unordered_map<std::string, int> map_name_to_index;
             for (auto index : std::views::iota(0, static_cast<int>(input_ptr->spec().channelnames.size())))
@@ -57,7 +101,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
             // Sort them to ensure we can map them correctly.
-            std::sort(indices.begin(), indices.end());
+            std::ranges::sort(indices);
 
             std::vector<std::pair<int, int>> result;
             if (indices.empty())
@@ -83,21 +127,22 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
 
 
-
         // Utilities related to OIIO ParamValue (the internal metadata type) helping us convert them into json-able
         // types
         namespace param_value
         {
-
-            /// \brief JSON-like types that we can store 
-            enum class _JSONType
+            /// \brief JSON-like types that we can store
+            enum class json_type
             {
-                _int,
-                _float,
-                _string
+                integer,
+                floating_point,
+                string
             };
 
-            inline _JSONType to_json_type(OIIO::ParamValue pvalue)
+            /// The json type of a metadata value.
+            ///
+            /// \throws std::invalid_argument if there is none.
+            inline json_type to_json_type(const OIIO::ParamValue& pvalue)
             {
                 _COMPRESSED_PROFILE_FUNCTION();
                 auto type = pvalue.type();
@@ -105,39 +150,33 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 if (type == OIIO::TypeDesc::STRING || type == OIIO::TypeDesc::USTRINGHASH)
                 {
-                    return _JSONType::_string;
+                    return json_type::string;
                 }
                 else if (
-                    type == OIIO::TypeDesc::UINT8 ||
-                    type == OIIO::TypeDesc::INT8 ||
-                    type == OIIO::TypeDesc::UINT16 ||
-                    type == OIIO::TypeDesc::INT16 ||
-                    type == OIIO::TypeDesc::UINT32 ||
-                    type == OIIO::TypeDesc::INT32 ||
-                    type == OIIO::TypeDesc::UINT64 ||
-                    type == OIIO::TypeDesc::INT64
-                    )
+                    type == OIIO::TypeDesc::UINT8 || type == OIIO::TypeDesc::INT8 || type == OIIO::TypeDesc::UINT16 ||
+                    type == OIIO::TypeDesc::INT16 || type == OIIO::TypeDesc::UINT32 || type == OIIO::TypeDesc::INT32 ||
+                    type == OIIO::TypeDesc::UINT64 || type == OIIO::TypeDesc::INT64)
                 {
-                    return _JSONType::_int;
+                    return json_type::integer;
                 }
-                else if (type == OIIO::TypeDesc::HALF || type == OIIO::TypeDesc::FLOAT || type == OIIO::TypeDesc::DOUBLE)
+                else if (
+                    type == OIIO::TypeDesc::HALF || type == OIIO::TypeDesc::FLOAT || type == OIIO::TypeDesc::DOUBLE)
                 {
-                    return _JSONType::_float;
+                    return json_type::floating_point;
                 }
 
                 throw std::invalid_argument(
-                    std::format(
-                        "Unknown json type for param value: {}", pvalue.name().string()
-                    )
-                );
+                    std::format("Unknown json type for param value: {}", pvalue.name().string()));
             }
 
+            /// Whether a metadata value holds more than one element.
             inline bool is_array(const OIIO::ParamValue& pvalue)
             {
                 return pvalue.nvalues() > 1;
             }
 
-            template <typename T>
+            /// Get a metadata value as the type T.
+            template<typename T>
                 requires std::is_same_v<T, std::string> || std::is_same_v<T, int> || std::is_same_v<T, float>
             T decode(const OIIO::ParamValue& pvalue)
             {
@@ -157,7 +196,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
 
-            template <typename T>
+            /// Get all elements of a metadata value as the type T.
+            template<typename T>
                 requires std::is_same_v<T, std::string> || std::is_same_v<T, int> || std::is_same_v<T, float>
             std::vector<T> decode_array(const OIIO::ParamValue& pvalue)
             {
@@ -182,6 +222,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
 
+            /// Convert the metadata of an image to json. Values without an equivalent are skipped.
             inline json_ordered to_json(const OIIO::ParamValueList& list)
             {
                 _COMPRESSED_PROFILE_FUNCTION();
@@ -190,10 +231,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 for (const auto& pvalue : list)
                 {
                     const auto& name = pvalue.name().string();
-                    _JSONType json_type = _JSONType::_string;
+                    auto type = json_type::string;
                     try
                     {
-                        json_type = param_value::to_json_type(pvalue);
+                        type = param_value::to_json_type(pvalue);
                     }
                     catch ([[maybe_unused]] const std::invalid_argument& e)
                     {
@@ -202,7 +243,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     auto is_p_array = param_value::is_array(pvalue);
 
 
-                    if (json_type == _JSONType::_string)
+                    if (type == json_type::string)
                     {
                         if (is_p_array)
                         {
@@ -213,7 +254,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             out[name] = param_value::decode<std::string>(pvalue);
                         }
                     }
-                    else if (json_type == _JSONType::_int)
+                    else if (type == json_type::integer)
                     {
                         if (is_p_array)
                         {
@@ -224,7 +265,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             out[name] = param_value::decode<int>(pvalue);
                         }
                     }
-                    else if (json_type == _JSONType::_float)
+                    else if (type == json_type::floating_point)
                     {
                         if (is_p_array)
                         {
@@ -239,11 +280,43 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 return out;
             }
-        }
 
-    } // detail
+            /// \brief Add json metadata to an OIIO ImageSpec.
+            ///
+            /// \note This only adds strings, integers and floating point values. Arrays and nested objects are skipped,
+            ///       so this is not a full inverse of `to_json`.
+            ///
+            /// \param spec     The spec to attach the attributes to.
+            /// \param metadata The json metadata to encode.
+            inline void from_json(OIIO::ImageSpec& spec, const json_ordered& metadata)
+            {
+                _COMPRESSED_PROFILE_FUNCTION();
+                if (!metadata.is_object())
+                {
+                    return;
+                }
 
+                for (auto it = metadata.begin(); it != metadata.end(); ++it)
+                {
+                    const std::string& name = it.key();
+                    const auto& value = it.value();
 
-} // NAMESPACE_COMPRESSED_IMAGE
+                    if (value.is_string())
+                    {
+                        spec.attribute(name, value.get<std::string>());
+                    }
+                    else if (value.is_number_integer() || value.is_number_unsigned())
+                    {
+                        spec.attribute(name, value.get<int>());
+                    }
+                    else if (value.is_number_float())
+                    {
+                        spec.attribute(name, static_cast<float>(value.get<double>()));
+                    }
+                }
+            }
+        } // namespace param_value
+    } // namespace detail
+} // namespace NAMESPACE_COMPRESSED_IMAGE
 
 #endif // COMPRESSED_IMAGE_OIIO_AVAILABLE

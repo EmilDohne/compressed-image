@@ -1,0 +1,110 @@
+/* The headings of member groups (\name in doxygen). The `dd p.rubric` rule of furo
+ * makes these small and uppercase, so restore them to section headings. */
+.breathe-sectiondef > p.breathe-sectiondef-title.rubric {
+    margin: 2rem 0 0.9rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--color-background-border);
+    font-size: 1.05em;
+    font-weight: 700;
+    line-height: 1.25;
+    text-transform: none;
+    color: var(--color-content-foreground);
+}
+
+/* The first group comes directly after the description, so it needs less space. */
+.breathe-sectiondef:first-of-type > p.breathe-sectiondef-title.rubric {
+    margin-top: 0.75rem;
+}
+
+/* The diagrams (docs/diagrams). They are part of the page, so they follow its theme rather than that of the system. */
+svg.diagram {
+    display: block;
+    width: 100%;
+    max-width: 800px;
+    height: auto;
+    margin: 1.5rem 0;
+}
+
+svg.diagram .d-bg {
+    fill: var(--color-background-primary);
+}
+
+body[data-theme="light"] svg.diagram .d-ink {
+    fill: #0b0b0b;
+}
+
+body[data-theme="light"] svg.diagram .d-s-ink {
+    stroke: #0b0b0b;
+}
+
+body[data-theme="light"] svg.diagram .d-mute {
+    fill: #52514e;
+}
+
+body[data-theme="light"] svg.diagram .d-s-mute {
+    stroke: #52514e;
+}
+
+body[data-theme="light"] svg.diagram .d-line {
+    fill: #e7e6e2;
+}
+
+body[data-theme="light"] svg.diagram .d-s-line {
+    stroke: #e7e6e2;
+}
+
+body[data-theme="light"] svg.diagram .d-hot {
+    fill: #2a78d6;
+}
+
+body[data-theme="light"] svg.diagram .d-s-hot {
+    stroke: #2a78d6;
+}
+
+body[data-theme="light"] svg.diagram .d-bar {
+    fill: #aaa69a;
+}
+
+body[data-theme="light"] svg.diagram .d-s-bar {
+    stroke: #aaa69a;
+}
+
+body[data-theme="dark"] svg.diagram .d-ink {
+    fill: #e8e6e3;
+}
+
+body[data-theme="dark"] svg.diagram .d-s-ink {
+    stroke: #e8e6e3;
+}
+
+body[data-theme="dark"] svg.diagram .d-mute {
+    fill: #a8a49d;
+}
+
+body[data-theme="dark"] svg.diagram .d-s-mute {
+    stroke: #a8a49d;
+}
+
+body[data-theme="dark"] svg.diagram .d-line {
+    fill: #343230;
+}
+
+body[data-theme="dark"] svg.diagram .d-s-line {
+    stroke: #343230;
+}
+
+body[data-theme="dark"] svg.diagram .d-hot {
+    fill: #3987e5;
+}
+
+body[data-theme="dark"] svg.diagram .d-s-hot {
+    stroke: #3987e5;
+}
+
+body[data-theme="dark"] svg.diagram .d-bar {
+    fill: #6f6a61;
+}
+
+body[data-theme="dark"] svg.diagram .d-s-bar {
+    stroke: #6f6a61;
+}

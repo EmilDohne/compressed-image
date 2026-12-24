@@ -1,9 +1,10 @@
 #pragma once
 
-#include <OpenImageIO/imageio.h>
 #include <Imath/half.h>
-
+#include <OpenImageIO/imageio.h>
+#include <format>
 #include <pybind11/numpy.h>
+#include <stdexcept>
 
 
 namespace py = pybind11;
@@ -11,7 +12,10 @@ namespace py = pybind11;
 namespace compressed_py
 {
 
-    py::dtype from_type_desc(OIIO::TypeDesc desc)
+    /// \brief The numpy dtype of an OpenImageIO type.
+    ///
+    /// \throws std::runtime_error if the type is not supported.
+    inline py::dtype from_type_desc(OIIO::TypeDesc desc)
     {
         if (desc.basetype == OIIO::TypeDesc::UINT8)
         {
@@ -49,13 +53,11 @@ namespace compressed_py
         {
             return py::dtype::of<double>();
         }
-        
+
         throw std::runtime_error(
             std::format(
                 "Unhandled OpenImageIO typedesc '{}' encountered while converting to python dtype",
-                desc.c_str()
-            )
-        );
+                desc.c_str()));
     }
 
-} // compressed_py
+} // namespace compressed_py

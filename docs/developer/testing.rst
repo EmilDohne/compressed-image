@@ -14,8 +14,8 @@ as a build flag via ``COMPRESSED_IMAGE_BUILD_TESTS``:
 
 ``cmake --build build``
 
-This however assumes that a system version of OpenImageIO is present, to automatically build it as part of the configure 
-step you may enable the ``COMPRESSED_IMAGE_USE_VCPKG`` flag
+The tests that read or write files need OpenImageIO and are left out if CMake can't find it. To automatically build it as
+part of the configure step you may enable the ``COMPRESSED_IMAGE_USE_VCPKG`` flag
 
 ``cmake -DCOMPRESSED_IMAGE_BUILD_TESTS=ON -DCOMPRESSED_IMAGE_USE_VCPKG=ON -B build -S .``
 

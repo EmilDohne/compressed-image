@@ -1,0 +1,44 @@
+# Memory that is deliberately never freed. Patterns are globs so they match mangled and demangled names.
+# These all stem from thirdparty libraries and would otherwise pollute or fail the valgrind passes.
+
+# The blosc2 thread pool is never destroyed (compressed/blosc2/wrapper.h, parallel_jobs): its threads are never
+# joined, so the pool, its queue and the threads' TLS are still allocated at exit.
+{
+   blosc2_pool_is_never_destroyed
+   Memcheck:Leak
+   match-leak-kinds: reachable,possible
+   ...
+   fun:*parallel_jobs*
+}
+
+# OpenImageIO interns every ustring in a process-wide table that is never freed.
+{
+   oiio_ustring_table_is_never_freed
+   Memcheck:Leak
+   match-leak-kinds: reachable
+   ...
+   fun:*ustring*make_unique*
+}
+
+# OpenImageIO converts a whole tile buffer when it reads a tiled file into another type (here float -> half in
+# test_util::read_oiio): OpenEXR leaves the padding of edge tiles, outside the data window, uninitialised. The padding
+# is never copied out. Leading `...`: in a Debug build Imath's float -> half conversion is a frame of its own above
+# convert_type.
+{
+   oiio_read_tile_converts_uninitialised_edge_tile_padding
+   Memcheck:Cond
+   ...
+   fun:*convert_type*
+   ...
+   fun:*read_tile*
+}
+
+# TBB (the libstdc++ backend of std::execution::par) keeps its global scheduler and worker threads alive until the
+# process exits, so their allocations show as possibly lost.
+{
+   tbb_global_scheduler_lives_until_exit
+   Memcheck:Leak
+   match-leak-kinds: possible,reachable
+   ...
+   fun:*tbb*detail*r1*
+}

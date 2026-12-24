@@ -1,6 +1,6 @@
-breathe==4.35.0
-sphinx==7.2.6
-furo==2023.9.10
-sphinx-inline-tabs==2023.4.21
-numpydoc==1.6.0
+breathe==4.36.0
+sphinx==9.1.0
+furo==2025.12.19
+sphinx-inline-tabs==2025.12.21.14
+numpydoc==1.10.0
 compressed-image>=1.0.0

@@ -1,0 +1,87 @@
+name: no-openimageio
+
+on:
+  # Weekly on master: catches runner and toolchain drift.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+  push:
+    branches:
+     - master
+  pull_request:
+    branches:
+     - master
+  release:
+    types:
+      - published
+
+env:
+  BUILD_TYPE: Release
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # OpenImageIO is optional but all of the other workflows install it. This builds and tests the library without it, which
+  # catches code that needs OpenImageIO or one of its includes. It does not use vcpkg, so there is nothing to cache.
+  test:
+    name: ${{ matrix.name }}
+    permissions:
+      contents: read
+
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+           - name: linux-gcc
+             os: ubuntu-24.04
+             compiler: gcc-13
+             compilercxx: g++-13
+           - name: linux-clang
+             os: ubuntu-24.04
+             compiler: clang
+             compilercxx: clang++
+           - name: windows-msvc
+             os: windows-latest
+             compiler: msvc
+             compilercxx: msvc
+           - name: macos-appleclang
+             os: macos-latest
+             compiler: clang
+             compilercxx: clang++
+
+    steps:
+    - name: checkout
+      uses: actions/checkout@v4
+      with:
+        submodules: 'recursive'
+
+    # Without TBB the parallel algorithms of libstdc++ run on a single thread.
+    - name: install-tbb-linux
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libtbb-dev
+
+    # CMAKE_DISABLE_FIND_PACKAGE_OpenImageIO ignores OpenImageIO even if the runner has it installed.
+    - name: configure-cmake
+      env:
+        CC: ${{ matrix.compiler }}
+        CXX: ${{ matrix.compilercxx }}
+      run: |
+        cmake -B build                                   \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}     \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenImageIO=ON  \
+            -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF      \
+            -DCOMPRESSED_IMAGE_USE_VCPKG=OFF             \
+            -DCOMPRESSED_IMAGE_BUILD_EXAMPLES=ON         \
+            -DCOMPRESSED_IMAGE_BUILD_TESTS=ON            \
+            -DCOMPRESSED_IMAGE_EXTENDED_WARNINGS=ON
+
+    - name: build
+      run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
+
+    - name: test
+      run: ctest --test-dir build/test -C ${{ env.BUILD_TYPE }} --output-on-failure --no-tests=error

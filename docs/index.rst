@@ -22,11 +22,20 @@ information please have a look at the :ref:`benchmarks` section.
 
 It is written entirely using C++20 while also providing pre-built python binaries that are pip-installable.
 
+Where to start
+==============
+
+- :ref:`installing` shows you which package to choose, and how to add the library to a C++ project
+- :ref:`quickstart` goes over the basics such as reading an image and modifying its pixels
+- :ref:`examples` contains a number of complete programs
+- :ref:`gpu` explains when it is worth using an NVIDIA gpu and what you need for it
+
 Features
 =========
 
 - Storing images as compressed buffers
-- Support for multiple compressions algorithms such as ``lz4``, ``zstd``, ``blosclz`` etc.
+- Support for multiple compression algorithms such as ``lz4``, ``zstd``, ``blosclz`` etc.
+- Optional GPU compression via CUDA/nvcomp, with automatic fallback to a cpu codec when no gpu is present
 - Reading files directly from disk into compressed chunks for low memory usage
 - Random access compression/decompression without having to decompress the entire image
 - Lazy image/channel representations with extremely low memory footprints
@@ -63,73 +72,6 @@ with significantly lower memory usage
 		  significantly lower usage with compressed::image
 
 
-Quickstart
-==========
-
-This is a simple example of getting you up and running with compressed-image, loading a file from disk and then interacting
-with the channels. For more detailed examples have a look at the :ref:`examples`
-
-.. tab:: c++
-
-    .. code-block:: cpp
-
-		#include <compress/image.h>
-
-		auto image = compressed::image<uint8_t>::read("/some/file/path");
-		// Retrieve the red channel from the image
-		auto channel_r = image.channel("R"); // could also get it via image.channel(0)
-
-		// Iterate over the chunks in the channel, this will decompress the chunk and recompress it on the fly.
-		for (auto chunk_r : channel_r)
-		{
-			std::for_each(std::execution::par_unseq, chunk_r.begin(), chunk_r.end(), [](auto& pixel)
-			{
-				// perform some computation on the chunk in parallel
-			});
-		}
-
-		// Otherwise you can also get the image data directly as a full channel. Although this is less memory efficient
-		std::vector<uint8_t> channel_r_decompressed = channel_r.get_decompressed();
-
-.. tab:: python
-
-    .. code-block:: python
-            
-		import compressed_image as cimg
-
-		image = cimg.Image.read("/some/file/path")
-		channel_r: cimg.Channel = image[0]
-
-		# Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data
-		# at once
-		for chunk_idx in range(channel_r.num_chunks()):
-			chunk = channel_r.get_chunk(chunk_idx)
-
-			# modify chunk as you wish
-
-			# set the chunk back again, this will recompress the data
-			channel_r.set_chunk(chunk, chunk_idx)
-
-		# If you instead wish to decompress the buffer as one you can do that too:
-		channel_r_decompressed = channel_r.get_decompressed()
-
-Contents
-========
-
-.. toctree::
-   :maxdepth: 2
-
-   code-ref/main.rst
-   best_practices.rst
-   concepts/compression.rst
-   developer/main.rst
-   examples/main.rst
-   benchmarks.rst
-  
-
-
-:ref:`genindex`
-
 License
 =======
 
@@ -164,3 +106,49 @@ License
 	OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 	OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+.. toctree::
+   :caption: Getting started
+   :hidden:
+
+   installing.rst
+   quickstart.rst
+   examples/main.rst
+
+.. toctree::
+   :caption: User guide
+   :hidden:
+
+   concepts/images.rst
+   concepts/channels.rst
+   concepts/options.rst
+   concepts/gpu.rst
+   best_practices.rst
+
+.. toctree::
+   :caption: Background
+   :hidden:
+
+   concepts/compression.rst
+   concepts/filters.rst
+   benchmarks.rst
+
+.. toctree::
+   :caption: Reference
+   :hidden:
+
+   code-ref/image.rst
+   code-ref/channel.rst
+   code-ref/params.rst
+   code-ref/enums.rst
+   code-ref/gpu.rst
+   code-ref/iterators.rst
+   code-ref/functions.rst
+   genindex
+
+.. toctree::
+   :caption: Development
+   :hidden:
+
+   developer/building.rst
+   developer/testing.rst
+   developer/python.rst

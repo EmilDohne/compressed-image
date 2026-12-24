@@ -1,0 +1,91 @@
+name: valgrind
+
+on:
+  # Weekly on master: catches runner and toolchain drift and keeps
+  # master's vcpkg caches, which every branch and pull request can read, from expiring.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+  push:
+    branches:
+     - master
+  pull_request:
+    branches:
+     - master
+  release:
+    types:
+      - published
+
+env:
+  BUILD_TYPE: Debug
+
+jobs:
+  valgrind:
+    name: ${{ matrix.name }}
+    permissions:
+      actions: read
+      contents: read
+
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+           - name: linux-gcc
+             os: ubuntu-24.04
+             compiler: gcc-13
+             compilercxx: g++-13
+           - name: linux-clang
+             os: ubuntu-24.04
+             compiler: clang
+             compilercxx: clang++
+
+    steps:
+    - name: checkout
+      uses: actions/checkout@v4
+      with:
+        submodules: 'recursive'
+        fetch-depth: 0
+
+    - name: restore-vcpkg-cache
+      id: vcpkg-cache
+      uses: TAServers/vcpkg-cache@v3
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+        prefix: ${{ matrix.os }}_${{ matrix.compilercxx }}_valgrind_vcpkg
+
+    - name: configure-cmake
+      env:
+        VCPKG_FEATURE_FLAGS: "binarycaching" # Possibly redundant, but explicitly sets the binary caching feature flag
+        VCPKG_BINARY_SOURCES: "clear;files,${{ steps.vcpkg-cache.outputs.path }},readwrite"
+        CC: ${{ matrix.compiler }}
+        CXX: ${{ matrix.compilercxx }}
+      run: |
+        cmake -B ${{github.workspace}}/build        \
+            -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}  \
+            -DCOMPRESSED_DETERMINE_MAIN_PROJECT=OFF \
+            -DCOMPRESSED_IMAGE_USE_VCPKG=ON         \
+            -DCOMPRESSED_IMAGE_BUILD_TESTS=ON       \
+            -DCOMPRESSED_IMAGE_EXTENDED_WARNINGS=ON
+
+    - name: build
+      env:
+        CC: ${{ matrix.compiler }}
+        CXX: ${{ matrix.compilercxx }}
+      run: |
+          cmake --build ${{github.workspace}}/build \
+            --config ${{env.BUILD_TYPE}} \
+            --parallel $(getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo %NUMBER_OF_PROCESSORS%)
+      
+    # The "Read compressed file ..." tests are skipped, as they would exceed the job limit of 6 hours. The sanitizer job
+    # runs them.
+    - name: run-valgrind
+      timeout-minutes: 240
+      working-directory: ${{github.workspace}}/build/test
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y valgrind
+        valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=1 \
+            --suppressions=${{github.workspace}}/.github/valgrind.supp \
+            ./compressed_image_test "--test-case-exclude=Read compressed*"
+      continue-on-error: false

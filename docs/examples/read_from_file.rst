@@ -1,28 +1,20 @@
 ..
   Copyright Contributors to the compressed-image project.
 
-
 .. _read_from_file:
 
-example: `Read from file`
-====================================
+reading a file
+###############
 
+Read an image from disk, go through its chunks and modify the pixels. For an explanation see :ref:`working_with_images`
+and :ref:`working_with_channels`.
 
-.. tab:: C++
-	
-	Relevant documentation links:
+.. tab:: c++
 
-	- :cpp:struct:`compressed::image` 
+    .. literalinclude:: ../../examples/read_from_file/main.cpp
+        :language: cpp
 
-	.. literalinclude:: ../../examples/read_from_file/main.cpp
-	   :language: cpp
+.. tab:: python
 
-.. tab:: Python
-
-	Relevant documentation links:
-
-	- :class:`compressed_image.Image`
-	
-
-	.. literalinclude:: ../../examples/read_from_file/main.py
-	   :language: python
+    .. literalinclude:: ../../examples/read_from_file/main.py
+        :language: python

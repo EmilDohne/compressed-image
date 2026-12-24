@@ -1,8 +1,10 @@
 # compressed-image
 
-``compressed-image`` is a header-only library for reading, storing and modifying images and channels as losslessly compressed in-memory buffers
-allowing for very memory-efficient representations of these. This library acts as a stop-gap between storing images purely
-in-memory and reading them from disk on-demand. 
+``compressed-image`` is a header-only library for reading, storing and modifying images and channels as losslessly
+compressed in-memory buffers
+allowing for very memory-efficient representations of these. This library acts as a stop-gap between storing images
+purely
+in-memory and reading them from disk on-demand.
 
 It trades a bit of performance for significantly lower memory usage. For more detailed
 information please have a look at the benchmark section on [readthedocs](https://compressed-image.readthedocs.io/).
@@ -12,27 +14,42 @@ It is written entirely using C++20 while also providing pre-built python binarie
 ## Features
 
 - Storing images as compressed buffers
-- Support for multiple compressions algorithms such as `lz4`, `zstd`, `blosclz` etc.
+- Support for multiple compression algorithms such as `lz4`, `zstd`, `blosclz` etc.
+- Optional GPU compression via CUDA/nvcomp, with automatic fallback to a cpu codec when no gpu is present
 - Reading files directly from disk into compressed chunks for low memory usage
 - Random access compression/decompression without having to decompress the entire image
 - Lazy image/channel representations with extremely low memory footprints
 - Cross-platform support (linux, windows, macos)
 - Interoperability with NumPy
 
+## Installing
+
+The python package comes in three flavors, all installing the same `compressed_image` module:
+
+| Package                             | GPU support     | Requirements                          |
+|-------------------------------------|-----------------|---------------------------------------|
+| `pip install compressed-image`      | none (cpu only) | linux, windows, macos                 |
+| `pip install compressed-image-cu12` | CUDA 12         | linux / windows, nvidia driver >= 525 |
+| `pip install compressed-image-cu13` | CUDA 13         | linux / windows, nvidia driver >= 580 |
+
+The gpu packages contain the CUDA runtime, nvcomp and the filter kernels, so they only need a driver that supports
+their CUDA version and no CUDA toolkit. Install only one of the three at a time. The `*_gpu` codecs can be used with
+any of them. Without a usable gpu they fall back to their cpu equivalents, and `compressed_image.cuda.report()`
+explains why.
 
 ## When should you use this?
 
-This library is for you if you want to optimize memory usage in your application and still work 
+This library is for you if you want to optimize memory usage in your application and still work
 efficiently with image data. It's especially useful when:
 
 - You need to keep many images in memory at once but don't want to pay the full memory cost.
 - You're working with high-resolution images or large datasets and want to avoid I/O bottlenecks.
 - You want fast, random access to image chunks without having to decompress the entire image up front.
-- You're building tools, pipelines, or applications that process images frequently but can't afford the memory footprint of uncompressed data.
+- You're building tools, pipelines, or applications that process images frequently but can't afford the memory footprint
+  of uncompressed data.
 
-If you're hitting memory limits or just want a smarter way to handle images 
+If you're hitting memory limits or just want a smarter way to handle images
 in-memory without sacrificing speed, `compressed-image` was built for that.
-
 
 ## Performance
 
@@ -44,19 +61,20 @@ with significantly lower memory usage
 
 ![A graph showing the relationship of memory usage during read using OpenImageIO vs compressed::image showing significantly lower usage with compressed::image](docs/images/bench/oiio_vs_compressed_mem_usage.png)
 
-
 ## Quickstart
 
-This is a simple example of getting you up and running with compressed-image, loading a file from disk and then interacting
+This is a simple example of getting you up and running with compressed-image, loading a file from disk and then
+interacting
 with the channels. For more detailed examples have a look at the `examples/` directory
 
 ### cpp
+
 ```cpp
-#include <compress/image.h>
+#include <compressed/image.h>
 
 auto image = compressed::image<uint8_t>::read("/some/file/path");
 // Retrieve the red channel from the image
-auto channel_r = image.channel("R"); // could also get it via image.channel(0)
+auto& channel_r = image.channel("R"); // could also get it via image.channel(0)
 
 // Iterate over the chunks in the channel, this will decompress the 
 // chunk and recompress it on the fly.
@@ -73,21 +91,19 @@ std::vector<uint8_t> channel_r_decompressed = channel_r.get_decompressed();
 ```
 
 ### python
-```py    
+
+```py
+import numpy as np
 import compressed_image as compressed
 
-image = compressed.Image.read(np.float16, "/some/file/path", subimage=0)
+image = compressed.Image.read(np.float16, "/some/file/path")
 channel_r: compressed.Channel = image[0]
 
 # Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data
 # at once
-for chunk_idx in range(channel_r.num_chunks()):
-   chunk = channel_r.get_chunk(chunk_idx)
-
-   # modify chunk as you wish
-
-   # set the chunk back again, this will recompress the data
-   channel_r.set_chunk(chunk, chunk_idx)
+for chunk in channel_r.iter_chunks(writable=True):
+    # modify the chunk in place as you wish, it is compressed again once the loop moves on
+    chunk *= 2
 
 # If you instead wish to decompress the buffer as one you can do that too:
 channel_r_decompressed = channel_r.get_decompressed()
@@ -95,5 +111,6 @@ channel_r_decompressed = channel_r.get_decompressed()
 
 ### Documentation
 
-The complete user-facing documentation is hosted on [readthedocs](https://compressed-image.readthedocs.io/) where you can 
+The complete user-facing documentation is hosted on [readthedocs](https://compressed-image.readthedocs.io/) where you
+can
 find more information on benchmarks and technical class documentation.

@@ -19,9 +19,12 @@ benchmark/images/*.tga
 # Release artifacts
 release/
 
+.idea/
+
 # Wheel Artifacts
 wheels/
 wheelhouse/
+wheelhouse_local/
 
 # setuptools related artifacts
 .venv/
@@ -399,3 +402,11 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Small A/B benchmark corpus (tools/make_bench_corpus.py) and A/B results/patches
+benchmark/images_small/
+benchmark/ab/
+benchmark/images_small_zips/
+
+# chrome://tracing profiles written by compressed::detail::instrumentor (tests, benchmarks)
+results.json
+tools/research/*_results/

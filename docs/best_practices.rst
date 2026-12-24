@@ -1,4 +1,4 @@
-..
+﻿..
   Copyright Contributors to the compressed-image project.
 
 .. _best_practices:
@@ -10,7 +10,7 @@ This page will go over some of the best practices when using the ``compressed-im
 in c++ and python. The list is by no means exhaustive but should give some good ideas to base your design decisions
 off of.
 
-As always: ``don't assume-measure`` performance of your code! This guide is meant to give some guidelines but the performance
+As always: **don't assume - measure** the performance of your code! This guide is meant to give some guidelines but the performance
 of your specific program should be tested
 
 
@@ -24,10 +24,10 @@ greater than if you would have the full image in memory.
 So if you find yourself modifying the same image/channel over and over it is probably best to batch all of these operations
 into a single run.
 
-use postprocesses on read (cpp)
-********************************
+use postprocesses on read
+**************************
 
-When reading files from disk the cpp api provides the ``postprocess`` argument allowing you to modify data before it is 
+When reading files from disk you can pass a ``postprocess`` function, which allows you to modify data before it is
 compressed. This allows you to inject some processing that modifies the image which is much more efficient than
 later decompressing the image.
 
@@ -38,12 +38,25 @@ The postprocess is best suited for generic processing such as:
 - denoising/filtering.
 - other generic transforms
 
-Because it operates on the data as it�s being read, this method avoids the cost of decompressing and recompressing later.
+Because it operates on the data as it’s being read, this method avoids the cost of decompressing and recompressing later.
 
 .. image:: images/flowchart_read.png
 	:width: 400
 
-For an example on how to use it look at :ref:`postprocess`
+For how to use it see :ref:`image_postprocesses`, or have a look at the example :ref:`postprocess`.
+
+consider a gpu codec for large images
+**************************************
+
+The ``*_gpu`` codecs hand the compression work to an NVIDIA gpu via nvcomp. They pay off if you have a discrete GPU that
+is otherwise sitting idly as gpu compression can achieve much higher compression ratios at a constant (or reduced)
+runtime cost.
+
+They are always safe to select, as a similar cpu codec is used if there is no gpu. This also means that you won't get an
+error if the gpu isn't set up correctly, so make sure to check that it is actually being used (see :ref:`gpu_fallback`).
+
+Keep in mind that the compressed images are then stored in gpu memory. For how to set the gpu codecs up, and how to choose
+between normal and gpu memory, see :ref:`gpu`.
 
 prefer lazy channels
 *********************
@@ -52,5 +65,5 @@ Both the python and cpp api have lazy-channel support via the ``image``/``channe
 and ``full_like`` methods. These lazy channels are the best way of initializing an image if you intend to fill it in chunks
 as they are extremely cheap to initialize both in terms of speed and in terms of memory usage.
 
-Have a look at :ref:`lazy_channels` for more details on how to use them
+Have a look at :ref:`lazy_channel_doc` for more details on how to use them.
 
