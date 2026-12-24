@@ -91,13 +91,9 @@ single chunk has to be decompressed at a time:
 
     .. code-block:: python
 
-        channel = image["R"]
-        for index in range(channel.num_chunks()):
-            chunk = channel.get_chunk(index)
+        # The chunk is compressed again at the end of each iteration. Without writable=True it would be read-only.
+        for chunk in image["R"].iter_chunks(writable=True):
             chunk //= 2
-
-            # This compresses the chunk again. Without it the image doesn't change.
-            channel.set_chunk(index, chunk)
 
 You can find out more about this in :ref:`working_with_channels`.
 

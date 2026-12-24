@@ -281,6 +281,80 @@ namespace
 
 // ##########################################################################
 // ##########################################################################
+TEST_CASE("Channel iterators don't reuse the memory of a chunk that is still in use")
+{
+    auto vec = std::vector<uint16_t>(320);
+    std::iota(vec.begin(), vec.end(), uint16_t{0});
+    auto channel = compressed::channel<uint16_t>(
+        std::span<uint16_t>(vec),
+        16,
+        20,
+        {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 64, .chunk_bytes = 64});
+    REQUIRE(channel.num_chunks() == 10);
+
+    std::vector<std::shared_ptr<const void>> owners;
+    std::vector<std::span<uint16_t>> chunks;
+    for (auto it = channel.begin(); it != channel.end(); ++it)
+    {
+        auto chunk = *it;
+        for (auto& pixel : chunk)
+        {
+            ++pixel;
+        }
+        chunks.emplace_back(chunk.data(), chunk.size());
+        owners.push_back(it.chunk_owner());
+    }
+
+    std::vector<uint16_t> kept;
+    for (const auto& chunk : chunks)
+    {
+        kept.insert(kept.end(), chunk.begin(), chunk.end());
+    }
+    for (auto& value : vec)
+    {
+        ++value;
+    }
+    CHECK(kept == vec);
+    CHECK(channel.get_decompressed() == vec);
+}
+
+
+// ##########################################################################
+// ##########################################################################
+TEST_CASE("Channel iterators store the modified chunks before the end")
+{
+    auto channel = compressed::channel<uint16_t>::zeros(
+        16,
+        20,
+        {.codec = compressed::enums::codec::lz4, .level = 9, .block_bytes = 64, .chunk_bytes = 64});
+
+    auto it = channel.begin();
+    for (int chunk = 0; chunk < 3; ++chunk)
+    {
+        std::ranges::fill(*it, uint16_t{7});
+        ++it;
+    }
+    std::ranges::fill(*it, uint16_t{7});
+
+    std::vector<uint16_t> buffer(channel.chunk_elems());
+    it.wait_for_stores();
+    channel.get_chunk(2, std::span<uint16_t>(buffer));
+    CHECK(std::ranges::all_of(buffer, [](auto value) { return value == 7; }));
+
+    it.store();
+    const auto decompressed = channel.get_decompressed();
+    CHECK(std::ranges::count(decompressed, uint16_t{7}) == 4 * 32);
+
+    // The iteration can continue after this.
+    ++it;
+    std::ranges::fill(*it, uint16_t{8});
+    it.store();
+    CHECK(std::ranges::count(channel.get_decompressed(), uint16_t{8}) == 32);
+}
+
+
+// ##########################################################################
+// ##########################################################################
 TEST_CASE("Lazy channels keep the exact bits of their fill value")
 {
     // Comparing -0.0 and NaNs by value does not work, so compare the bits.

@@ -89,6 +89,26 @@ class Levels:
         ...
 
 
+class _ChunkIterator:
+    """The iterator that `Channel.iter_chunks` returns."""
+
+    def __iter__(self) -> _ChunkIterator:
+        ...
+
+    def __next__(self) -> numpy.ndarray:
+        ...
+
+    def __enter__(self) -> _ChunkIterator:
+        ...
+
+    def __exit__(self, *args: typing.Any) -> None:
+        ...
+
+    def close(self) -> None:
+        """Store the current chunk and end the iteration."""
+        ...
+
+
 class Channel:
 
     def __init__(
@@ -209,6 +229,10 @@ class Channel:
 
     @typing.overload
     def get_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray) -> None:
+        ...
+
+    def iter_chunks(self, *, writable: bool = False) -> _ChunkIterator:
+        """Iterate over the chunks as 1D arrays, which are compressed again if `writable` is true."""
         ...
 
     def set_chunk(self, chunk_index: typing.SupportsInt, array: numpy.ndarray) -> None:

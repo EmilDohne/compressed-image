@@ -14,6 +14,7 @@ detail::store_gpu_chunks
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -219,6 +220,33 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return m_state->load(m_state->chunk_index);
         }
 
+        /// Keeps the pixels of the current chunk alive. The iterator only reuses their memory once this is released.
+        ///
+        /// Changes to the pixels are not stored anymore once the iterator moved on.
+        std::shared_ptr<const void> chunk_owner() const
+        {
+            this->ensure_dereferenceable();
+            return m_state->owner(m_state->chunk_index);
+        }
+
+        /// Wait until all modified chunks before the current window are stored.
+        ///
+        /// The channel must not be read before that, as the chunks are replaced in the background.
+        void wait_for_stores()
+        {
+            this->ensure_state();
+            m_state->wait_for_stores();
+        }
+
+        /// Store all modified chunks including the current one, which the iterator also does once it reaches the end.
+        ///
+        /// Unlike the destructor this throws if a chunk can not be compressed.
+        void store()
+        {
+            this->ensure_state();
+            m_state->finish();
+        }
+
         channel_iterator& operator++()
         {
             this->ensure_state();
@@ -258,7 +286,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         }
 
     private:
-        using buffer_type = util::default_init_vector<storage_type>;
+        /// The pixels of a chunk, which `chunk_owner` shares with the caller.
+        using buffer_type = std::shared_ptr<util::default_init_vector<storage_type>>;
 
         /// Several consecutive decompressed chunks of the channel.
         struct window
@@ -351,8 +380,8 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             std::optional<compression_context_var> context{};
 
             window current{};
-            /// A window that is no longer needed, whose buffers are reused for the next one.
-            window spare{};
+            /// The buffers of the windows that are no longer needed, which are reused for the next ones.
+            std::vector<buffer_type> spares{};
             /// The window after `current`, which is being decompressed.
             std::future<window> prefetch{};
             /// The window before `current`, which is being compressed.
@@ -371,7 +400,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     current.dirty[slot] = true;
                 }
-                auto& buffer = current.buffers[slot];
+                auto& buffer = *current.buffers[slot];
                 return value_type(
                     std::span<T>(buffer.data(), buffer.size()),
                     width,
@@ -382,6 +411,25 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     tile_height);
             }
 
+            /// The buffer of the decompressed chunk at `index`.
+            std::shared_ptr<const void> owner(const size_t index)
+            {
+                if (index < current.begin || index >= current.end)
+                {
+                    this->advance(index);
+                }
+                return current.buffers[index - current.begin];
+            }
+
+            /// Wait until the window before `current` is stored.
+            void wait_for_stores()
+            {
+                if (writeback.valid())
+                {
+                    this->recycle(writeback.get());
+                }
+            }
+
             /// Wait for the background work and store the modified chunks of the current window.
             void finish()
             {
@@ -389,10 +437,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     prefetch.get();
                 }
-                if (writeback.valid())
-                {
-                    writeback.get();
-                }
+                this->wait_for_stores();
                 current = this->store(std::move(current));
             }
 
@@ -414,10 +459,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 this->ensure_context();
 
                 // Wait for the previous writeback so there are never more than three windows.
-                if (writeback.valid())
-                {
-                    this->recycle(writeback.get());
-                }
+                this->wait_for_stores();
                 if (std::ranges::find(current.dirty, uint8_t{1}) != current.dirty.end())
                 {
                     writeback = std::async(
@@ -444,25 +486,44 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
                 if (current.buffers.empty())
                 {
-                    current = this->read(index, std::exchange(spare.buffers, {}));
+                    current = this->read(index, this->take_spares());
                 }
 
                 if (current.end < num_chunks)
                 {
                     prefetch = std::async(
                         std::launch::async,
-                        [this, begin = current.end, buffers = std::exchange(spare.buffers, {})]() mutable
+                        [this, begin = current.end, buffers = this->take_spares()]() mutable
                         { return this->read(begin, std::move(buffers)); });
                 }
             }
 
-            /// Keep the buffers of a window that is no longer needed for the next one.
+            /// Keep the buffers of a window that is no longer needed for the next ones.
             void recycle(window w)
             {
-                if (spare.buffers.empty())
+                std::ranges::move(w.buffers, std::back_inserter(spares));
+                // The caller may still hold those of the last chunks, so keep enough for two windows.
+                if (spares.size() > 2 * window_chunks)
                 {
-                    spare = std::move(w);
+                    spares.erase(spares.begin(), spares.end() - static_cast<std::ptrdiff_t>(2 * window_chunks));
                 }
+            }
+
+            /// Take up to a window of the spare buffers that the caller does not hold anymore.
+            std::vector<buffer_type> take_spares()
+            {
+                std::vector<buffer_type> free;
+                for (auto& buffer : spares)
+                {
+                    if (free.size() < window_chunks && buffer.use_count() == 1)
+                    {
+                        free.push_back(std::move(buffer));
+                    }
+                }
+                std::erase(spares, nullptr);
+                // The other owners may have been released by another thread, whose reads have to finish first.
+                std::atomic_thread_fence(std::memory_order_acquire);
+                return free;
             }
 
             /// Decompress the window starting at the chunk `begin`.
@@ -485,7 +546,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         for (size_t idx = w.begin; idx < w.end; ++idx)
                         {
-                            auto& buffer = buffers[idx - w.begin];
+                            if (!buffers[idx - w.begin])
+                            {
+                                buffers[idx - w.begin] = std::make_shared<util::default_init_vector<storage_type>>();
+                            }
+                            auto& buffer = *buffers[idx - w.begin];
                             buffer.resize(_schunk.chunk_elements(idx));
                             if (const auto* chunk = detail::compressed_gpu_chunk(_schunk, idx))
                             {
@@ -549,7 +614,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::vector<size_t> indices;
                     for (const size_t slot : slots)
                     {
-                        inputs.emplace_back(w.buffers[slot]);
+                        inputs.emplace_back(*w.buffers[slot]);
                         indices.push_back(w.begin + slot);
                     }
                     detail::store_gpu_chunks<storage_type>(*schunk, siblings, indices, inputs, gpu->ctx, codec);
@@ -564,7 +629,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             {
                                 _schunk.set_chunk(
                                     compression_ctx,
-                                    std::span<storage_type>(w.buffers[slot]),
+                                    std::span<storage_type>(*w.buffers[slot]),
                                     w.begin + slot,
                                     false);
                             }

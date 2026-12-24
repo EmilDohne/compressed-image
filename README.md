@@ -101,13 +101,9 @@ channel_r: compressed.Channel = image[0]
 
 # Iterate over the chunks in the channel, this is more memory efficient than decompressing all the data
 # at once
-for chunk_idx in range(channel_r.num_chunks()):
-    chunk = channel_r.get_chunk(chunk_idx)
-
-    # modify chunk as you wish
-
-    # set the chunk back again, this will recompress the data
-    channel_r.set_chunk(chunk_idx, chunk)
+for chunk in channel_r.iter_chunks(writable=True):
+    # modify the chunk in place as you wish, it is compressed again once the loop moves on
+    chunk *= 2
 
 # If you instead wish to decompress the buffer as one you can do that too:
 channel_r_decompressed = channel_r.get_decompressed()

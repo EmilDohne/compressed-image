@@ -216,10 +216,8 @@ of the width and height. In C++ it is a power of two, so you would pass 2 for th
         preview = image.get_decompressed(region=(512, 64, 256, 128), scale=4)
 
         # One chunk after the other. Changes are compressed again.
-        channel = image["R"]
-        for index in range(channel.num_chunks()):
-            chunk = channel.get_chunk(index)
-            channel.set_chunk(index, chunk * 2)
+        for chunk in image["R"].iter_chunks(writable=True):
+            chunk *= 2
 
 Decompressing into your own array
 ==================================

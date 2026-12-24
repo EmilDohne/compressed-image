@@ -64,8 +64,8 @@ Here is an example of how to iterate through a channel and compute pixel values 
 
 .. warning::
 
-    A `chunk_span` is only valid for the lifetime of the iterator it was obtained from. 
-    Do **not** store or use a ``chunk_span`` after the loop or iterator scope has ended.
+    A ``chunk_span`` is only valid until the iterator moves on to the next chunk, as the memory is reused for the
+    following ones. If you need the pixels for longer you can hold on to the ``chunk_owner()`` of the iterator.
 
 .. doxygenstruct:: compressed::container::chunk_span
     :members:

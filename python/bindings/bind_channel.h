@@ -14,6 +14,16 @@ namespace compressed_py
     /// \brief Bind the `Channel` class.
     inline void bind_compressed_channel(py::module_& m)
     {
+        py::class_<compressed_py::chunk_iterator, std::shared_ptr<compressed_py::chunk_iterator>>(
+            m,
+            "_ChunkIterator",
+            "The iterator that `Channel.iter_chunks` returns.")
+            .def("__iter__", [](const py::object& self) { return self; })
+            .def("__next__", &compressed_py::chunk_iterator::next)
+            .def("__enter__", [](const py::object& self) { return self; })
+            .def("__exit__", [](compressed_py::chunk_iterator& self, const py::args&) { self.close(); })
+            .def("close", &compressed_py::chunk_iterator::close, "Store the current chunk and end the iteration.");
+
         py::class_<compressed_py::dynamic_channel, std::shared_ptr<compressed_py::dynamic_channel>>(
             m,
             "Channel",
@@ -275,6 +285,32 @@ except the last one, so we can reuse the same buffer again.
 :param chunk_index: Index of the chunk to decompress.
 :param array: The 1D numpy array to extract the data to, must be exactly `chunk_elems(chunk_index)` in size.
 :return: 1D numpy array containing decompressed data.
+            )doc")
+            .def(
+                "iter_chunks",
+                &compressed_py::dynamic_channel::iter_chunks,
+                py::kw_only(),
+                py::arg("writable") = false,
+                R"doc(
+Iterate over the decompressed chunks of the channel as 1D numpy arrays. This is faster than calling `get_chunk` and
+`set_chunk` for each of them, as the next chunks are decompressed in the background.
+
+.. code-block:: python
+
+    for chunk in channel.iter_chunks(writable=True):
+        chunk *= 2
+
+If ``writable`` is true, each chunk is compressed again once the loop moves on to the next one or ends. The chunks have
+to be modified in place, ``chunk = chunk * 2`` does not change the channel. All of them are compressed again whether
+they were modified or not.
+
+An array stays valid if you keep it after its iteration, but it becomes read-only as changes would not be stored anymore.
+
+If you keep the iterator in a variable and stop before the last chunk, call its ``close()`` method or use it in a
+``with`` statement to store the current chunk.
+
+:param writable: Whether to store the changes to the chunks. The arrays are read-only if this is false (default).
+:return: An iterator over the chunks.
             )doc")
             .def(
                 "set_chunk",

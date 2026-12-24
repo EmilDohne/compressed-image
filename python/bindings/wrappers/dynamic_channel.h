@@ -6,6 +6,7 @@
 #include <variant>
 #include <vector>
 
+#include "chunk_iterator.h"
 #include "compressed/channel.h"
 #include "compressed/image.h"
 #include "compressed/util.h"
@@ -363,6 +364,22 @@ namespace compressed_py
                     ch_ptr->get_chunk(chunk_idx, std::span<T>(buffer));
 
                     return py::array_t<T>(static_cast<py::ssize_t>(buffer.size()), buffer.data());
+                },
+                this->variant());
+        }
+
+        /// \brief Iterate over the chunks, which are compressed again if `writable` is true.
+        std::shared_ptr<chunk_iterator> iter_chunks(const bool writable) const
+        {
+            return std::visit(
+                [&](auto&& ch_ptr) -> std::shared_ptr<chunk_iterator>
+                {
+                    using T = typename std::decay_t<decltype(*ch_ptr)>::value_type;
+                    if (writable)
+                    {
+                        return std::make_shared<typed_chunk_iterator<T>>(ch_ptr->begin(), ch_ptr->end());
+                    }
+                    return std::make_shared<typed_chunk_iterator<const T>>(ch_ptr->cbegin(), ch_ptr->cend());
                 },
                 this->variant());
         }

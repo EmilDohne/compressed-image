@@ -41,35 +41,28 @@ Going through the chunks
 
 .. tab:: python
 
-    In python you have to get and set the chunks yourself:
+    ``iter_chunks`` gives you one chunk after the other as a one dimensional array. If you set ``writable``, each one is
+    compressed again for you once the loop moves on:
 
     .. code-block:: python
 
         channel = image["R"]
 
-        for index in range(channel.num_chunks()):
-            chunk = channel.get_chunk(index)
+        for chunk in channel.iter_chunks(writable=True):
             chunk *= 0.5
-            channel.set_chunk(index, chunk)
 
-    ``get_chunk`` creates a new array every time. For large images it is faster to reuse the same one. Only the last
-    chunk needs an array of its own, as it can be smaller than the others:
+    You have to modify the ``chunk`` in place. Something like ``chunk = chunk * 0.5`` creates a new array instead and
+    doesn't change the channel.
+
+    Without ``writable`` the arrays are read-only, so nothing has to be compressed again:
 
     .. code-block:: python
 
-        buffer = np.empty(channel.chunk_elems(), channel.dtype)
-        last = channel.num_chunks() - 1
+        brightest = max(chunk.max() for chunk in channel.iter_chunks())
 
-        for index in range(last):
-            channel.get_chunk(index, buffer)
-            buffer *= 0.5
-            channel.set_chunk(index, buffer)
+    If you only need some of the chunks, you can access them by their index with ``get_chunk`` and ``set_chunk``.
 
-        chunk = channel.get_chunk(last)
-        chunk *= 0.5
-        channel.set_chunk(last, chunk)
-
-If you only want to read the pixels, there are faster ways which don't compress them again. See :ref:`decompressing`.
+If you only want to read the pixels, there are faster ways to get all of them at once. See :ref:`decompressing`.
 
 Multiple channels at once
 **************************
@@ -103,10 +96,8 @@ channels of an image are split up in the same way, so the chunks with the same i
 
         r, g, b = image.channels(["R", "G", "B"])
 
-        for index in range(r.num_chunks()):
-            gray = (r.get_chunk(index) + g.get_chunk(index) + b.get_chunk(index)) / 3
-            for channel in (r, g, b):
-                channel.set_chunk(index, gray)
+        for r_chunk, g_chunk, b_chunk in zip(*(channel.iter_chunks(writable=True) for channel in (r, g, b))):
+            r_chunk[:] = g_chunk[:] = b_chunk[:] = (r_chunk + g_chunk + b_chunk) / 3
 
 .. _lazy_channel_doc:
 
