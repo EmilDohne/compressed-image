@@ -54,9 +54,6 @@ the defaults should work well for most images.
    * - ``cross_channel``
      - On, except for ``cascaded_gpu``
      - Store the color channels as differences to each other, see :ref:`color_prediction`
-   * - ``predict_layers``
-     - Off
-     - Also do this between the layers of a render, gpu codecs only, see :ref:`color_prediction`
    * - ``levels``
      - ``none``
      - Store smaller copies of the image next to it, see :ref:`levels`
@@ -68,7 +65,7 @@ the defaults should work well for most images.
      - Split the image into tiles instead of rows, C++ only, see :ref:`tiles`
    * - ``gpu_device``
      - The current device
-     - The gpu to use, C++ only, see :ref:`gpu`
+     - The gpu to use, which you select with ``compressed.cuda.device`` in python, see :ref:`gpu`
 
 Compressing
 ************
@@ -114,15 +111,20 @@ result of ``zstd`` 12% smaller.
 This is done for channels named R, G and B or X, Y and Z, and only for chunks where it is expected to help. The cpu
 codecs always store the difference to G or Y, while the gpu codecs choose the best channel for each chunk.
 
-The downside is that reading a single channel can get slower, as the channel it is stored as a difference to has to be
-decompressed as well. If you mostly read channels one at a time it can be worth turning this off.
+.. warning::
 
-If your image is a render with multiple layers, you can additionally turn on ``predict_layers`` for the gpu codecs. The
-R, G and B channels of each layer, such as ``specular.R``, are then also compared to those of the final image, which are
-the ones without a layer name. Cryptomattes are left out as they don't look like the image at all.
+    A channel that is stored as a difference can't be decompressed without the other one, which has a few downsides:
 
-This only works together with ``cross_channel`` and makes reading a single channel slower still. In the worst case, four
-chunks have to be decompressed to read one.
+    - Accessing a single channel is slightly slower, as the other one has to be decompressed as well. This also applies
+      to going through its chunks. If you decompress the whole image, each channel is only decompressed once.
+    - For small regions, the cpu codecs usually decompress just the parts of a chunk they need. For these channels they
+      always have to decompress the whole chunk.
+    - If you remove or modify a channel, its old data stays in memory for as long as another channel needs it.
+    - If you modify the pixels of such a channel, the cpu codecs no longer store the modified chunks as a difference, so
+      these usually get larger.
+
+    If you mostly work with one channel at a time, it can be worth turning this off by setting ``cross_channel`` to
+    false.
 
 .. _tiles:
 

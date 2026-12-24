@@ -25,7 +25,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 {
     namespace cuda
     {
-        /// \brief What the prediction plugins need to know about the elements of the chunks.
+        /// \brief What the prediction needs to know about the elements of the chunks.
         struct prediction_layout
         {
             /// The row width of the chunks in elements.
@@ -39,11 +39,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         namespace detail
         {
             /// \brief The arguments of a prediction call for `groups`, whose table was uploaded to `device_groups`.
-            template<typename Group>
-            [[nodiscard]] abi::group_batch<Group> make_group_batch(
+            [[nodiscard]] inline abi::group_batch make_group_batch(
                 std::byte* base,
-                std::span<const Group> groups,
-                const cuda_device_buffer_async<Group>& device_groups,
+                std::span<const abi::channel_group> groups,
+                const cuda_device_buffer_async<abi::channel_group>& device_groups,
                 const prediction_layout& layout,
                 const cudaStream_t stream)
             {
@@ -51,7 +50,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     .base = base,
                     .groups = device_groups.get(),
                     .count = groups.size(),
-                    .max_length = std::ranges::max(groups, {}, &Group::length).length,
+                    .max_length = std::ranges::max(groups, {}, &abi::channel_group::length).length,
                     .width = layout.width,
                     .typesize = layout.typesize,
                     .domain = layout.domain,
@@ -60,10 +59,11 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             }
 
             /// \brief Device memory for the estimated costs of `count` groups, set to zero.
-            template<typename Costs>
-            [[nodiscard]] cuda_device_buffer_async<Costs> make_costs(const size_t count, const cudaStream_t stream)
+            [[nodiscard]] inline cuda_device_buffer_async<abi::channel_costs> make_costs(
+                const size_t count,
+                const cudaStream_t stream)
             {
-                auto costs = make_device_buffer_async<Costs>(count, stream);
+                auto costs = make_device_buffer_async<abi::channel_costs>(count, stream);
                 cuda_api::instance().memset_async(costs.get_raw(), 0, costs.bytes(), stream);
                 return costs;
             }
@@ -110,7 +110,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
                 const auto device_groups = cuda_device_buffer_async<abi::channel_group>::from_host(groups, stream);
                 const auto batch = cuda::detail::make_group_batch(base, groups, device_groups, layout, stream);
-                auto costs = cuda::detail::make_costs<abi::channel_costs>(groups.size(), stream);
+                auto costs = cuda::detail::make_costs(groups.size(), stream);
 
                 plugin_library::call(m_estimate, batch, costs.get());
                 plugin_library::call(m_select, costs.get(), parents, groups.size(), stream);
@@ -140,7 +140,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 }
 
                 const auto device_groups = cuda_device_buffer_async<abi::channel_group>::from_host(groups, stream);
-                auto device_costs = cuda::detail::make_costs<abi::channel_costs>(groups.size(), stream);
+                auto device_costs = cuda::detail::make_costs(groups.size(), stream);
                 plugin_library::call(
                     m_estimate,
                     cuda::detail::make_group_batch(base, groups, device_groups, layout, stream),
@@ -188,15 +188,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             {
             }
 
-            using group_batch = abi::group_batch<abi::channel_group>;
-
-            proc::dynamic_function<cudaError_t(const group_batch&, abi::channel_costs*)> m_estimate{
+            proc::dynamic_function<cudaError_t(const abi::group_batch&, abi::channel_costs*)> m_estimate{
                 this->library(),
                 "run_cross_estimate"};
             proc::dynamic_function<cudaError_t(const abi::channel_costs*, int8_t*, size_t, cudaStream_t)> m_select{
                 this->library(),
                 "run_cross_select"};
-            proc::dynamic_function<cudaError_t(const group_batch&, const int8_t*)> m_forward{
+            proc::dynamic_function<cudaError_t(const abi::group_batch&, const int8_t*)> m_forward{
                 this->library(),
                 "run_cross_forward"};
             proc::dynamic_function<cudaError_t(const abi::link_batch&)> m_backward{

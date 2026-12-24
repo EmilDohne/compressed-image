@@ -43,8 +43,7 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                     std::optional<size_t>,
                     std::optional<size_t>,
                     compressed::enums::levels,
-                    std::optional<bool>,
-                    bool>(),
+                    std::optional<bool>>(),
                 py::arg("dtype"),
                 py::arg("channels"),
                 py::arg("width"),
@@ -57,7 +56,6 @@ The channels are stored as compressed buffers allowing for efficient traversal a
                 py::arg("chunk_bytes") = py::none(),
                 py::arg("levels") = compressed::enums::levels::none,
                 py::arg("cross_channel") = py::none(),
-                py::arg("predict_layers") = false,
                 R"doc(
 Construct a compressed image from a list of numpy arrays, converting the arrays
 into compressed_image.Channel instances. The compression settings can be controlled with 
@@ -90,7 +88,6 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                    ``Levels.sparse`` stores 4x, 16x, 64x ... (about 7% more bytes). The default is ``Levels.none``, see
                    also `build_levels`.
 :param cross_channel: See `read`.
-:param predict_layers: See `read`.
             )doc")
             .def_static(
                 "read",
@@ -107,7 +104,6 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                 py::arg("chunk_bytes") = py::none(),
                 py::arg("levels") = compressed::enums::levels::none,
                 py::arg("cross_channel") = py::none(),
-                py::arg("predict_layers") = false,
                 py::arg("postprocess") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
@@ -155,10 +151,6 @@ with the image metadata.
                       better, chosen per chunk. Decompressing such a channel on its own also decompresses the channels it
                       is predicted from. For cpu codecs this only applies to untiled images from host memory or files.
                       None (default) enables this for all codecs except cascaded_gpu.
-:param predict_layers: Also predict the R, G, B channels of every other layer (render pass) from those of the beauty
-                       where that compresses better, chosen per chunk. Decompressing such a channel on its own also
-                       decompresses its beauty channel. This needs a gpu codec and cross_channel, and chunks that are
-                       modified later do not use it. The default is False.
 :param postprocess: A function that modifies the pixels before they are compressed, e.g. to convert their colors. It is
                     called with the index of the channel in the file and a 1D array of whole scanlines of that channel.
                     It is called multiple times for each channel, with different scanlines each time.
@@ -186,7 +178,6 @@ with the image metadata.
                 py::arg("chunk_bytes") = py::none(),
                 py::arg("levels") = compressed::enums::levels::none,
                 py::arg("cross_channel") = py::none(),
-                py::arg("predict_layers") = false,
                 py::arg("postprocess") = py::none(),
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
@@ -204,7 +195,6 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param chunk_bytes: Chunk size for compression (the codec's tuned default if None).
 :param levels: Downsampled levels to build while compressing, see `read`.
 :param cross_channel: See `read`.
-:param predict_layers: See `read`.
 :param postprocess: A function that modifies the pixels before they are compressed, see `read`.
 :returns: The decoded, compressed image.
             )doc")
@@ -467,7 +457,6 @@ This decompresses the whole image. Passing ``levels=`` when reading or construct
                 py::arg("block_bytes") = py::none(),
                 py::arg("chunk_bytes") = py::none(),
                 py::arg("cross_channel") = py::none(),
-                py::arg("predict_layers") = false,
                 R"doc(
 Construct an image by compressing channels straight from GPU memory. Each channel is a 2D ``(height, width)`` CuPy
 array, PyTorch cuda tensor or other ``__cuda_array_interface__`` object, all with the same dtype and shape. With a gpu
@@ -477,7 +466,6 @@ codec the data never leaves the device.
 :param channel_names: Optional names, one per channel.
 :param codec: The codec, a gpu codec by default.
 :param cross_channel: See `read`.
-:param predict_layers: See `read`.
 :return: The compressed image.
             )doc")
 

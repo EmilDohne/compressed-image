@@ -1,14 +1,10 @@
 # Add a CUDA plugin as the shared library compressed_<NAME>_plugin, which is loaded at runtime by that name (see
 # compressed/cuda/plugins/plugin.h).
 #
-# SOURCES default to <NAME>/<NAME>_kernels.cu relative to the calling directory, which has to be plugins/.
+# The source file is <NAME>/<NAME>_kernels.cu relative to the calling directory, which has to be plugins/.
 function(compressed_add_cuda_plugin NAME)
-   cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES")
-   if (NOT ARG_SOURCES)
-      set(ARG_SOURCES ${NAME}/${NAME}_kernels.cu)
-   endif ()
    set(_target compressed_${NAME}_plugin)
-   add_library(${_target} SHARED ${ARG_SOURCES})
+   add_library(${_target} SHARED ${NAME}/${NAME}_kernels.cu)
 
    target_compile_features(${_target} PRIVATE cxx_std_20)
    set_target_properties(${_target} PROPERTIES

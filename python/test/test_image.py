@@ -542,9 +542,9 @@ def test_codec_defaults_and_cross_channel_everywhere():
     defaults = compressed.get_codec_defaults(compressed.Codec.zstd)
     assert defaults == {"block_bytes": 32 * 1024, "chunk_bytes": 16 * 1024 * 1024, "level": 4}
 
-    # Without cross_channel and predict_layers.
+    # Without cross_channel.
     rgb = [np.full((16, 64), value, np.float32) for value in (1.0, 2.0, 3.0)]
-    image = compressed.Image(np.float32, rgb, 64, 16, ["R", "G", "B"], cross_channel=False, predict_layers=False)
+    image = compressed.Image(np.float32, rgb, 64, 16, ["R", "G", "B"], cross_channel=False)
     for channel, expected in zip(image.get_decompressed(), rgb):
         assert np.array_equal(channel, expected)
     with open(os.path.join(_BASE_IMAGE_PATH_ABS, "multilayer_1920x1080.exr"), "rb") as file:

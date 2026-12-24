@@ -1,6 +1,6 @@
 /*
-What the prediction of a chunk from another one (cross_kernels.cu, layers_kernels.cu) and the choice of a predictor
-(med_kernels.cu) have in common.
+What the prediction of a chunk from another one (cross_kernels.cu) and the choice of a predictor (med_kernels.cu) have
+in common.
 
 This header file includes the following:
 

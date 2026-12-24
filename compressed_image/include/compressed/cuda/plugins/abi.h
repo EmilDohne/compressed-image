@@ -18,9 +18,6 @@ run_planepack_backward (const filter_batch&, const size_t* packed_lengths)
 run_cross_estimate, run_cross_select, run_cross_forward, run_cross_backward
     Prediction of the channels of a colour group from each other, see cross.h.
 
-run_layers_estimate, run_layers_select, run_layers_forward
-    Prediction of the channels of a layer from those of the beauty, see layers.h.
-
 run_gather, run_gather_2d
     Batched copies, see gather.h.
 
@@ -150,17 +147,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 size_t length = 0;
             };
 
-            /// \brief The three chunks of a colour group and those of the beauty they may be predicted from.
-            struct layer_group
-            {
-                /// The byte offset of each chunk of the layer in the batch.
-                size_t channels[3] = {};
-                /// The byte offset of each chunk of the beauty in the batch.
-                size_t beauty[3] = {};
-                /// The length of each chunk in bytes.
-                size_t length = 0;
-            };
-
             /// \brief The estimated size of the chunks of a colour group, in bits of the sampled elements.
             struct channel_costs
             {
@@ -170,26 +156,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 unsigned long long differences[3] = {};
             };
 
-            /// \brief The estimated size of the chunks of a layer, in bits of the sampled elements.
-            struct layer_costs
-            {
-                /// Each channel stored as it is.
-                unsigned long long channels[3] = {};
-                /// Each channel stored as the difference to the beauty.
-                unsigned long long to_beauty[3] = {};
-                /// The difference between two channels, in the order 0-1, 0-2 and 1-2.
-                unsigned long long differences[3] = {};
-                /// The difference between two channels that are both stored as the difference to the beauty.
-                unsigned long long to_beauty_differences[3] = {};
-            };
-
             /// \brief The groups of a batch that are predicted together.
-            template<typename Group>
             struct group_batch
             {
                 /// The buffer holding the chunks of all groups.
                 std::byte* base = nullptr;
-                const Group* groups = nullptr;
+                const channel_group* groups = nullptr;
                 /// The number of groups.
                 size_t count = 0;
                 /// The length of the longest chunk in bytes.

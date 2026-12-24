@@ -9,7 +9,7 @@ detail::resolve_params
 detail::tile_grid, detail::gather_tiles, detail::deinterleave_tiles, detail::auto_tile_shape
     Channels whose chunks are tiles instead of runs of whole scanlines.
 
-detail::colour_groups, detail::layer_references, detail::chunk_groups
+detail::colour_groups, detail::chunk_groups
     Which channels may be predicted from each other, by their names.
 
 detail::compress_gpu
@@ -172,8 +172,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             enums::levels levels = enums::levels::none;
             /// See `params::cross_channel`.
             bool cross_channel = true;
-            /// See `params::predict_layers`.
-            bool predict_layers = false;
 
             /// Convert back to `params` to pass on to a constructor. Resolving them again does not change them.
             params as_params() const
@@ -186,8 +184,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     .gpu_device = gpu_device,
                     .tile_width = tile_width,
                     .tile_height = tile_height,
-                    .cross_channel = cross_channel,
-                    .predict_layers = predict_layers};
+                    .cross_channel = cross_channel};
             }
         };
 
@@ -261,8 +258,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 .chunk_bytes = p.chunk_bytes.value_or(defaults.chunk_bytes),
                 .gpu_device = 0,
                 // The run-length and bit-packing stages of cascaded compress worse with it.
-                .cross_channel = p.cross_channel.value_or(codec != enums::codec::cascaded_gpu),
-                .predict_layers = p.predict_layers};
+                .cross_channel = p.cross_channel.value_or(codec != enums::codec::cascaded_gpu)};
             if (resolved.level > 9)
             {
                 throw std::invalid_argument(
@@ -610,58 +606,19 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             return groups;
         }
 
-        /// The group each colour group may be predicted from with `params::predict_layers`.
-        ///
-        /// This is the beauty, the R, G and B channels without a layer name, for all R, G, B layers except
-        /// cryptomattes.
-        ///
-        /// \param names          The names of the channels.
-        /// \param channel_groups The result of `colour_groups`.
-        ///
-        /// \return The index of the group, or the largest size_t for a group without one.
-        inline std::vector<size_t> layer_references(
-            std::span<const std::string> names,
-            std::span<const std::array<size_t, 3>> channel_groups)
-        {
-            constexpr size_t none = static_cast<size_t>(-1);
-            const auto is_rgb = [&](const std::array<size_t, 3>& members)
-            { return std::toupper(static_cast<unsigned char>(names[members[0]].back())) == 'R'; };
-            size_t beauty = none;
-            for (size_t g = 0; g < channel_groups.size(); ++g)
-            {
-                if (is_rgb(channel_groups[g]) && names[channel_groups[g][0]].find('.') == std::string::npos)
-                {
-                    beauty = g;
-                }
-            }
-            std::vector<size_t> references(channel_groups.size(), none);
-            for (size_t g = 0; g < channel_groups.size() && beauty != none; ++g)
-            {
-                if (g != beauty && is_rgb(channel_groups[g]) &&
-                    names[channel_groups[g][0]].find("Cryptomatte") == std::string::npos)
-                {
-                    references[g] = beauty;
-                }
-            }
-            return references;
-        }
-
         /// The groups of chunks that may be predicted from each other.
         ///
         /// \param channel_groups The groups of channels, see `colour_groups`.
         /// \param first_chunk    The index of the first chunk of every channel in the batch.
         /// \param chunks         The number of chunks per channel.
-        /// \param references     The result of `layer_references`, or empty.
         inline std::vector<cuda::chunk_group> chunk_groups(
             std::span<const std::array<size_t, 3>> channel_groups,
             std::span<const size_t> first_chunk,
-            const size_t chunks,
-            std::span<const size_t> references = {})
+            const size_t chunks)
         {
             std::vector<cuda::chunk_group> groups;
-            for (size_t g = 0; g < channel_groups.size(); ++g)
+            for (const auto& channels : channel_groups)
             {
-                const auto& channels = channel_groups[g];
                 for (size_t k = 0; k < chunks; ++k)
                 {
                     groups.push_back(
@@ -669,10 +626,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                              first_chunk[channels[0]] + k,
                              first_chunk[channels[1]] + k,
                              first_chunk[channels[2]] + k}});
-                    if (!references.empty() && references[g] != static_cast<size_t>(-1))
-                    {
-                        groups.back().reference = references[g] * chunks + k;
-                    }
                 }
             }
             return groups;
@@ -724,12 +677,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             std::vector<cuda::chunk_group> groups;
             if (resolved.cross_channel && names.size() == channels.size() && !channels.empty())
             {
-                const auto channel_groups = colour_groups(names);
-                groups = chunk_groups(
-                    channel_groups,
-                    first_piece,
-                    first_piece[1] - first_piece[0],
-                    resolved.predict_layers ? layer_references(names, channel_groups) : std::vector<size_t>{});
+                groups = chunk_groups(colour_groups(names), first_piece, first_piece[1] - first_piece[0]);
             }
 
             const auto context = cuda::make_compression_context<T>(

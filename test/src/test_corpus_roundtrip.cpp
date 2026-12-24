@@ -50,7 +50,8 @@ namespace
             {
                 continue;
             }
-            auto decompressed = compressed::image<T>::read(path, {}, {.codec = codec}).get_decompressed();
+            const auto image = compressed::image<T>::read(path, {}, {.codec = codec});
+            const auto decompressed = image.get_decompressed();
             REQUIRE(decompressed.size() == expected.size());
             for (size_t c = 0; c < expected.size(); ++c)
             {
@@ -63,29 +64,10 @@ namespace
                     " channel ",
                     c);
                 CHECK(bit_equal(decompressed[c], expected[c]));
-            }
-            if (!compressed::enums::is_gpu_codec(codec))
-            {
-                continue;
-            }
-            // With cross-layer prediction. For zstd_gpu every channel is also decompressed on its own.
-            const auto layered = compressed::image<T>::read(path, {}, {.codec = codec, .predict_layers = true});
-            decompressed = layered.get_decompressed();
-            REQUIRE(decompressed.size() == expected.size());
-            for (size_t c = 0; c < expected.size(); ++c)
-            {
-                INFO(
-                    path.filename().string(),
-                    " <",
-                    typeid(T).name(),
-                    "> ",
-                    compressed::enums::to_string(codec),
-                    " predict_layers channel ",
-                    c);
-                CHECK(bit_equal(decompressed[c], expected[c]));
                 if (codec == compressed::enums::codec::zstd_gpu)
                 {
-                    CHECK(bit_equal(layered.channel(c).get_decompressed(), expected[c]));
+                    // On its own, which also needs the channel it may be predicted from.
+                    CHECK(bit_equal(image.channel(c).get_decompressed(), expected[c]));
                 }
             }
         }

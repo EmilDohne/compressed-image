@@ -16,6 +16,6 @@ compressed_add_cuda_plugin(f2h)
 compressed_add_cuda_plugin(quant)      # q255 and q65535
 compressed_add_cuda_plugin(gather)     # batched device copies
 compressed_add_cuda_plugin(reduce)     # 4x level downsampling
-compressed_add_cuda_plugin(cross SOURCES cross/cross_kernels.cu cross/layers_kernels.cu)   # cross-channel and layers
+compressed_add_cuda_plugin(cross)      # cross-channel prediction
 
 set_property(GLOBAL PROPERTY COMPRESSED_IMAGE_CUDA_PLUGINS_ADDED TRUE)

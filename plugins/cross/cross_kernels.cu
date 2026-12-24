@@ -234,7 +234,7 @@ namespace cross
     }
 
     template<typename U, prediction_domain Domain>
-    void launch_estimate(const plugin::abi::group_batch<channel_group>& batch, channel_costs* costs)
+    void launch_estimate(const plugin::abi::group_batch& batch, channel_costs* costs)
     {
         plugin::for_each_slice(
             batch.count,
@@ -247,7 +247,7 @@ namespace cross
     }
 
     template<typename U, prediction_domain Domain>
-    void launch_forward(const plugin::abi::group_batch<channel_group>& batch, const int8_t* parents)
+    void launch_forward(const plugin::abi::group_batch& batch, const int8_t* parents)
     {
         plugin::for_each_slice(
             batch.count,
@@ -274,9 +274,8 @@ namespace cross
 extern "C"
 {
     /// Add the costs of every group to `costs`, which has to be zero before the call.
-    PLUGIN_EXPORT cudaError_t run_cross_estimate(
-        const plugin::abi::group_batch<plugin::abi::channel_group>& batch,
-        plugin::abi::channel_costs* costs)
+    PLUGIN_EXPORT cudaError_t
+    run_cross_estimate(const plugin::abi::group_batch& batch, plugin::abi::channel_costs* costs)
     {
         return plugin::guarded(
             [&]
@@ -313,8 +312,7 @@ extern "C"
     }
 
     /// Replace the chunks that have a parent by the difference to it.
-    PLUGIN_EXPORT cudaError_t
-    run_cross_forward(const plugin::abi::group_batch<plugin::abi::channel_group>& batch, const int8_t* parents)
+    PLUGIN_EXPORT cudaError_t run_cross_forward(const plugin::abi::group_batch& batch, const int8_t* parents)
     {
         return plugin::guarded(
             [&]

@@ -127,10 +127,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// This shares the compressed data of the other chunk, which can still be replaced in its channel.
             std::shared_ptr<const compressed_chunk> parent{};
 
-            /// \brief The chunk of the beauty this one is predicted from, see `params::predict_layers`. If there is a
-            /// parent as well, its values have to be added first.
-            std::shared_ptr<const compressed_chunk> reference{};
-
             /// \brief The size of the chunk in bytes if the filter `planepack` made it shorter, otherwise 0. The blocks
             /// then hold the shorter data.
             size_t unpacked_bytes = 0;
@@ -180,7 +176,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     this->unpacked_bytes);
                 out.parent = this->parent;
                 out.cross_group = this->cross_group;
-                out.reference = this->reference;
                 return out;
             }
 
@@ -197,11 +192,10 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 out->unpacked_bytes = this->unpacked_bytes;
                 out->parent = this->parent;
                 out->cross_group = this->cross_group;
-                out->reference = this->reference;
                 return out;
             }
 
-            /// \brief The compressed size in bytes, without that of the parent or reference.
+            /// \brief The compressed size in bytes, without that of the parent.
             [[nodiscard]] size_t csize() const
             {
                 return this->compressed_data->bytes();
@@ -253,9 +247,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
             /// If this is not set or `cross::s_auto_star`, the chunks are only predicted from one that is not predicted
             /// itself. With `cross::s_auto` all combinations are considered.
             std::optional<std::array<int8_t, 3>> parents{};
-            /// The index of the group of the beauty these chunks may be predicted from. That group must not have a
-            /// reference itself.
-            std::optional<size_t> reference{};
         };
     } // namespace cuda
 } // namespace NAMESPACE_COMPRESSED_IMAGE

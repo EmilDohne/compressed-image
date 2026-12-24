@@ -112,13 +112,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
         /// \note Decompressing such a channel on its own also decompresses those it is predicted from. The cpu codecs
         ///       do not support this for tiles.
         std::optional<bool> cross_channel{};
-        /// Whether to predict the R, G and B channels of each layer from those of the beauty (the ones without a layer
-        /// name), except for cryptomattes. This needs a gpu codec and `cross_channel`.
-        ///
-        /// \note Decompressing such a channel on its own also decompresses the beauty and any channels these are
-        ///       predicted from, which are up to 4 chunks for each chunk. Chunks that are modified later are no longer
-        ///       predicted from the beauty.
-        bool predict_layers = false;
     };
 
     /// A rectangle of an image or channel in pixels: the columns [x, x + width) of the rows [y, y + height).

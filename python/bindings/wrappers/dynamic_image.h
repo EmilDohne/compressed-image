@@ -84,8 +84,7 @@ namespace compressed_py
             std::optional<size_t> block_bytes = std::nullopt,
             std::optional<size_t> chunk_bytes = std::nullopt,
             compressed::enums::levels levels = compressed::enums::levels::none,
-            std::optional<bool> cross_channel = std::nullopt,
-            bool predict_layers = false)
+            std::optional<bool> cross_channel = std::nullopt)
         {
             // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
             auto dtype = py::dtype::from_args(_dtype);
@@ -121,8 +120,7 @@ namespace compressed_py
                             .block_bytes = block_bytes,
                             .chunk_bytes = chunk_bytes,
                             .levels = levels,
-                            .cross_channel = cross_channel,
-                            .predict_layers = predict_layers});
+                            .cross_channel = cross_channel});
                     this->m_class_variant = image;
                 });
         }
@@ -139,7 +137,6 @@ namespace compressed_py
             std::optional<size_t> chunk_bytes = std::nullopt,
             compressed::enums::levels levels = compressed::enums::levels::none,
             std::optional<bool> cross_channel = std::nullopt,
-            bool predict_layers = false,
             std::optional<py::function> postprocess = std::nullopt)
         {
             // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
@@ -163,8 +160,7 @@ namespace compressed_py
                          .block_bytes = block_bytes,
                          .chunk_bytes = chunk_bytes,
                          .levels = levels,
-                         .cross_channel = cross_channel,
-                         .predict_layers = predict_layers});
+                         .cross_channel = cross_channel});
                     return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
                 });
         }
@@ -182,7 +178,6 @@ namespace compressed_py
             std::optional<size_t> chunk_bytes = std::nullopt,
             compressed::enums::levels levels = compressed::enums::levels::none,
             std::optional<bool> cross_channel = std::nullopt,
-            bool predict_layers = false,
             std::optional<py::function> postprocess = std::nullopt)
         {
             auto dtype = py::dtype::from_args(_dtype);
@@ -210,8 +205,7 @@ namespace compressed_py
                          .block_bytes = block_bytes,
                          .chunk_bytes = chunk_bytes,
                          .levels = levels,
-                         .cross_channel = cross_channel,
-                         .predict_layers = predict_layers});
+                         .cross_channel = cross_channel});
                     return std::make_shared<dynamic_image>(std::make_shared<compressed::image<T>>(std::move(image)));
                 });
         }
@@ -410,8 +404,7 @@ namespace compressed_py
             std::optional<uint8_t> level,
             std::optional<size_t> block_bytes,
             std::optional<size_t> chunk_bytes,
-            std::optional<bool> cross_channel,
-            bool predict_layers)
+            std::optional<bool> cross_channel)
         {
             if (arrays.empty())
             {
@@ -459,8 +452,7 @@ namespace compressed_py
                             .level = level,
                             .block_bytes = block_bytes,
                             .chunk_bytes = chunk_bytes,
-                            .cross_channel = cross_channel,
-                            .predict_layers = predict_layers});
+                            .cross_channel = cross_channel});
                     return std::make_shared<dynamic_image>(std::move(image));
                 });
         }

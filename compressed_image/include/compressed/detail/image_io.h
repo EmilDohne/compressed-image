@@ -507,17 +507,12 @@ namespace NAMESPACE_COMPRESSED_IMAGE
 
         // The channels that may be predicted from each other.
         std::vector<std::array<size_t, 3>> colour_groups;
-        std::vector<size_t> layer_references;
         if (resolved.cross_channel)
         {
             const std::vector<std::string> names(
                 spec.channelnames.begin() + chbegin,
                 spec.channelnames.begin() + chend);
             colour_groups = detail::colour_groups(names);
-            if (enums::is_gpu_codec(resolved.codec) && resolved.predict_layers)
-            {
-                layer_references = detail::layer_references(names, colour_groups);
-            }
         }
 
         const size_t channel_width = static_cast<size_t>(spec.width);
@@ -630,7 +625,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                 {
                     first_chunks.push_back(static_cast<size_t>(channel_idx) * band_chunks);
                 }
-                const auto groups = detail::chunk_groups(colour_groups, first_chunks, band_chunks, layer_references);
+                const auto groups = detail::chunk_groups(colour_groups, first_chunks, band_chunks);
                 std::vector<cuda::compressed_chunk<T>> chunks;
                 auto compressor = cuda::make_compressor<T>(resolved.codec);
                 std::visit(

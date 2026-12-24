@@ -290,7 +290,6 @@ class Image:
         chunk_bytes: typing.SupportsInt | None = None,
         levels: Levels = ...,
         cross_channel: bool | None = None,
-        predict_layers: bool = False,
     ) -> None:
         ...
 
@@ -308,7 +307,6 @@ class Image:
         chunk_bytes: typing.SupportsInt | None = None,
         levels: Levels = ...,
         cross_channel: bool | None = None,
-        predict_layers: bool = False,
         postprocess: collections.abc.Callable[[int, numpy.ndarray], numpy.ndarray | None] | None = None,
     ) -> Image:
         ...
@@ -328,7 +326,6 @@ class Image:
         chunk_bytes: typing.SupportsInt | None = None,
         levels: Levels = ...,
         cross_channel: bool | None = None,
-        predict_layers: bool = False,
         postprocess: collections.abc.Callable[[int, numpy.ndarray], numpy.ndarray | None] | None = None,
     ) -> Image:
         ...
@@ -489,7 +486,6 @@ class Image:
         block_bytes: typing.SupportsInt | None = None,
         chunk_bytes: typing.SupportsInt | None = None,
         cross_channel: bool | None = None,
-        predict_layers: bool = False,
     ) -> Image:
         """Construct an image from CUDA arrays, one 2D (height, width) __cuda_array_interface__ object per channel."""
         ...

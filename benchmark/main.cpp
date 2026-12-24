@@ -50,9 +50,6 @@ static const std::optional<bool> s_cross_channel = []
     return v ? std::optional<bool>(*v != 0) : std::nullopt;
 }();
 
-/// Whether to use cross-layer prediction (params::predict_layers).
-static const bool s_predict_layers = env_optional("COMPRESSED_BENCH_PREDICT_LAYERS").value_or(0) != 0;
-
 /// \brief The compression parameters for `codec` with the settings above.
 compressed::params bench_params(const compressed::enums::codec codec)
 {
@@ -62,8 +59,7 @@ compressed::params bench_params(const compressed::enums::codec codec)
         .block_bytes = s_block_size,
         .chunk_bytes = s_chunk_size,
         .levels = s_levels ? compressed::enums::levels::sparse : compressed::enums::levels::none,
-        .cross_channel = s_cross_channel,
-        .predict_layers = s_predict_layers};
+        .cross_channel = s_cross_channel};
 }
 
 /// \brief Read and compress the image with the settings above.

@@ -43,7 +43,6 @@ splits them into the blocks that nvcomp compresses. The derived classes add the 
 #include "compressed/cuda/plugins/abi.h"
 #include "compressed/cuda/plugins/cross.h"
 #include "compressed/cuda/plugins/gather.h"
-#include "compressed/cuda/plugins/layers.h"
 #include "compressed/cuda/plugins/reduce.h"
 #include "compressed/detail/half.h"
 #include "compressed/enums.h"
@@ -593,7 +592,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         std::vector<const compressed_chunk<T>*> usable;
                         for (const auto& c : candidates[i])
                         {
-                            if (c && !c->parent && !c->reference && c->size() == inputs[i].size() && !inputs[i].empty())
+                            if (c && !c->parent && c->size() == inputs[i].size() && !inputs[i].empty())
                             {
                                 usable.push_back(c.get());
                             }
@@ -1078,12 +1077,9 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::unordered_set<const void*> parents;
                     for (const auto& chunk : chunks)
                     {
-                        for (const auto* link : {&chunk.parent, &chunk.reference})
+                        if (chunk.parent)
                         {
-                            if (*link)
-                            {
-                                parents.insert((*link)->compressed_data.get());
-                            }
+                            parents.insert(chunk.parent->compressed_data.get());
                         }
                     }
                     std::map<std::vector<size_t>, std::vector<size_t>> by_sizes;
@@ -1104,7 +1100,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     };
                     for (size_t i = 0; i < chunks.size(); ++i)
                     {
-                        if (chunks[i].csize() == 0 || chunks[i].parent || chunks[i].reference ||
+                        if (chunks[i].csize() == 0 || chunks[i].parent ||
                             parents.contains(chunks[i].compressed_data.get()))
                         {
                             continue;
@@ -1159,11 +1155,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                         {
                             is_pending[i] = 1;
                         }
-                        std::vector<std::vector<size_t>> family(groups.size());
-                        for (size_t g = 0; g < groups.size(); ++g)
-                        {
-                            family.at(groups[g].reference.value_or(g)).push_back(g);
-                        }
                         std::vector<char> placed(inputs.size(), 0);
                         order.clear();
                         for (const size_t i : pending)
@@ -1179,16 +1170,13 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 placed[i] = 1;
                                 continue;
                             }
-                            for (const size_t g : family[groups[group_of[i]].reference.value_or(group_of[i])])
+                            for (const size_t member : groups[group_of[i]].chunks)
                             {
-                                for (const size_t member : groups[g].chunks)
+                                if (is_pending[member] && !placed[member])
                                 {
-                                    if (is_pending[member] && !placed[member])
-                                    {
-                                        order.push_back(member);
-                                        glue.push_back(1);
-                                        placed[member] = 1;
-                                    }
+                                    order.push_back(member);
+                                    glue.push_back(1);
+                                    placed[member] = 1;
                                 }
                             }
                             glue.back() = 0;
@@ -1236,9 +1224,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         return;
                     }
-                    if (std::ranges::none_of(
-                            pending,
-                            [&](const size_t i) { return chunks[i]->parent || chunks[i]->reference; }))
+                    if (std::ranges::none_of(pending, [&](const size_t i) { return chunks[i]->parent != nullptr; }))
                     {
                         const auto batches =
                             split_batches(pending, max_batch_bytes, [&](size_t i) { return outputs[i].size_bytes(); });
@@ -1285,27 +1271,25 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     };
                     for (size_t k = 0; k < entries.size(); ++k)
                     {
-                        for (const auto* link : {&all[entries[k]]->parent, &all[entries[k]]->reference})
+                        const auto* parent = all[entries[k]]->parent.get();
+                        if (!parent)
                         {
-                            if (!*link)
-                            {
-                                continue;
-                            }
-                            auto [it, inserted] = index_of.emplace((*link)->compressed_data.get(), all.size());
-                            if (inserted)
-                            {
-                                all.push_back(link->get());
-                                // This has no output, only its size is used.
-                                all_outputs.push_back(pitched_span<T>::contiguous(nullptr, (*link)->size()));
-                                scratch.push_back(1);
-                                entries.push_back(it->second);
-                            }
-                            const size_t a = root(entries[k]);
-                            const size_t b = root(it->second);
-                            if (a != b)
-                            {
-                                link_of[a] = b;
-                            }
+                            continue;
+                        }
+                        auto [it, inserted] = index_of.emplace(parent->compressed_data.get(), all.size());
+                        if (inserted)
+                        {
+                            all.push_back(parent);
+                            // This has no output, only its size is used.
+                            all_outputs.push_back(pitched_span<T>::contiguous(nullptr, parent->size()));
+                            scratch.push_back(1);
+                            entries.push_back(it->second);
+                        }
+                        const size_t a = root(entries[k]);
+                        const size_t b = root(it->second);
+                        if (a != b)
+                        {
+                            link_of[a] = b;
                         }
                     }
                     // Place the chunks of a family next to each other and mark all but the last one so that they are
@@ -1639,12 +1623,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     std::vector<int8_t> cross_parents;
                     std::vector<pipeline_variant> cross_variant;
                     cuda_device_buffer_async<int8_t> device_parents;
-
-                    // The same for the prediction of a layer from the beauty, which is done before that.
-                    std::vector<size_t> layer_groups;
-                    std::vector<abi::layer_group> layer_table;
-                    std::vector<int8_t> layer_flags;
-                    cuda_device_buffer_async<int8_t> device_layer_flags;
                     if (!group_of.empty())
                     {
                         constexpr size_t none = static_cast<size_t>(-1);
@@ -1692,38 +1670,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             const auto forced = groups[group].parents.value_or(
                                 std::array<int8_t, 3>{cross::s_auto_star, cross::s_auto_star, cross::s_auto_star});
                             cross_parents.insert(cross_parents.end(), forced.begin(), forced.end());
-                            if (const auto reference = groups[group].reference;
-                                reference && layers::instance().available())
-                            {
-                                const auto& beauty = groups[*reference].chunks;
-                                if (std::ranges::all_of(
-                                        beauty,
-                                        [&](const size_t m)
-                                        { return where[m] != none && inputs[m].size_bytes() == bytes; }))
-                                {
-                                    layer_groups.push_back(group);
-                                    auto& layer_entry = layer_table.emplace_back();
-                                    layer_entry.length = bytes;
-                                    for (size_t c = 0; c < members.size(); ++c)
-                                    {
-                                        layer_entry.channels[c] = offsets[where[members[c]]];
-                                        layer_entry.beauty[c] = offsets[where[beauty[c]]];
-                                    }
-                                }
-                            }
-                        }
-                        if (!layer_groups.empty())
-                        {
-                            layer_flags.assign(layer_groups.size() * 3, 0);
-                            device_layer_flags = make_device_buffer_async<int8_t>(layer_flags.size());
-                            layers::instance().forward(
-                                device_uncompressed.get(),
-                                layer_table,
-                                device_layer_flags.get(),
-                                prediction_layout{
-                                    context.row_stride,
-                                    sizeof(T),
-                                    compressor::domain_of(pipeline_variant::none)});
                         }
                         if (!cross_groups.empty())
                         {
@@ -1898,10 +1844,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     {
                         device_block_bytes.to_host(host_block_bytes);
                     }
-                    if (!layer_groups.empty())
-                    {
-                        device_layer_flags.to_host(layer_flags);
-                    }
                     if (device_modes.get() != nullptr)
                     {
                         device_modes.to_host(modes);
@@ -1972,19 +1914,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                             }
                         }
                     }
-                    // The references to the beauty are set last. A parent does not need one as the prediction between
-                    // the channels is reverted first.
-                    for (size_t a = 0; a < layer_groups.size(); ++a)
-                    {
-                        const auto& group = groups[layer_groups[a]];
-                        for (size_t c = 0; c < 3; ++c)
-                        {
-                            if (layer_flags[a * 3 + c] != 0)
-                            {
-                                out[group.chunks[c]].reference = out[groups[*group.reference].chunks[c]].share();
-                            }
-                        }
-                    }
                     cuda_api::instance().stream_synchronize(cudaStreamPerThread);
                 }
 
@@ -2028,7 +1957,7 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                     auto& cache = parent_cache::instance();
                     const size_t batch = validate ? cache.begin_batch() : 0;
                     const auto keepable = [&](const compressed_chunk<T>& chunk)
-                    { return validate && chunk.cross_group && !chunk.parent && !chunk.reference; };
+                    { return validate && chunk.cross_group && !chunk.parent; };
                     std::vector<parent_cache::buffer> found(indices.size());
                     for (size_t g = 0; g < indices.size(); ++g)
                     {
@@ -2252,24 +2181,6 @@ namespace NAMESPACE_COMPRESSED_IMAGE
                                 sizeof(T),
                                 compressor::domain_of(static_cast<pipeline_variant>(level % s_variant_count)));
                         }
-
-                        // Then revert the prediction from the beauty, which is the same operation.
-                        std::vector<abi::chunk_link> layer_links;
-                        for (size_t g = 0; g < indices.size(); ++g)
-                        {
-                            const auto* chunk = chunks[indices[g]];
-                            if (chunk->reference)
-                            {
-                                layer_links.push_back(
-                                    {results[g],
-                                     results[position.at(chunk->reference->compressed_data.get())],
-                                     outputs[indices[g]].size_bytes()});
-                            }
-                        }
-                        cross::instance().backward(
-                            layer_links,
-                            sizeof(T),
-                            compressor::domain_of(pipeline_variant::none));
                     }
 
                     // Page-locked outputs can be written directly. All others are downloaded to page-locked memory
