@@ -80,7 +80,7 @@ jobs:
     # The "Read compressed file ..." tests are skipped, as they would exceed the job limit of 6 hours. The sanitizer job
     # runs them.
     - name: run-valgrind
-      timeout-minutes: 120
+      timeout-minutes: 240
       working-directory: ${{github.workspace}}/build/test
       run: |
         sudo apt-get update
