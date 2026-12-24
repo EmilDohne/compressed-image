@@ -50,11 +50,11 @@ set(SPHINX_INDEX_FILE ${SPHINX_BUILD}/index.html)
 
 # Find all .rst files in the source directory and its subdirectories
 file(GLOB_RECURSE RST_FILES CONFIGURE_DEPENDS ${SPHINX_SOURCE}/*.rst)
-file(GLOB_RECURSE SPHINX_STATIC_FILES CONFIGURE_DEPENDS ${SPHINX_SOURCE}/_static/*)
+file(GLOB_RECURSE SPHINX_STATIC_FILES CONFIGURE_DEPENDS ${SPHINX_SOURCE}/_static/* ${SPHINX_SOURCE}/images/*)
 
 # Only regenerate Sphinx when:
 # - Doxygen has rerun
-# - Our doc *.rst files have been updated
+# - Our doc *.rst files or images have been updated
 # - The Sphinx config has been updated
 
 add_custom_command(OUTPUT ${SPHINX_INDEX_FILE}

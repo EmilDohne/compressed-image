@@ -67,7 +67,7 @@ If you expected the gpu to be used but it is not, ``cuda::report()`` / ``compres
 whether the runtime, nvcomp or the device is missing, the versions of the driver and the runtime, and the file that
 each library was loaded from. Common causes are a second CUDA toolkit earlier on the search path and filter plugins
 that are not next to the binary. A missing filter plugin is not an error and only leads to a worse compression ratio,
-which can be checked with ``cuda.filters_available()``. See :ref:`gpu_queries`.
+which can be checked with ``cuda.filters_available()``. See :ref:`gpu` and :ref:`gpu_queries`.
 
 prefer lazy channels
 *********************

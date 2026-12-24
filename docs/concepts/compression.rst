@@ -15,11 +15,14 @@ for more information).
 
 The compressed data is stored as a 3-dimensional ndarray that descends as follows
 
+.. raw:: html
+    :file: ../images/diagrams/layout.svg
+
 - channel
 - chunk
 - block
 
-where a ``block`` is the unit being compressed, this is typically quite small, 32-128KB by default depending on the codec (see
+where a ``block`` is the unit being compressed, this is typically quite small, 16-128KB by default depending on the codec (see
 ``compressed::get_codec_defaults``). A ``chunk`` is the
 highest level that is transparent to the user, this is the container that you as a user would set. While a channel contains
 all the ``chunks`` for a single channel.
@@ -29,13 +32,16 @@ This compression/decompression logic is handled by one of two back-ends, selecte
 `nvcomp <https://developer.nvidia.com/nvcomp>`_ (CUDA) for the ``*_gpu`` codecs. The chunk/block layout
 described above is the same either way, so the choice of back-end is transparent to your code.
 
+Before they are compressed, the pixels pass through a number of :ref:`filters` that make them easier to compress. For
+the options you can set see :ref:`compression_options`.
+
 
 Compression codecs
 *******************
 
 The ``compressed-image`` api exposes the following compression codecs. The ``*_gpu`` codecs require an NVIDIA
 gpu and the CUDA runtime, but **fall back gracefully to a cpu equivalent** when neither is available, so they
-are always safe to select. See :ref:`best_practices` for guidance on when a gpu codec is worth reaching for,
+are always safe to select. See :ref:`gpu` for how they work, :ref:`best_practices` for guidance on when a gpu codec is worth reaching for,
 and :ref:`gpu_queries` for how to check up front whether the gpu path will be taken.
 
 cpu codecs

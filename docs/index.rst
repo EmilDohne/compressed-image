@@ -156,6 +156,9 @@ Contents
    code-ref/main.rst
    best_practices.rst
    concepts/compression.rst
+   concepts/filters.rst
+   concepts/options.rst
+   concepts/gpu.rst
    developer/main.rst
    examples/main.rst
    benchmarks.rst
