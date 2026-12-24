@@ -33,13 +33,8 @@ namespace
 } // namespace
 
 
-TEST_CASE("Every filter writes the pinned bytes and round-trips")
+TEST_CASE("Every filter writes the pinned bytes and round-trips" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     using compressed::cuda::enums::filter;
     // Rows of 130 elements, which is not a multiple of the 128 columns of med. The chunks have several tiles, a partial
     // last row and 65 rows.

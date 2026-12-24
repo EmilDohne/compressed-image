@@ -190,13 +190,8 @@ namespace
 } // namespace
 
 
-TEST_CASE("Device I/O: channel round trip through device memory")
+TEST_CASE("Device I/O: channel round trip through device memory" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     channel_round_trip<uint8_t>();
     channel_round_trip<uint16_t>();
     channel_round_trip<uint32_t>();
@@ -205,13 +200,8 @@ TEST_CASE("Device I/O: channel round trip through device memory")
 }
 
 
-TEST_CASE("Device I/O: image round trip with constant and zero channels")
+TEST_CASE("Device I/O: image round trip with constant and zero channels" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     image_round_trip<uint8_t>();
     image_round_trip<uint16_t>();
     image_round_trip<uint32_t>();
@@ -220,13 +210,8 @@ TEST_CASE("Device I/O: image round trip with constant and zero channels")
 }
 
 
-TEST_CASE("Device I/O: host memory and wrong sizes are rejected")
+TEST_CASE("Device I/O: host memory and wrong sizes are rejected" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     std::vector<float> host(s_width * s_height, 1.0f);
     CHECK_THROWS_AS(
         compressed::channel<float>(device_span<const float>(host.data(), host.size()), s_width, s_height),

@@ -1148,13 +1148,8 @@ TEST_CASE("Images and channels are owning containers, not views")
 
 // ##########################################################################
 // ##########################################################################
-TEST_CASE("Identical gpu chunks share their compressed bytes")
+TEST_CASE("Identical gpu chunks share their compressed bytes" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     // Three identical channels and a different one, each with several chunks.
     constexpr size_t width = 512;
     constexpr size_t height = 1200;

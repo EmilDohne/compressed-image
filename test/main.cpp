@@ -5,6 +5,7 @@
 #include <mutex>
 #include <vector>
 
+#include "compressed/cuda/gpu.h"
 #include "compressed/detail/scoped_timer.h"
 #include "doctest.h"
 
@@ -390,6 +391,11 @@ int main(int argc, char** argv)
 
     doctest::Context context;
     context.applyCommandLine(argc, argv);
+    // The tests of the suite "gpu" are skipped without a gpu.
+    if (!compressed::cuda::is_available())
+    {
+        context.addFilter("test-suite-exclude", "gpu");
+    }
     const int res = context.run();
 
     compressed::detail::instrumentor::get().end_session();

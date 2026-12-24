@@ -218,11 +218,11 @@ namespace
 } // namespace
 
 
-TEST_CASE("Cross-channel prediction round-trips every mode, type and IEEE edge pattern")
+TEST_CASE("Cross-channel prediction round-trips every mode, type and IEEE edge pattern" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available() || !compressed::cuda::cross::instance().available())
+    if (!compressed::cuda::cross::instance().available())
     {
-        MESSAGE("CUDA or the cross plugin unavailable, skipping");
+        MESSAGE("The cross plugin is unavailable, skipping");
         return;
     }
     every_mode_roundtrips<uint8_t>();
@@ -233,11 +233,11 @@ TEST_CASE("Cross-channel prediction round-trips every mode, type and IEEE edge p
 }
 
 
-TEST_CASE("Cross-channel groups survive batch splits and skip constant members")
+TEST_CASE("Cross-channel groups survive batch splits and skip constant members" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available() || !compressed::cuda::cross::instance().available())
+    if (!compressed::cuda::cross::instance().available())
     {
-        MESSAGE("CUDA or the cross plugin unavailable, skipping");
+        MESSAGE("The cross plugin is unavailable, skipping");
         return;
     }
     constexpr size_t width = 256;
@@ -354,11 +354,11 @@ TEST_CASE("Images predict colour groups found by channel name and decode single 
 }
 
 
-TEST_CASE("Chunks edited through the iterator keep the cross-channel gain and round-trip")
+TEST_CASE("Chunks edited through the iterator keep the cross-channel gain and round-trip" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available() || !compressed::cuda::cross::instance().available())
+    if (!compressed::cuda::cross::instance().available())
     {
-        MESSAGE("CUDA or the cross plugin unavailable, skipping");
+        MESSAGE("The cross plugin is unavailable, skipping");
         return;
     }
     constexpr size_t width = 512;
@@ -540,11 +540,11 @@ namespace
 } // namespace
 
 
-TEST_CASE("Cross-layer prediction round-trips every type and IEEE edge pattern")
+TEST_CASE("Cross-layer prediction round-trips every type and IEEE edge pattern" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available() || !compressed::cuda::layers::instance().available())
+    if (!compressed::cuda::layers::instance().available())
     {
-        MESSAGE("CUDA or the cross plugin unavailable, skipping");
+        MESSAGE("The layers plugin is unavailable, skipping");
         return;
     }
     layers_roundtrip<uint8_t>();
@@ -626,12 +626,13 @@ TEST_CASE("Images predict their layers from the beauty only when asked, and deco
 }
 
 
-TEST_CASE("f2h colour groups predict in the f2h domain and round-trip with mixed halfable members")
+TEST_CASE(
+    "f2h colour groups predict in the f2h domain and round-trip with mixed halfable members" *
+    doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available() || !compressed::cuda::cross::instance().available() ||
-        !compressed::cuda::filter::f2h::instance().available())
+    if (!compressed::cuda::cross::instance().available() || !compressed::cuda::filter::f2h::instance().available())
     {
-        MESSAGE("CUDA, the cross or the f2h plugin unavailable, skipping");
+        MESSAGE("The cross or the f2h plugin is unavailable, skipping");
         return;
     }
     using compressed::cuda::gpu_filter;

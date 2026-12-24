@@ -78,13 +78,8 @@ TEST_CASE("Schunk: initialize with data")
 
 // ##########################################################################
 // ##########################################################################
-TEST_CASE("Schunk: get gpu chunk by nvcomp context")
+TEST_CASE("Schunk: get gpu chunk by nvcomp context" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     test_util::parametrize<uint8_t, uint16_t, uint32_t, float>(
         [&]<typename T>([[maybe_unused]] T type)
         {

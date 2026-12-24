@@ -145,13 +145,9 @@ namespace
 } // namespace
 
 
-TEST_CASE("hilbert walks every tile shape up to 127 x 127 along the generalized Hilbert curve")
+TEST_CASE(
+    "hilbert walks every tile shape up to 127 x 127 along the generalized Hilbert curve" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     // One chunk for each height from 1 to 127 in one batch. Each element is its own index, so the output is the order.
     for (size_t w = 1; w <= 127; ++w)
     {
@@ -200,13 +196,10 @@ TEST_CASE("hilbert walks every tile shape up to 127 x 127 along the generalized 
 }
 
 
-TEST_CASE("hilbert permutes multi-tile chunks like the reference and round-trips typesizes 1, 2, 4 and 8")
+TEST_CASE(
+    "hilbert permutes multi-tile chunks like the reference and round-trips typesizes 1, 2, 4 and 8" *
+    doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     const auto& plugin = compressed::cuda::filter::hilbert::instance();
     REQUIRE(plugin.available());
     // Only full tiles, remainders in both directions, a partial last row, few rows and one row, as (width, elements).

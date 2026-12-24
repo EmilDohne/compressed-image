@@ -231,13 +231,8 @@ TEST_CASE("Corpus round-trip is bit-exact for every codec and type")
 }
 
 
-TEST_CASE("GPU float pipelines preserve IEEE edge-case bit patterns")
+TEST_CASE("GPU float pipelines preserve IEEE edge-case bit patterns" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     gpu_edge_cases<float, uint32_t>();
     gpu_edge_cases<Imath::half, uint16_t>();
 }
@@ -322,13 +317,8 @@ namespace
 } // namespace
 
 
-TEST_CASE("zigzag, signmag, bitshuffle, med and hilbert round-trip every bit pattern")
+TEST_CASE("zigzag, signmag, bitshuffle, med and hilbert round-trip every bit pattern" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     gpu_filter_roundtrip<uint8_t>();
     gpu_filter_roundtrip<uint16_t>();
     gpu_filter_roundtrip<uint32_t>();
@@ -495,13 +485,8 @@ namespace
 } // namespace
 
 
-TEST_CASE("Vector API skips only constant chunks of zero bits")
+TEST_CASE("Vector API skips only constant chunks of zero bits" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     // Chunks of 16 rows that are 0.0, -0.0, 1.5, a ramp, 2.0 except for the last element, and NaNs with different
     // payloads. Only the first three are constant.
     constexpr size_t width = 256;
@@ -544,13 +529,8 @@ TEST_CASE("Vector API skips only constant chunks of zero bits")
 }
 
 
-TEST_CASE("Page-locked inputs and outputs round-trip through the direct DMA path")
+TEST_CASE("Page-locked inputs and outputs round-trip through the direct DMA path" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     constexpr size_t width = 300;
     constexpr size_t height = 700;
     constexpr size_t count = width * height;
@@ -588,13 +568,9 @@ TEST_CASE("Page-locked inputs and outputs round-trip through the direct DMA path
 }
 
 
-TEST_CASE("Batched filter launches write the per-chunk bytes and round-trip mixed pipelines")
+TEST_CASE(
+    "Batched filter launches write the per-chunk bytes and round-trip mixed pipelines" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     batched_filters_match_per_chunk<uint8_t>();
     batched_filters_match_per_chunk<uint16_t>();
     batched_filters_match_per_chunk<uint32_t>();
@@ -746,13 +722,10 @@ namespace
 } // namespace
 
 
-TEST_CASE("The default gpu pipeline chooses med, no prediction or med2 per chunk and round-trips")
+TEST_CASE(
+    "The default gpu pipeline chooses med, no prediction or med2 per chunk and round-trips" *
+    doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     predictor_choice_roundtrip<uint8_t>();
     predictor_choice_roundtrip<uint16_t>();
     predictor_choice_roundtrip<uint32_t>();
@@ -873,13 +846,8 @@ namespace
 } // namespace
 
 
-TEST_CASE("planepack packs or stores every segment and round-trips with every gpu codec")
+TEST_CASE("planepack packs or stores every segment and round-trips with every gpu codec" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     planepack_roundtrip<uint8_t>();
     planepack_roundtrip<uint16_t>();
     planepack_roundtrip<uint32_t>();
@@ -1529,13 +1497,9 @@ namespace
 } // namespace
 
 
-TEST_CASE("q255 and q65535 round-trip every bit pattern and take integer images read as float")
+TEST_CASE(
+    "q255 and q65535 round-trip every bit pattern and take integer images read as float" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     quant_roundtrip<float>();
     quant_roundtrip<Imath::half>();
     quant_variants<float>();

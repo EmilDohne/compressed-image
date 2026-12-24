@@ -451,13 +451,9 @@ TEST_CASE("auto_tile_shape tiles only images whose 1 MB bands hold fewer than 64
 }
 
 
-TEST_CASE("Wide gpu images are tiled automatically, unless the chunk size or the tiles are set")
+TEST_CASE(
+    "Wide gpu images are tiled automatically, unless the chunk size or the tiles are set" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     constexpr size_t width = 8200;
     constexpr size_t height = 70;
     const auto source = make_pattern<float>(width * height, 5u);
@@ -494,13 +490,10 @@ TEST_CASE("Wide gpu images are tiled automatically, unless the chunk size or the
 }
 
 
-TEST_CASE("Tiles are cut and put back in the engine's copies: host, device and page-locked buffers agree")
+TEST_CASE(
+    "Tiles are cut and put back in the engine's copies: host, device and page-locked buffers agree" *
+    doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("CUDA unavailable, skipping");
-        return;
-    }
     // Partial tiles at both edges, one of them only 1 pixel wide, and constant tiles of a value with different bytes.
     const std::pair<size_t, size_t> tile{128, 64};
     constexpr size_t width = s_width;   // 4 tiles and 5 columns.

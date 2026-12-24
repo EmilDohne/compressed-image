@@ -457,13 +457,10 @@ namespace
     }
 } // namespace
 
-TEST_CASE("Gpu levels equal host build_levels bit for bit (every type, bands, tiles, constant chunks, device input)")
+TEST_CASE(
+    "Gpu levels equal host build_levels bit for bit (every type, bands, tiles, constant chunks, device input)" *
+    doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("no gpu, skipping");
-        return;
-    }
     REQUIRE(compressed::cuda::reduce::instance().available());
     check_gpu_levels_shapes<uint8_t>();
     check_gpu_levels_shapes<uint16_t>();
@@ -472,13 +469,8 @@ TEST_CASE("Gpu levels equal host build_levels bit for bit (every type, bands, ti
     check_gpu_levels_shapes<float>();
 }
 
-TEST_CASE("Gpu levels reduce every half bit pattern like the host")
+TEST_CASE("Gpu levels reduce every half bit pattern like the host" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("no gpu, skipping");
-        return;
-    }
     // The first channel has a 4x4 block of each half value and the second one has random bits.
     constexpr size_t width = 1024;
     constexpr size_t height = 1024;
@@ -512,13 +504,8 @@ TEST_CASE("Gpu levels reduce every half bit pattern like the host")
     }
 }
 
-TEST_CASE("Gpu levels reduce denormal floats like the host (no FMA contraction)")
+TEST_CASE("Gpu levels reduce denormal floats like the host (no FMA contraction)" * doctest::test_suite("gpu"))
 {
-    if (!compressed::cuda::is_available())
-    {
-        MESSAGE("no gpu, skipping");
-        return;
-    }
     // Reducing these always rounds, so using a fused multiply-add would give different bits.
     constexpr size_t width = 1024; // The smallest width with a stored level.
     constexpr size_t height = 1024;
@@ -541,12 +528,12 @@ TEST_CASE("Gpu levels reduce denormal floats like the host (no FMA contraction)"
     check_same_levels(eager, host);
 }
 
-TEST_CASE("Gpu levels of corpus reads equal host build_levels")
+TEST_CASE("Gpu levels of corpus reads equal host build_levels" * doctest::test_suite("gpu"))
 {
     const char* dir = std::getenv("COMPRESSED_BENCH_IMAGES");
-    if (!dir || !*dir || !std::filesystem::exists(dir) || !compressed::cuda::is_available())
+    if (!dir || !*dir || !std::filesystem::exists(dir))
     {
-        MESSAGE("COMPRESSED_BENCH_IMAGES not set or no gpu, skipping");
+        MESSAGE("COMPRESSED_BENCH_IMAGES not set, skipping");
         return;
     }
     for (const auto& entry : std::filesystem::directory_iterator(dir))
