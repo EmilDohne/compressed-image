@@ -76,7 +76,7 @@ What can we do?
 *******************
 
 There are some ways to mitigate these limitations in modification speed when using the ``compressed-image`` library.
-Most prominently, the cpp ``compressed::image::read`` functions take a ``postprocess`` callback that can be used to
+Most prominently, the ``read`` functions take a ``postprocess`` callback that can be used to
 perform operations on the image between the read and compression stage.
 
 This is significantly more performant than first reading the image, and then modifying and should be the go to method
@@ -84,9 +84,3 @@ when you know ahead of time what operations you want to perform on an image/chan
 **color space conversions**.
 
 For more information, please refer to: :ref:`image_postprocesses`.
-
-.. note:: 
-
-	These postprocess callbacks are currently C++ only. They are intended to come to the python api in a
-	future release.
-

@@ -24,10 +24,10 @@ greater than if you would have the full image in memory.
 So if you find yourself modifying the same image/channel over and over it is probably best to batch all of these operations
 into a single run.
 
-use postprocesses on read (cpp)
-********************************
+use postprocesses on read
+**************************
 
-When reading files from disk the cpp api provides ``read_options::postprocess`` allowing you to modify data before it is 
+When reading files from disk you can pass a ``postprocess`` function, which allows you to modify data before it is
 compressed. This allows you to inject some processing that modifies the image which is much more efficient than
 later decompressing the image.
 

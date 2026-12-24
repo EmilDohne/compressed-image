@@ -108,6 +108,7 @@ the `codec`, `level`, `block_bytes`, `chunk_bytes` parameters.
                 py::arg("levels") = compressed::enums::levels::none,
                 py::arg("cross_channel") = py::none(),
                 py::arg("predict_layers") = false,
+                py::arg("postprocess") = py::none(),
                 R"doc(
 Reads the specified image from disk, converting into the passed dtype and compressing on the fly.
 This method is much more memory efficient and faster than doing this step yourself (reading
@@ -158,6 +159,15 @@ with the image metadata.
                        where that compresses better, chosen per chunk. Decompressing such a channel on its own also
                        decompresses its beauty channel. This needs a gpu codec and cross_channel, and chunks that are
                        modified later do not use it. The default is False.
+:param postprocess: A function that modifies the pixels before they are compressed, e.g. to convert their colors. It is
+                    called with the index of the channel in the file and a 1D array of whole scanlines of that channel.
+                    It is called multiple times for each channel, with different scanlines each time.
+
+                    The array has to be modified in place (e.g. ``pixels *= 2``) and is only valid during the call. Use
+                    ``pixels.copy()`` to keep it.
+
+                    The function runs on worker threads, and can be called from two of them at the same time. Exceptions
+                    it raises are passed on by this method.
             )doc")
 
             .def_static(
@@ -177,6 +187,7 @@ with the image metadata.
                 py::arg("levels") = compressed::enums::levels::none,
                 py::arg("cross_channel") = py::none(),
                 py::arg("predict_layers") = false,
+                py::arg("postprocess") = py::none(),
                 R"doc(
 Read an image from an in-memory encoded image buffer (e.g. the bytes of an .exr/.png file), decoding
 it via OpenImageIO without touching the filesystem. This is the in-memory counterpart to `read`.
@@ -194,6 +205,7 @@ it via OpenImageIO without touching the filesystem. This is the in-memory counte
 :param levels: Downsampled levels to build while compressing, see `read`.
 :param cross_channel: See `read`.
 :param predict_layers: See `read`.
+:param postprocess: A function that modifies the pixels before they are compressed, see `read`.
 :returns: The decoded, compressed image.
             )doc")
 

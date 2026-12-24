@@ -285,6 +285,7 @@ class Image:
         levels: Levels = ...,
         cross_channel: bool | None = None,
         predict_layers: bool = False,
+        postprocess: collections.abc.Callable[[int, numpy.ndarray], numpy.ndarray | None] | None = None,
     ) -> Image:
         ...
 
@@ -304,6 +305,7 @@ class Image:
         levels: Levels = ...,
         cross_channel: bool | None = None,
         predict_layers: bool = False,
+        postprocess: collections.abc.Callable[[int, numpy.ndarray], numpy.ndarray | None] | None = None,
     ) -> Image:
         ...
 

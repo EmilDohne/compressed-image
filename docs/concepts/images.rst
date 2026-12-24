@@ -89,31 +89,51 @@ If you already have the content of a file in memory, for example because you dow
 
 .. _image_postprocesses:
 
-Modifying the pixels while reading (cpp)
-*****************************************
+Modifying the pixels while reading
+***********************************
 
 Often times it is helpful to modify the image directly on read, for example for color space conversions or to calculate
 statistics such as the average. You can do this by passing a ``postprocess``, which is called with the pixels before
 they are compressed. This is very efficient, as you don't have to decompress and compress the image again at a later
 point.
 
-.. code-block:: cpp
+.. tab:: c++
 
-    // Add 1 to the pixels of the first three channels.
-    auto postprocess = [](size_t channel_idx, std::span<float> pixels)
-    {
-        if (channel_idx > 2)
+    .. code-block:: cpp
+
+        // Add 1 to the pixels of the first three channels.
+        auto postprocess = [](size_t channel_idx, std::span<float> pixels)
         {
-            return;
-        }
+            if (channel_idx > 2)
+            {
+                return;
+            }
 
-        std::for_each(std::execution::par_unseq, pixels.begin(), pixels.end(), [](float& value)
-        {
-            value += 1.0f;
-        });
-    };
+            std::for_each(std::execution::par_unseq, pixels.begin(), pixels.end(), [](float& value)
+            {
+                value += 1.0f;
+            });
+        };
 
-    auto image = compressed::image<float>::read("render.exr", {.postprocess = postprocess});
+        auto image = compressed::image<float>::read("render.exr", {.postprocess = postprocess});
+
+.. tab:: python
+
+    .. code-block:: python
+
+        # Add 1 to the pixels of the first three channels.
+        def postprocess(channel_idx, pixels):
+            if channel_idx > 2:
+                return
+            pixels += 1
+
+        image = compressed.Image.read(np.float32, "render.exr", postprocess=postprocess)
+
+    ``pixels`` is a flat numpy array that you have to modify in place. ``pixels += 1`` or ``pixels[:] = pixels + 1`` do
+    this, while ``pixels = pixels + 1`` only creates a new array and leaves the image as it is.
+
+    The array is only valid during the call, so use ``pixels.copy()`` if you want to keep it. Try to use numpy functions
+    instead of looping over the pixels, as a loop in python makes reading the image a lot slower.
 
 It receives the index of the channel in the file, and a number of whole scanlines of that channel. As the image is read
 in parts it is called multiple times for each channel, with different scanlines each time.
@@ -122,11 +142,6 @@ in parts it is called multiple times for each channel, with different scanlines 
 
     The postprocess runs on worker threads and can be called from two of them at the same time, so it has to be
     thread-safe.
-
-.. note::
-
-    At the moment only the C++ api supports postprocess callbacks, although this is intended to come to python in a
-    future release.
 
 Metadata and color spaces
 **************************

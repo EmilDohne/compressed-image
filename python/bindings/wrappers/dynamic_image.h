@@ -15,6 +15,7 @@
 #include "dynamic_channel.h"
 #include "pybind11_json/pybind11_json.hpp"
 #include "util/dtype_util.h"
+#include "util/postprocess.h"
 #include "util/variant_t.h"
 
 
@@ -138,7 +139,8 @@ namespace compressed_py
             std::optional<size_t> chunk_bytes = std::nullopt,
             compressed::enums::levels levels = compressed::enums::levels::none,
             std::optional<bool> cross_channel = std::nullopt,
-            bool predict_layers = false)
+            bool predict_layers = false,
+            std::optional<py::function> postprocess = std::nullopt)
         {
             // Accept np.uint8 or 'uint8' as well as an instance of numpy.dtype.
             auto dtype = py::dtype::from_args(_dtype);
@@ -154,7 +156,8 @@ namespace compressed_py
                         filepath,
                         {.subimage = subimage,
                          .channel_names = channel_names.value_or(std::vector<std::string>{}),
-                         .channel_indices = channel_indices.value_or(std::vector<int>{})},
+                         .channel_indices = channel_indices.value_or(std::vector<int>{}),
+                         .postprocess = make_postprocess<T>(postprocess)},
                         {.codec = codec,
                          .level = level,
                          .block_bytes = block_bytes,
@@ -179,7 +182,8 @@ namespace compressed_py
             std::optional<size_t> chunk_bytes = std::nullopt,
             compressed::enums::levels levels = compressed::enums::levels::none,
             std::optional<bool> cross_channel = std::nullopt,
-            bool predict_layers = false)
+            bool predict_layers = false,
+            std::optional<py::function> postprocess = std::nullopt)
         {
             auto dtype = py::dtype::from_args(_dtype);
 
@@ -199,7 +203,8 @@ namespace compressed_py
                         format,
                         {.subimage = subimage,
                          .channel_names = channel_names.value_or(std::vector<std::string>{}),
-                         .channel_indices = channel_indices.value_or(std::vector<int>{})},
+                         .channel_indices = channel_indices.value_or(std::vector<int>{}),
+                         .postprocess = make_postprocess<T>(postprocess)},
                         {.codec = codec,
                          .level = level,
                          .block_bytes = block_bytes,
